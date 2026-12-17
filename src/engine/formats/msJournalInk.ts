@@ -1,0 +1,436 @@
+import sqlWasmUrl from 'sql.js/dist/sql-wasm.wasm?url';
+import { saveAsset } from '../../storage/db';
+import type {
+  ImageBlock,
+  Notebook,
+  Page,
+  PaperTemplate,
+  PenTool,
+  Stroke,
+  StrokePoint,
+} from '../../types/note';
+import { computeBBox } from '../strokeRenderer';
+
+function readVarint(buf: Uint8Array, startPos: number): { val: number; pos: number } {
+  let val = 0n;
+  let shift = 0n;
+  let pos = startPos;
+  while (pos < buf.length) {
+    const byte = buf[pos++];
+    val |= BigInt(byte & 0x7f) << shift;
+    if ((byte & 0x80) === 0) break;
+    shift += 7n;
+  }
+  return { val: Number(val), pos };
+}
+
+function readFloat32LE(buf: Uint8Array, view: DataView, pos: number): number {
+  if (pos + 4 > buf.length) return 0;
+  return view.getFloat32(pos, true);
+}
+
+function isPngBytes(bytes: Uint8Array): boolean {
+  return (
+    bytes.length > 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47
+  );
+}
+
+function isJpegBytes(bytes: Uint8Array): boolean {
+  return bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+}
+
+interface ParsedStyle {
+  color: string;
+  size: number;
+  opacity: number;
+  tool: PenTool;
+}
+
+type Affine2D = [number, number, number, number, number, number];
+
+/**
+ * Parses a Microsoft Journal `blobs.bytes` (`ordinal = 2`) binary ink payload.
+ * Strips the 2-byte framing markers inserted every 255 bytes (253 payload + 2 framing)
+ * and decodes styles, affine transforms, and per-stroke `(x, y, pressure, tiltX, tiltY, t)` points.
+ */
+export function parseMsJournalInkBlob(raw: Uint8Array): Stroke[] {
+  if (raw.length < 24) return [];
+
+  const chunks: Uint8Array[] = [];
+  let totalLen = 0;
+  for (let i = 0; i < raw.length; i += 255) {
+    const slice = raw.subarray(i, Math.min(raw.length, i + 253));
+    chunks.push(slice);
+    totalLen += slice.length;
+  }
+
+  const clean = new Uint8Array(totalLen);
+  let writeOff = 0;
+  for (const c of chunks) {
+    clean.set(c, writeOff);
+    writeOff += c.length;
+  }
+
+  if (clean.length < 24) return [];
+  const view = new DataView(clean.buffer, clean.byteOffset, clean.byteLength);
+
+  let pos = 18;
+  const styleCountRes = readVarint(clean, pos);
+  pos = styleCountRes.pos;
+  const styleCount = Math.min(styleCountRes.val, 256);
+
+  const styles: ParsedStyle[] = [];
+  for (let i = 0; i < styleCount && pos + 46 <= clean.length; i++) {
+    const flags = clean[pos];
+    const a = clean[pos + 1];
+    const r = clean[pos + 2];
+    const g = clean[pos + 3];
+    const b = clean[pos + 4];
+    const w = readFloat32LE(clean, view, pos + 5);
+    const hex = `#${[r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+    const isHighlighter = (flags & 0x02) !== 0;
+
+    styles.push({
+      color: hex,
+      size: isHighlighter
+        ? Math.max(4, Math.min(18, (w > 0 ? w : 18) * 0.45))
+        : Math.max(1.8, Math.min(12, (w > 0 ? w : 2) * 1.35)),
+      opacity: isHighlighter ? 0.42 : a > 0 ? Math.max(0.25, a / 255) : 1,
+      tool: isHighlighter ? 'highlighter' : 'ballpoint',
+    });
+    pos += 46;
+  }
+
+  const xformCountRes = readVarint(clean, pos);
+  pos = xformCountRes.pos;
+  const xformCount = Math.min(xformCountRes.val, 256);
+
+  const xforms: Affine2D[] = [];
+  for (let i = 0; i < xformCount && pos + 24 <= clean.length; i++) {
+    xforms.push([
+      readFloat32LE(clean, view, pos),
+      readFloat32LE(clean, view, pos + 4),
+      readFloat32LE(clean, view, pos + 8),
+      readFloat32LE(clean, view, pos + 12),
+      readFloat32LE(clean, view, pos + 16),
+      readFloat32LE(clean, view, pos + 20),
+    ]);
+    pos += 24;
+  }
+
+  const strokeCountRes = readVarint(clean, pos);
+  pos = strokeCountRes.pos;
+  const strokeCount = Math.min(strokeCountRes.val, 50000);
+
+  const strokes: Stroke[] = [];
+  const tBase = Date.now();
+
+  for (let s = 0; s < strokeCount && pos < clean.length - 8; s++) {
+    const idRes = readVarint(clean, pos);
+    pos = idRes.pos;
+    const styleIdxRes = readVarint(clean, pos);
+    pos = styleIdxRes.pos;
+    const xformIdxRes = readVarint(clean, pos);
+    pos = xformIdxRes.pos;
+
+    if (pos >= clean.length) break;
+    const pointFormat = clean[pos++];
+    const durRes = readVarint(clean, pos);
+    pos = durRes.pos;
+    const tsRes = readVarint(clean, pos);
+    pos = tsRes.pos;
+    const ptCountRes = readVarint(clean, pos);
+    pos = ptCountRes.pos;
+
+    const ptCount = ptCountRes.val;
+    const stride = pointFormat === 3 ? 28 : 28;
+    if (ptCount <= 0 || ptCount > 50000 || pos + ptCount * stride > clean.length) {
+      break;
+    }
+
+    const style = styles[styleIdxRes.val] ?? {
+      color: '#18181b',
+      size: 2.8,
+      opacity: 1,
+      tool: 'ballpoint' as PenTool,
+    };
+    const xf = xforms[xformIdxRes.val];
+
+    const points: StrokePoint[] = [];
+    for (let k = 0; k < ptCount; k++) {
+      const pOff = pos + k * stride;
+      const rx = readFloat32LE(clean, view, pOff);
+      const ry = readFloat32LE(clean, view, pOff + 4);
+      const rp = readFloat32LE(clean, view, pOff + 8);
+      const tx = readFloat32LE(clean, view, pOff + 12);
+      const ty = readFloat32LE(clean, view, pOff + 16);
+
+      let x = rx;
+      let y = ry;
+      if (xf) {
+        x = rx * xf[0] + ry * xf[2] + xf[4];
+        y = rx * xf[1] + ry * xf[3] + xf[5];
+      }
+
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+
+      points.push({
+        x,
+        y,
+        pressure: Number.isFinite(rp) ? Math.max(0.05, Math.min(1, rp)) : 0.5,
+        tiltX: Number.isFinite(tx) ? tx : 0,
+        tiltY: Number.isFinite(ty) ? ty : 0,
+        t: tBase + k * 12,
+      });
+    }
+    pos += ptCount * stride;
+
+    if (points.length > 0) {
+      strokes.push({
+        id: `ink-${idRes.val}-${s}-${crypto.randomUUID().slice(0, 6)}`,
+        tool: style.tool,
+        color: style.color,
+        size: style.size,
+        opacity: style.opacity,
+        points,
+        bbox: computeBBox(points, Math.max(8, style.size * 2)),
+      });
+    }
+  }
+
+  return strokes;
+}
+
+async function getSqlEngine() {
+  const mod = await import('sql.js');
+  const initSqlJs = mod.default;
+  const maybeNode = (
+    globalThis as unknown as { process?: { versions?: { node?: string } } }
+  ).process?.versions?.node;
+
+  if (maybeNode) {
+    return initSqlJs();
+  }
+  return initSqlJs({
+    locateFile: () => sqlWasmUrl,
+  });
+}
+
+function mapJournalTemplate(pageTypeId: number, styleId: string): PaperTemplate {
+  if (pageTypeId === 2) return 'blank';
+  const upper = styleId.toUpperCase();
+  if (upper.startsWith('C07')) return 'dot';
+  if (upper.startsWith('C05')) return 'ruled';
+  return 'ruled';
+}
+
+function safeSaveAsset(id: string, mimeType: string, name: string, bytes: Uint8Array) {
+  if (typeof indexedDB === 'undefined') return Promise.resolve();
+  const copy = new Uint8Array(bytes.length);
+  copy.set(bytes);
+  return saveAsset({
+    id,
+    mimeType,
+    name,
+    blob: new Blob([copy], { type: mimeType }),
+    createdAt: Date.now(),
+  });
+}
+
+export async function importMsJournalInkBuffer(
+  buffer: Uint8Array,
+  filename: string
+): Promise<Notebook> {
+  const SQL = await getSqlEngine();
+  const db = new SQL.Database(buffer);
+
+  try {
+    let coverColor = '#2563eb';
+    try {
+      const metaRes = db.exec('SELECT color FROM metadata LIMIT 1');
+      const rawColor = metaRes[0]?.values?.[0]?.[0];
+      if (typeof rawColor === 'string' && rawColor.length >= 7) {
+        coverColor = rawColor.length === 9 ? `#${rawColor.slice(3)}` : rawColor;
+      }
+    } catch {
+      // Default cover color
+    }
+
+    const pagesRes = db.exec(
+      'SELECT hex(id) as id, page_order, page_type_id, style_id FROM pages ORDER BY page_order ASC'
+    );
+    const pageRows = pagesRes[0]?.values ?? [];
+
+    const blobMap = new Map<string, Uint8Array>();
+    const blobsRes = db.exec('SELECT hex(owner_id) as owner, ordinal, bytes FROM blobs');
+    for (const row of blobsRes[0]?.values ?? []) {
+      const owner = String(row[0]);
+      const ordinal = Number(row[1]);
+      const bytes = row[2] as Uint8Array | null;
+      if (bytes) {
+        blobMap.set(`${owner}:${ordinal}`, bytes);
+      }
+    }
+
+    // Embedded PDF raster pages per page_id
+    const pdfImagesByPage = new Map<
+      string,
+      { ownerId: string; x: number; y: number; width: number; height: number }[]
+    >();
+    try {
+      const pdfRes = db.exec(
+        'SELECT hex(page_id), hex(pdf_page_id), x, y, width, height FROM pdf_pages'
+      );
+      for (const row of pdfRes[0]?.values ?? []) {
+        const pageHex = String(row[0]);
+        const list = pdfImagesByPage.get(pageHex) ?? [];
+        list.push({
+          ownerId: String(row[1]),
+          x: Number(row[2]) || 0,
+          y: Number(row[3]) || 0,
+          width: Number(row[4]) || 644,
+          height: Number(row[5]) || 912,
+        });
+        pdfImagesByPage.set(pageHex, list);
+      }
+    } catch {
+      // No pdf_pages
+    }
+
+    // Embedded image content objects per page_id
+    const objectsByPage = new Map<
+      string,
+      { ownerId: string; x: number; y: number; width: number; height: number }[]
+    >();
+    try {
+      const objRes = db.exec(
+        'SELECT hex(page_id), hex(id), x, y, width, height FROM content_objects'
+      );
+      for (const row of objRes[0]?.values ?? []) {
+        const pageHex = String(row[0]);
+        const list = objectsByPage.get(pageHex) ?? [];
+        list.push({
+          ownerId: String(row[1]),
+          x: Number(row[2]) || 40,
+          y: Number(row[3]) || 40,
+          width: Number(row[4]) || 300,
+          height: Number(row[5]) || 200,
+        });
+        objectsByPage.set(pageHex, list);
+      }
+    } catch {
+      // No content_objects
+    }
+
+    const pages: Page[] = [];
+
+    for (const row of pageRows) {
+      const pageHex = String(row[0]);
+      const pageTypeId = Number(row[2]) || 0;
+      const styleId = String(row[3] ?? '');
+
+      const inkBytes = blobMap.get(`${pageHex}:2`);
+      const strokes = inkBytes ? parseMsJournalInkBlob(inkBytes) : [];
+
+      const imageBlocks: ImageBlock[] = [];
+      const attachRaster = async (
+        ownerId: string,
+        x: number,
+        y: number,
+        width: number,
+        height: number
+      ) => {
+        const imgBytes = blobMap.get(`${ownerId}:0`) ?? blobMap.get(`${ownerId}:1`);
+        if (!imgBytes || (!isPngBytes(imgBytes) && !isJpegBytes(imgBytes))) return;
+        const mime = isPngBytes(imgBytes) ? 'image/png' : 'image/jpeg';
+        const assetId = `ink-img-${crypto.randomUUID()}`;
+        await safeSaveAsset(assetId, mime, `${ownerId}.png`, imgBytes);
+        imageBlocks.push({
+          id: `ib-${crypto.randomUUID()}`,
+          assetId,
+          x,
+          y,
+          width,
+          height,
+        });
+      };
+
+      for (const pImg of pdfImagesByPage.get(pageHex) ?? []) {
+        await attachRaster(pImg.ownerId, pImg.x, pImg.y, pImg.width, pImg.height);
+      }
+      for (const obj of objectsByPage.get(pageHex) ?? []) {
+        await attachRaster(obj.ownerId, obj.x, obj.y, obj.width, obj.height);
+      }
+
+      // Fallback: if page had no vector strokes and no embedded PDF/photo, attach ordinal 0 PNG snapshot
+      if (strokes.length === 0 && imageBlocks.length === 0) {
+        const previewPng = blobMap.get(`${pageHex}:0`);
+        if (previewPng && isPngBytes(previewPng)) {
+          const assetId = `ink-snap-${crypto.randomUUID()}`;
+          await safeSaveAsset(assetId, 'image/png', `page-${pages.length + 1}.png`, previewPng);
+          imageBlocks.push({
+            id: `ib-${crypto.randomUUID()}`,
+            assetId,
+            x: 0,
+            y: 0,
+            width: 816,
+            height: 1056,
+          });
+        }
+      }
+
+      let maxX = 816;
+      let maxY = 1056;
+      for (const s of strokes) {
+        if (s.bbox.maxX + 32 > maxX) maxX = Math.ceil(s.bbox.maxX + 32);
+        if (s.bbox.maxY + 48 > maxY) maxY = Math.ceil(s.bbox.maxY + 48);
+      }
+
+      pages.push({
+        id: `page-${crypto.randomUUID()}`,
+        width: Math.min(1400, maxX),
+        height: Math.min(2600, maxY),
+        template: mapJournalTemplate(pageTypeId, styleId),
+        lineSpacing: 32,
+        strokes,
+        textBlocks: [],
+        imageBlocks,
+      });
+    }
+
+    if (pages.length === 0) {
+      pages.push({
+        id: `page-${crypto.randomUUID()}`,
+        width: 816,
+        height: 1056,
+        template: 'ruled',
+        lineSpacing: 32,
+        strokes: [],
+        textBlocks: [],
+        imageBlocks: [],
+      });
+    }
+
+    const title = filename.replace(/\.ink$/i, '') || 'Sổ MS Journal';
+    const now = Date.now();
+    return {
+      id: `nb-${crypto.randomUUID()}`,
+      title,
+      folderId: null,
+      tags: ['ms-journal'],
+      coverColor,
+      defaultTemplate: pages[0].template,
+      defaultPageSize: 'letter',
+      starred: false,
+      createdAt: now,
+      updatedAt: now,
+      pages,
+    };
+  } finally {
+    db.close();
+  }
+}

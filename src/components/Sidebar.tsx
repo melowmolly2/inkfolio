@@ -33,7 +33,7 @@ export function Sidebar() {
     createFolder,
     deleteFolder,
     importPdfIntoNewNotebook,
-    importJsonBackup,
+    importExternalFiles,
   } = useAppStore();
 
   const [filterMode, setFilterMode] = useState<'all' | 'starred' | string>('all');
@@ -90,10 +90,11 @@ export function Sidebar() {
           <button
             type="button"
             onClick={() => jsonInputRef.current?.click()}
+            title="Nhập .ink (MS Journal), .xopp (Xournal++), .excalidraw, .inkml, .inkfolio.json"
             className="flex items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2 py-1.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700/70"
           >
             <UploadSimple size={14} className="text-blue-500" />
-            <span>Mở sao lưu</span>
+            <span>Nhập file</span>
           </button>
         </div>
 
@@ -111,11 +112,12 @@ export function Sidebar() {
         <input
           ref={jsonInputRef}
           type="file"
-          accept=".json,.inkfolio.json,application/json"
+          multiple
+          accept=".ink,.xopp,.xoj,.excalidraw,.inkml,.json,.inkfolio.json,application/json"
           className="hidden"
           onChange={(e) => {
-            const file = e.target.files?.[0];
-            if (file) void importJsonBackup(file);
+            const files = Array.from(e.target.files ?? []);
+            if (files.length > 0) void importExternalFiles(files);
             e.target.value = '';
           }}
         />

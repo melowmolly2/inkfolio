@@ -1,5 +1,9 @@
 import { create } from 'zustand';
 import { detectSpacingPreset, getSpacingForTemplate } from '../engine/paperRenderer';
+import { importExcalidrawJson } from '../engine/formats/excalidraw';
+import { importInkMLString } from '../engine/formats/inkml';
+import { importMsJournalInkBuffer } from '../engine/formats/msJournalInk';
+import { importXoppBuffer } from '../engine/formats/xournalpp';
 import { computeBBox, computeShapeBBox, hitTestStroke } from '../engine/strokeRenderer';
 import { getTheme, type ThemeId } from '../engine/themes';
 import { importPdfFile } from '../engine/pdfImport';
@@ -168,6 +172,8 @@ interface AppState {
   importPdfIntoNewNotebook: (file: File) => Promise<void>;
   appendPdfToCurrentNotebook: (file: File) => Promise<void>;
   importJsonBackup: (file: File) => Promise<void>;
+  importExternalFile: (file: File) => Promise<void>;
+  importExternalFiles: (files: File[]) => Promise<void>;
   connectLocalSyncFolder: () => Promise<void>;
 
   undo: () => void;
@@ -1258,6 +1264,105 @@ export const useAppStore = create<AppState>((set, get) => {
         };
       });
       get().showToast(`Đã nhập sổ tay "${nb.title}"`);
+    },
+
+    importExternalFile: async (file) => {
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith('.pdf')) {
+        await get().importPdfIntoNewNotebook(file);
+        return;
+      }
+
+      const addOrFocusNotebook = async (nb: Notebook) => {
+        set((s) => {
+          const exists = s.notebooks.some((n) => n.id === nb.id);
+          const notebooks = exists
+            ? s.notebooks.map((n) => (n.id === nb.id ? nb : n))
+            : [nb, ...s.notebooks];
+          return {
+            notebooks,
+            activeNotebookId: nb.id,
+            activePageId: nb.pages[0]?.id ?? null,
+            selection: null,
+          };
+        });
+        await saveNotebook(nb);
+        await setMeta('activeNotebookId', nb.id);
+      };
+
+      if (lower.endsWith('.ink')) {
+        get().showToast(`Đang đọc sổ MS Journal "${file.name}"...`);
+        const buf = new Uint8Array(await file.arrayBuffer());
+        const nb = await importMsJournalInkBuffer(buf, file.name);
+        await addOrFocusNotebook(nb);
+        const totalStrokes = nb.pages.reduce((acc, p) => acc + p.strokes.length, 0);
+        get().showToast(`Đã nhập "${nb.title}" (${nb.pages.length} trang, ${totalStrokes} nét)`);
+        return;
+      }
+
+      if (lower.endsWith('.xopp') || lower.endsWith('.xoj')) {
+        const buf = new Uint8Array(await file.arrayBuffer());
+        const nb = await importXoppBuffer(buf, file.name);
+        await addOrFocusNotebook(nb);
+        get().showToast(`Đã nhập Xournal++ "${nb.title}" (${nb.pages.length} trang)`);
+        return;
+      }
+
+      if (lower.endsWith('.excalidraw')) {
+        const nb = importExcalidrawJson(await file.text(), file.name);
+        await addOrFocusNotebook(nb);
+        get().showToast(`Đã nhập Excalidraw "${nb.title}"`);
+        return;
+      }
+
+      if (lower.endsWith('.inkml')) {
+        const nb = importInkMLString(await file.text(), file.name);
+        await addOrFocusNotebook(nb);
+        get().showToast(`Đã nhập InkML "${nb.title}"`);
+        return;
+      }
+
+      if (lower.endsWith('.json')) {
+        const text = await file.text();
+        try {
+          const obj = JSON.parse(text) as { type?: string };
+          if (obj.type === 'excalidraw') {
+            const nb = importExcalidrawJson(text, file.name);
+            await addOrFocusNotebook(nb);
+            get().showToast(`Đã nhập Excalidraw "${nb.title}"`);
+            return;
+          }
+        } catch {
+          // Let importJsonBackup raise clear error if invalid JSON
+        }
+        await get().importJsonBackup(file);
+        return;
+      }
+
+      get().showToast(`Định dạng tệp "${file.name}" chưa được hỗ trợ`);
+    },
+
+    importExternalFiles: async (files) => {
+      if (files.length === 0) return;
+      if (files.length === 1) {
+        try {
+          await get().importExternalFile(files[0]);
+        } catch (err) {
+          get().showToast(`Lỗi khi nhập "${files[0].name}": ${(err as Error).message}`);
+        }
+        return;
+      }
+
+      let success = 0;
+      for (const f of files) {
+        try {
+          await get().importExternalFile(f);
+          success++;
+        } catch {
+          // Continue importing remaining files
+        }
+      }
+      get().showToast(`Đã nhập ${success}/${files.length} tệp sổ tay`);
     },
 
     connectLocalSyncFolder: async () => {

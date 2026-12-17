@@ -13,7 +13,10 @@
 - **Giấy & PDF:** 5 mẫu giấy (Trắng trơn, Kẻ ngang, Ô vuông, Chấm bi, Cornell Notes), cuộn dọc tự thêm trang mới, nhập & ghi chú trực tiếp lên file PDF.
 - **Markdown + Toán học KaTeX:** Chèn khung văn bản kết hợp Markdown và công thức LaTeX (`$...$`, `$$...$$`).
 - **Smart Dark Mode:** Đảo màu nền giấy tối và tự động điều chỉnh độ sáng mực để luôn rõ nét.
-- **Lưu trữ & Đồng bộ:** Lưu offline trong IndexedDB; liên kết thư mục local (OneDrive / Obsidian vault) để tự động xuất song song `.inkfolio.json` + `.md`; xuất **PDF**, **PNG**, **SVG Vector**.
+- **Lưu trữ, Nhập & Xuất đa định dạng:**
+  - Lưu offline trong IndexedDB; liên kết thư mục local (OneDrive / Obsidian vault) để tự động xuất song song `.inkfolio.json` + `.md`.
+  - **Nhập trực tiếp sổ tay viết tay từ app khác:** Microsoft Journal (`.ink` — giải mã nét vector gốc, lực nhấn, màu bút, dạ quang và trang PDF/ảnh đính kèm), Xournal++ (`.xopp`/`.xoj`), Excalidraw (`.excalidraw`), W3C InkML (`.inkml`) và PDF.
+  - **Xuất file:** PDF nhiều trang, PNG, SVG Vector, `.inkfolio.json`, Xournal++ (`.xopp`), Excalidraw (`.excalidraw`) và W3C InkML (`.inkml`).
 
 ## Cấu trúc Website & Ứng dụng
 

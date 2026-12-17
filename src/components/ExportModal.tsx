@@ -1,6 +1,17 @@
 import { useState } from 'react';
-import { FileCode, FileImage, FilePdf, FloppyDisk, X } from '@phosphor-icons/react';
+import {
+  FileCode,
+  FileImage,
+  FilePdf,
+  FloppyDisk,
+  Graph,
+  PenNib,
+  X,
+} from '@phosphor-icons/react';
 import { exportNotebookToPDF, exportPageToPNG, exportPageToSVG } from '../engine/export';
+import { exportNotebookToExcalidraw } from '../engine/formats/excalidraw';
+import { exportNotebookToInkML } from '../engine/formats/inkml';
+import { exportNotebookToXopp } from '../engine/formats/xournalpp';
 import { exportNotebookBackupJSON } from '../storage/localSync';
 import { useAppStore } from '../store/useAppStore';
 
@@ -27,7 +38,9 @@ export function ExportModal() {
     activeNb.pages.find((p) => p.id === activePageId) ?? activeNb.pages[0];
   const exportTheme = useLightPaper ? 'light' : themeId;
 
-  const runExport = async (kind: 'pdf' | 'png' | 'svg' | 'json') => {
+  const runExport = async (
+    kind: 'pdf' | 'png' | 'svg' | 'json' | 'xopp' | 'excalidraw' | 'inkml'
+  ) => {
     setBusy(kind);
     try {
       if (kind === 'pdf') {
@@ -42,6 +55,15 @@ export function ExportModal() {
       } else if (kind === 'json') {
         await exportNotebookBackupJSON(activeNb);
         showToast('Đã tải tệp sao lưu .inkfolio.json');
+      } else if (kind === 'xopp') {
+        await exportNotebookToXopp(activeNb);
+        showToast('Đã xuất sổ tay sang Xournal++ (.xopp)');
+      } else if (kind === 'excalidraw') {
+        exportNotebookToExcalidraw(activeNb);
+        showToast('Đã xuất sang Excalidraw (.excalidraw)');
+      } else if (kind === 'inkml') {
+        exportNotebookToInkML(activeNb);
+        showToast('Đã xuất sang chuẩn W3C InkML (.inkml)');
       }
       setExportOpen(false);
     } catch (err) {
@@ -157,6 +179,53 @@ export function ExportModal() {
             </div>
             {busy === 'json' && <span className="text-[11px] text-blue-600">Đang lưu...</span>}
           </button>
+        </div>
+
+        <div className="pt-2 border-t border-zinc-200 dark:border-zinc-800 space-y-2">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+            Định dạng ứng dụng khác
+          </div>
+
+          <div className="grid grid-cols-3 gap-2">
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={() => void runExport('xopp')}
+              className="flex flex-col items-center gap-1 rounded-xl border border-zinc-200 p-2.5 text-center hover:border-blue-500 hover:bg-blue-50/40 dark:border-zinc-700 dark:hover:bg-zinc-800 transition-colors"
+            >
+              <PenNib size={18} className="text-emerald-600" />
+              <span className="text-[11px] font-semibold text-zinc-900 dark:text-zinc-100">
+                Xournal++
+              </span>
+              <span className="text-[10px] text-zinc-500">.xopp</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={() => void runExport('excalidraw')}
+              className="flex flex-col items-center gap-1 rounded-xl border border-zinc-200 p-2.5 text-center hover:border-blue-500 hover:bg-blue-50/40 dark:border-zinc-700 dark:hover:bg-zinc-800 transition-colors"
+            >
+              <Graph size={18} className="text-purple-600" />
+              <span className="text-[11px] font-semibold text-zinc-900 dark:text-zinc-100">
+                Excalidraw
+              </span>
+              <span className="text-[10px] text-zinc-500">.excalidraw</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={() => void runExport('inkml')}
+              className="flex flex-col items-center gap-1 rounded-xl border border-zinc-200 p-2.5 text-center hover:border-blue-500 hover:bg-blue-50/40 dark:border-zinc-700 dark:hover:bg-zinc-800 transition-colors"
+            >
+              <FileCode size={18} className="text-amber-600" />
+              <span className="text-[11px] font-semibold text-zinc-900 dark:text-zinc-100">
+                W3C InkML
+              </span>
+              <span className="text-[10px] text-zinc-500">.inkml</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>
