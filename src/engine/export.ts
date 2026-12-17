@@ -9,6 +9,13 @@ import {
   getSvgPathFromStrokeOutline,
   renderStroke,
 } from './strokeRenderer';
+import { getTheme, type ThemeId } from './themes';
+
+function resolveTheme(themeOrDark: boolean | ThemeId) {
+  const id: ThemeId =
+    typeof themeOrDark === 'boolean' ? (themeOrDark ? 'dark' : 'light') : themeOrDark;
+  return getTheme(id);
+}
 
 function triggerDownload(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
@@ -86,9 +93,11 @@ function drawWrappedTextFallback(
 
 export async function renderPageCompositeCanvas(
   page: Page,
-  darkMode: boolean,
+  themeOrDark: boolean | ThemeId,
   scale = 2
 ): Promise<HTMLCanvasElement> {
+  const theme = resolveTheme(themeOrDark);
+  const darkMode = theme.isDark;
   const canvas = document.createElement('canvas');
   canvas.width = Math.round(page.width * scale);
   canvas.height = Math.round(page.height * scale);
@@ -96,7 +105,7 @@ export async function renderPageCompositeCanvas(
 
   ctx.save();
   ctx.scale(scale, scale);
-  renderPaperBackground(ctx, page.width, page.height, page.template, page.lineSpacing, darkMode);
+  renderPaperBackground(ctx, page.width, page.height, page.template, page.lineSpacing, theme.id);
   ctx.restore();
 
   if (page.pdfAssetId && page.pdfPageIndex) {
@@ -155,9 +164,9 @@ export async function renderPageCompositeCanvas(
 export async function exportPageToPNG(
   page: Page,
   filename: string,
-  darkMode: boolean
+  themeOrDark: boolean | ThemeId
 ): Promise<void> {
-  const canvas = await renderPageCompositeCanvas(page, darkMode, 2);
+  const canvas = await renderPageCompositeCanvas(page, themeOrDark, 2);
   const blob = await new Promise<Blob>((resolve, reject) =>
     canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Không thể tạo PNG'))), 'image/png')
   );
@@ -175,15 +184,17 @@ function escapeXml(str: string): string {
 export async function exportPageToSVG(
   page: Page,
   filename: string,
-  darkMode: boolean
+  themeOrDark: boolean | ThemeId
 ): Promise<void> {
-  const bg = darkMode ? '#1a1c21' : '#ffffff';
+  const theme = resolveTheme(themeOrDark);
+  const darkMode = theme.isDark;
+  const bg = theme.paperBg;
   const elements: string[] = [];
   elements.push(`<rect width="${page.width}" height="${page.height}" fill="${bg}" />`);
 
   // Paper pattern lines
-  const spacing = Math.max(16, page.lineSpacing || 28);
-  const lineCol = darkMode ? 'rgba(255,255,255,0.08)' : 'rgba(24,24,27,0.085)';
+  const spacing = Math.max(14, page.lineSpacing || 28);
+  const lineCol = theme.lineColor;
   if (page.template === 'ruled') {
     for (let y = 84; y < page.height - 36; y += spacing) {
       elements.push(`<line x1="28" y1="${y}" x2="${page.width - 28}" y2="${y}" stroke="${lineCol}" stroke-width="1" />`);
@@ -196,7 +207,7 @@ export async function exportPageToSVG(
       elements.push(`<line x1="0" y1="${y}" x2="${page.width}" y2="${y}" stroke="${lineCol}" stroke-width="1" />`);
     }
   } else if (page.template === 'dot') {
-    const dotCol = darkMode ? 'rgba(255,255,255,0.22)' : 'rgba(24,24,27,0.22)';
+    const dotCol = theme.dotColor;
     for (let y = spacing; y < page.height - spacing / 2; y += spacing) {
       for (let x = spacing; x < page.width - spacing / 2; x += spacing) {
         elements.push(`<circle cx="${x}" cy="${y}" r="0.9" fill="${dotCol}" />`);
@@ -269,11 +280,11 @@ ${elements.join('\n')}
 
 export async function exportNotebookToPDF(
   notebook: Notebook,
-  darkMode: boolean
+  themeOrDark: boolean | ThemeId
 ): Promise<void> {
   const pdfDoc = await PDFDocument.create();
   for (const page of notebook.pages) {
-    const canvas = await renderPageCompositeCanvas(page, darkMode, 2);
+    const canvas = await renderPageCompositeCanvas(page, themeOrDark, 2);
     const pngBytes = await new Promise<ArrayBuffer>((resolve, reject) =>
       canvas.toBlob(
         (b) => (b ? b.arrayBuffer().then(resolve, reject) : reject(new Error('PNG export error'))),

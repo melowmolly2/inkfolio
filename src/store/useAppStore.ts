@@ -1,5 +1,7 @@
 import { create } from 'zustand';
+import { detectSpacingPreset, getSpacingForTemplate } from '../engine/paperRenderer';
 import { computeBBox, computeShapeBBox, hitTestStroke } from '../engine/strokeRenderer';
+import { getTheme, type ThemeId } from '../engine/themes';
 import { importPdfFile } from '../engine/pdfImport';
 import {
   deleteFolderFromDB,
@@ -69,10 +71,14 @@ interface AppState {
   toolConfigs: Record<PenTool, ToolConfig>;
   eraserMode: EraserMode;
   palmRejection: boolean;
+  pressureEnabled: boolean;
   scratchOutEnabled: boolean;
   holdToShapeEnabled: boolean;
   zoom: number;
+  themeId: ThemeId;
   darkMode: boolean;
+  focusMode: boolean;
+  stylusDetected: boolean;
 
   sidebarOpen: boolean;
   searchOpen: boolean;
@@ -95,10 +101,14 @@ interface AppState {
   updateToolConfig: (tool: PenTool, patch: Partial<ToolConfig>) => void;
   setEraserMode: (mode: EraserMode) => void;
   togglePalmRejection: () => void;
+  togglePressureEnabled: () => void;
   toggleScratchOut: () => void;
   toggleHoldToShape: () => void;
   setZoom: (zoom: number) => void;
+  setTheme: (themeId: ThemeId) => void;
   toggleDarkMode: () => void;
+  setFocusMode: (enabled: boolean) => void;
+  markStylusDetected: () => void;
 
   setSidebarOpen: (open: boolean) => void;
   setSearchOpen: (open: boolean) => void;
@@ -130,6 +140,7 @@ interface AppState {
   duplicatePage: (pageId: string) => void;
   deletePage: (pageId: string) => void;
   setPageTemplate: (pageId: string, template: PaperTemplate) => void;
+  setPageLineSpacing: (pageId: string, lineSpacing: number) => void;
 
   addStroke: (pageId: string, stroke: Stroke) => void;
   eraseStrokesByIds: (pageId: string, strokeIds: string[]) => void;
@@ -241,10 +252,13 @@ function computeUnionBBox(page: Page, strokeIds: string[], textIds: string[], im
 }
 
 export const useAppStore = create<AppState>((set, get) => {
-  const applyDarkClass = (dark: boolean) => {
+  const applyThemeDom = (themeId: ThemeId) => {
+    const theme = getTheme(themeId);
     if (typeof document !== 'undefined') {
-      document.documentElement.classList.toggle('dark', dark);
+      document.documentElement.classList.toggle('dark', theme.isDark);
+      document.documentElement.dataset.theme = theme.id;
     }
+    return theme.isDark;
   };
 
   const mutateActiveNotebookPages = (
@@ -296,10 +310,14 @@ export const useAppStore = create<AppState>((set, get) => {
     toolConfigs: DEFAULT_TOOL_CONFIGS,
     eraserMode: 'stroke',
     palmRejection: true,
+    pressureEnabled: true,
     scratchOutEnabled: true,
     holdToShapeEnabled: true,
     zoom: 1,
+    themeId: 'light',
     darkMode: false,
+    focusMode: false,
+    stylusDetected: false,
 
     sidebarOpen: typeof window !== 'undefined' ? window.innerWidth >= 1024 : true,
     searchOpen: false,
@@ -328,8 +346,10 @@ export const useAppStore = create<AppState>((set, get) => {
       if (get().initialized) return;
 
       const [
+        savedTheme,
         savedDark,
         savedPalm,
+        savedPressure,
         savedScratch,
         savedShape,
         savedFolders,
@@ -337,8 +357,10 @@ export const useAppStore = create<AppState>((set, get) => {
         savedActiveId,
         serverSync,
       ] = await Promise.all([
+        getMeta<ThemeId>('themeId'),
         getMeta<boolean>('darkMode'),
         getMeta<boolean>('palmRejection'),
+        getMeta<boolean>('pressureEnabled'),
         getMeta<boolean>('scratchOutEnabled'),
         getMeta<boolean>('holdToShapeEnabled'),
         getAllFolders(),
@@ -379,8 +401,8 @@ export const useAppStore = create<AppState>((set, get) => {
 
       const activeNb =
         notebooks.find((n) => n.id === savedActiveId) ?? notebooks[0] ?? null;
-      const dark = savedDark ?? false;
-      applyDarkClass(dark);
+      const themeId: ThemeId = savedTheme ?? (savedDark ? 'dark' : 'light');
+      const dark = applyThemeDom(themeId);
 
       set({
         initialized: true,
@@ -388,8 +410,10 @@ export const useAppStore = create<AppState>((set, get) => {
         notebooks,
         activeNotebookId: activeNb?.id ?? null,
         activePageId: activeNb?.pages[0]?.id ?? null,
+        themeId,
         darkMode: dark,
         palmRejection: savedPalm ?? true,
+        pressureEnabled: savedPressure ?? true,
         scratchOutEnabled: savedScratch ?? true,
         holdToShapeEnabled: savedShape ?? true,
         localServerSyncAvailable: serverSync.available,
@@ -417,6 +441,15 @@ export const useAppStore = create<AppState>((set, get) => {
       get().showToast(next ? 'Đã bật Chống tỳ tay (ngón tay chỉ cuộn)' : 'Đã tắt Chống tỳ tay');
     },
 
+    togglePressureEnabled: () => {
+      const next = !get().pressureEnabled;
+      set({ pressureEnabled: next });
+      void setMeta('pressureEnabled', next);
+      get().showToast(
+        next ? 'Đã bật cảm ứng lực nhấn bút' : 'Đã tắt lực nhấn (nét đều mượt)'
+      );
+    },
+
     toggleScratchOut: () => {
       const next = !get().scratchOutEnabled;
       set({ scratchOutEnabled: next });
@@ -431,12 +464,26 @@ export const useAppStore = create<AppState>((set, get) => {
 
     setZoom: (zoom) => set({ zoom: Math.max(0.5, Math.min(2.5, Number(zoom.toFixed(2)))) }),
 
+    setTheme: (themeId) => {
+      const isDark = applyThemeDom(themeId);
+      const theme = getTheme(themeId);
+      set({ themeId, darkMode: isDark });
+      void setMeta('themeId', themeId);
+      void setMeta('darkMode', isDark);
+      get().showToast(`Giao diện: ${theme.label}`);
+    },
+
     toggleDarkMode: () => {
-      const next = !get().darkMode;
-      applyDarkClass(next);
-      set({ darkMode: next });
-      void setMeta('darkMode', next);
-      get().showToast(next ? 'Chế độ tối (mực tự đảo màu)' : 'Chế độ giấy sáng');
+      const next: ThemeId = get().darkMode ? 'light' : 'dark';
+      get().setTheme(next);
+    },
+
+    setFocusMode: (enabled) => set({ focusMode: enabled }),
+
+    markStylusDetected: () => {
+      if (!get().stylusDetected) {
+        set({ stylusDetected: true });
+      }
     },
 
     setSidebarOpen: (open) => set({ sidebarOpen: open }),
@@ -674,15 +721,21 @@ export const useAppStore = create<AppState>((set, get) => {
 
     setPageTemplate: (pageId, template) => {
       mutateActiveNotebookPages((pages) =>
-        pages.map((p) =>
-          p.id === pageId
-            ? {
-                ...p,
-                template,
-                lineSpacing: template === 'ruled' || template === 'cornell' ? 32 : 28,
-              }
-            : p
-        )
+        pages.map((p) => {
+          if (p.id !== pageId) return p;
+          const preset = detectSpacingPreset(p.template, p.lineSpacing);
+          return {
+            ...p,
+            template,
+            lineSpacing: getSpacingForTemplate(template, preset),
+          };
+        })
+      );
+    },
+
+    setPageLineSpacing: (pageId, lineSpacing) => {
+      mutateActiveNotebookPages((pages) =>
+        pages.map((p) => (p.id === pageId ? { ...p, lineSpacing } : p))
       );
     },
 

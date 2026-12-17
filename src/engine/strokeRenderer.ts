@@ -60,11 +60,13 @@ export function getSvgPathFromStrokeOutline(outline: number[][]): string {
 function getStrokeOutlinePoints(
   points: StrokePoint[],
   tool: PenTool,
-  size: number
+  size: number,
+  usePressure = true
 ): number[][] {
   if (points.length === 0) return [];
 
-  const hasRealPressure = points.some((p) => p.pressure > 0 && Math.abs(p.pressure - 0.5) > 0.02);
+  const hasRealPressure =
+    usePressure && points.some((p) => p.pressure > 0 && Math.abs(p.pressure - 0.5) > 0.02);
 
   let avgTilt = 0;
   if (tool === 'pencil') {
@@ -75,7 +77,19 @@ function getStrokeOutlinePoints(
     avgTilt = Math.min(45, sum / points.length);
   }
 
-  const input = points.map((p) => [p.x, p.y, p.pressure]);
+  const input = points.map((p) => [p.x, p.y, usePressure ? p.pressure : 0.5]);
+
+  if (!usePressure) {
+    return getStroke(input, {
+      size: tool === 'highlighter' ? size * 3.1 : tool === 'fountain' ? size * 1.05 : size,
+      thinning: 0,
+      smoothing: 0.55,
+      streamline: 0.48,
+      simulatePressure: false,
+      start: { taper: 0, cap: tool !== 'highlighter' },
+      end: { taper: 0, cap: tool !== 'highlighter' },
+    });
+  }
 
   switch (tool) {
     case 'fountain':
@@ -124,7 +138,12 @@ function getStrokeOutlinePoints(
 }
 
 export function buildStrokeOutline(stroke: Stroke): number[][] {
-  return getStrokeOutlinePoints(stroke.points, stroke.tool, stroke.size);
+  return getStrokeOutlinePoints(
+    stroke.points,
+    stroke.tool,
+    stroke.size,
+    stroke.usePressure ?? true
+  );
 }
 
 export function renderShape(

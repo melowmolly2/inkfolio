@@ -46,6 +46,7 @@ export interface Stroke {
   points: StrokePoint[];
   bbox: BBox;
   shape?: ShapeData;
+  usePressure?: boolean;
 }
 
 export interface TextBlock {

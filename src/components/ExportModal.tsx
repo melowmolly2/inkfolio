@@ -5,8 +5,15 @@ import { exportNotebookBackupJSON } from '../storage/localSync';
 import { useAppStore } from '../store/useAppStore';
 
 export function ExportModal() {
-  const { exportOpen, setExportOpen, notebooks, activeNotebookId, activePageId, darkMode, showToast } =
-    useAppStore();
+  const {
+    exportOpen,
+    setExportOpen,
+    notebooks,
+    activeNotebookId,
+    activePageId,
+    themeId,
+    showToast,
+  } = useAppStore();
 
   const [useLightPaper, setUseLightPaper] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
@@ -18,19 +25,19 @@ export function ExportModal() {
 
   const activePage =
     activeNb.pages.find((p) => p.id === activePageId) ?? activeNb.pages[0];
-  const exportDark = useLightPaper ? false : darkMode;
+  const exportTheme = useLightPaper ? 'light' : themeId;
 
   const runExport = async (kind: 'pdf' | 'png' | 'svg' | 'json') => {
     setBusy(kind);
     try {
       if (kind === 'pdf') {
-        await exportNotebookToPDF(activeNb, exportDark);
+        await exportNotebookToPDF(activeNb, exportTheme);
         showToast('Đã xuất toàn bộ sổ tay sang PDF');
       } else if (kind === 'png' && activePage) {
-        await exportPageToPNG(activePage, `${activeNb.title}-trang`, exportDark);
+        await exportPageToPNG(activePage, `${activeNb.title}-trang`, exportTheme);
         showToast('Đã xuất trang hiện tại sang PNG');
       } else if (kind === 'svg' && activePage) {
-        await exportPageToSVG(activePage, `${activeNb.title}-trang`, exportDark);
+        await exportPageToSVG(activePage, `${activeNb.title}-trang`, exportTheme);
         showToast('Đã xuất trang hiện tại sang SVG vector');
       } else if (kind === 'json') {
         await exportNotebookBackupJSON(activeNb);

@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { isScratchOutGesture, selectByLasso } from '../gestures';
 import { renderMarkdownWithMath } from '../markdownMath';
+import { detectSpacingPreset, getSpacingForTemplate } from '../paperRenderer';
 import { recognizeShape } from '../shapeRecognition';
 import { adaptInkColor } from '../smartColor';
-import { computeBBox } from '../strokeRenderer';
+import { buildStrokeOutline, computeBBox } from '../strokeRenderer';
+import { getTheme } from '../themes';
 import type { Page, Stroke, StrokePoint } from '../../types/note';
 
 function pts(coords: [number, number][]): StrokePoint[] {
@@ -257,6 +259,47 @@ describe('InkFolio engine', () => {
       expect(html).toContain('<strong>Công thức:</strong>');
       expect(html).toContain('katex');
       expect(html).toContain('katex-display');
+    });
+  });
+
+  describe('themes, spacing presets, and pressure toggle', () => {
+    it('returns distinct Dracula, Monokai, Nord, and Sepia themes', () => {
+      expect(getTheme('dracula').paperBg).toBe('#282a36');
+      expect(getTheme('dracula').isDark).toBe(true);
+      expect(getTheme('monokai').paperBg).toBe('#272822');
+      expect(getTheme('nord').paperBg).toBe('#2e3440');
+      expect(getTheme('sepia').isDark).toBe(false);
+    });
+
+    it('maps and detects small / medium / large spacing per paper template', () => {
+      const smallRuled = getSpacingForTemplate('ruled', 'small');
+      const largeGrid = getSpacingForTemplate('grid', 'large');
+      expect(smallRuled).toBe(24);
+      expect(largeGrid).toBe(38);
+      expect(detectSpacingPreset('ruled', smallRuled)).toBe('small');
+      expect(detectSpacingPreset('grid', largeGrid)).toBe('large');
+    });
+
+    it('builds uniform-width stroke outline when usePressure is false', () => {
+      const variedPts: StrokePoint[] = [
+        { x: 0, y: 0, pressure: 0.1, tiltX: 0, tiltY: 0, t: 0 },
+        { x: 40, y: 0, pressure: 0.95, tiltX: 0, tiltY: 0, t: 16 },
+        { x: 80, y: 0, pressure: 0.15, tiltX: 0, tiltY: 0, t: 32 },
+      ];
+      const base: Stroke = {
+        id: 'p-test',
+        tool: 'fountain',
+        color: '#18181b',
+        size: 6,
+        opacity: 1,
+        points: variedPts,
+        bbox: computeBBox(variedPts),
+      };
+      const withPressure = buildStrokeOutline({ ...base, usePressure: true });
+      const withoutPressure = buildStrokeOutline({ ...base, usePressure: false });
+      expect(withPressure.length).toBeGreaterThan(4);
+      expect(withoutPressure.length).toBeGreaterThan(4);
+      expect(withPressure).not.toEqual(withoutPressure);
     });
   });
 });

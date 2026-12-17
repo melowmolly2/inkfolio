@@ -12,7 +12,12 @@ import {
   SlidersHorizontal,
   TextT,
 } from '@phosphor-icons/react';
-import { PAPER_TEMPLATES } from '../engine/paperRenderer';
+import {
+  PAPER_TEMPLATES,
+  SPACING_PRESET_LABELS,
+  detectSpacingPreset,
+  getSpacingForTemplate,
+} from '../engine/paperRenderer';
 import { HIGHLIGHTER_SWATCHES, INK_SWATCHES, adaptInkColor } from '../engine/smartColor';
 import { useAppStore } from '../store/useAppStore';
 import type { ActiveTool, PenTool } from '../types/note';
@@ -33,15 +38,19 @@ export function FloatingToolbar() {
     setEraserMode,
     palmRejection,
     togglePalmRejection,
+    pressureEnabled,
+    togglePressureEnabled,
     scratchOutEnabled,
     toggleScratchOut,
     holdToShapeEnabled,
     toggleHoldToShape,
+    stylusDetected,
     darkMode,
     notebooks,
     activeNotebookId,
     activePageId,
     setPageTemplate,
+    setPageLineSpacing,
     addImageFromFile,
     appendPdfToCurrentNotebook,
   } = useAppStore();
@@ -80,6 +89,23 @@ export function FloatingToolbar() {
           </div>
 
           <div className="space-y-2">
+            <label className="flex items-center justify-between cursor-pointer">
+              <div>
+                <div className="font-medium text-zinc-800 dark:text-zinc-200">
+                  Cảm ứng lực nhấn bút
+                </div>
+                <div className="text-[11px] text-zinc-500">
+                  Bật để thanh đậm theo lực ấn, tắt để nét đều mượt
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={pressureEnabled}
+                onChange={togglePressureEnabled}
+                className="h-4 w-4 accent-blue-600"
+              />
+            </label>
+
             <label className="flex items-center justify-between cursor-pointer">
               <div>
                 <div className="font-medium text-zinc-800 dark:text-zinc-200">
@@ -147,11 +173,50 @@ export function FloatingToolbar() {
                   </button>
                 ))}
               </div>
+
+              {activePage.template !== 'blank' && (
+                <div className="pt-1.5 flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
+                    Kích thước dòng / ô
+                  </span>
+                  <div className="flex items-center gap-1">
+                    {SPACING_PRESET_LABELS.map((preset) => {
+                      const active =
+                        detectSpacingPreset(activePage.template, activePage.lineSpacing) ===
+                        preset.id;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() =>
+                            setPageLineSpacing(
+                              activePage.id,
+                              getSpacingForTemplate(activePage.template, preset.id)
+                            )
+                          }
+                          className={`rounded-lg px-2.5 py-1 text-[11px] font-medium border transition-colors ${
+                            active
+                              ? 'border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
+                              : 'border-zinc-200 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
-          <div className="pt-2 border-t border-zinc-200 dark:border-zinc-800 text-[11px] text-zinc-500 space-y-0.5">
-            <div>Phím tắt: `P` Bút · `H` Dạ quang · `E` Tẩy · `L` Khoanh · `T` Chữ</div>
+          <div className="pt-2 border-t border-zinc-200 dark:border-zinc-800 text-[11px] text-zinc-500 space-y-1">
+            <div className="font-medium text-zinc-700 dark:text-zinc-300">
+              {stylusDetected
+                ? 'Bút Stylus: Đã nhận diện tín hiệu bút'
+                : 'Bút Stylus: Chạm bút lên giấy để nhận diện'}
+            </div>
+            <div>Phím tắt: `P` Bút · `H` Dạ quang · `E` Tẩy · `L` Khoanh · `T` Chữ · `F11` Toàn màn hình</div>
             <div>`Ctrl+Z/Y` Hoàn tác · `Ctrl+K` Tìm · `Space+Kéo` Di chuyển trang</div>
           </div>
         </div>

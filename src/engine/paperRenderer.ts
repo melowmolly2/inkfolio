@@ -1,4 +1,5 @@
 import type { PaperTemplate } from '../types/note';
+import { getTheme, type ThemeId } from './themes';
 
 export const PAPER_TEMPLATES: { id: PaperTemplate; label: string }[] = [
   { id: 'blank', label: 'Trắng trơn' },
@@ -8,17 +9,64 @@ export const PAPER_TEMPLATES: { id: PaperTemplate; label: string }[] = [
   { id: 'cornell', label: 'Cornell Notes' },
 ];
 
+export type LineSpacingPreset = 'small' | 'medium' | 'large';
+
+export const SPACING_PRESET_LABELS: { id: LineSpacingPreset; label: string }[] = [
+  { id: 'small', label: 'Nhỏ' },
+  { id: 'medium', label: 'Vừa' },
+  { id: 'large', label: 'To' },
+];
+
+export const SPACING_PRESETS: Record<PaperTemplate, Record<LineSpacingPreset, number>> = {
+  blank: { small: 28, medium: 28, large: 28 },
+  ruled: { small: 24, medium: 32, large: 42 },
+  cornell: { small: 24, medium: 32, large: 42 },
+  grid: { small: 20, medium: 28, large: 38 },
+  dot: { small: 20, medium: 28, large: 38 },
+};
+
+export function getSpacingForTemplate(
+  template: PaperTemplate,
+  preset: LineSpacingPreset
+): number {
+  return SPACING_PRESETS[template][preset];
+}
+
+export function detectSpacingPreset(
+  template: PaperTemplate,
+  lineSpacing: number
+): LineSpacingPreset {
+  const map = SPACING_PRESETS[template];
+  let best: LineSpacingPreset = 'medium';
+  let bestDiff = Infinity;
+  (Object.keys(map) as LineSpacingPreset[]).forEach((key) => {
+    const diff = Math.abs(map[key] - lineSpacing);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      best = key;
+    }
+  });
+  return best;
+}
+
 export function renderPaperBackground(
   ctx: CanvasRenderingContext2D,
   width: number,
   height: number,
   template: PaperTemplate,
   lineSpacing: number,
-  darkMode: boolean
+  darkModeOrTheme: boolean | ThemeId
 ): void {
-  const bg = darkMode ? '#1a1c21' : '#ffffff';
+  const themeId: ThemeId =
+    typeof darkModeOrTheme === 'boolean'
+      ? darkModeOrTheme
+        ? 'dark'
+        : 'light'
+      : darkModeOrTheme;
+  const theme = getTheme(themeId);
+
   ctx.save();
-  ctx.fillStyle = bg;
+  ctx.fillStyle = theme.paperBg;
   ctx.fillRect(0, 0, width, height);
 
   if (template === 'blank') {
@@ -26,17 +74,13 @@ export function renderPaperBackground(
     return;
   }
 
-  const spacing = Math.max(16, lineSpacing || 28);
-  const lineColor = darkMode ? 'rgba(255, 255, 255, 0.08)' : 'rgba(24, 24, 27, 0.085)';
-  const marginColor = darkMode ? 'rgba(248, 113, 113, 0.28)' : 'rgba(220, 38, 38, 0.24)';
-  const dotColor = darkMode ? 'rgba(255, 255, 255, 0.22)' : 'rgba(24, 24, 27, 0.22)';
-
+  const spacing = Math.max(14, lineSpacing || 28);
   ctx.lineWidth = 1;
 
   if (template === 'ruled') {
     const marginX = 76;
     const startY = 84;
-    ctx.strokeStyle = lineColor;
+    ctx.strokeStyle = theme.lineColor;
     ctx.beginPath();
     for (let y = startY; y < height - 36; y += spacing) {
       const py = Math.round(y) + 0.5;
@@ -45,13 +89,13 @@ export function renderPaperBackground(
     }
     ctx.stroke();
 
-    ctx.strokeStyle = marginColor;
+    ctx.strokeStyle = theme.marginColor;
     ctx.beginPath();
     ctx.moveTo(marginX + 0.5, 0);
     ctx.lineTo(marginX + 0.5, height);
     ctx.stroke();
   } else if (template === 'grid') {
-    ctx.strokeStyle = lineColor;
+    ctx.strokeStyle = theme.lineColor;
     ctx.beginPath();
     for (let x = spacing; x < width; x += spacing) {
       const px = Math.round(x) + 0.5;
@@ -65,7 +109,7 @@ export function renderPaperBackground(
     }
     ctx.stroke();
   } else if (template === 'dot') {
-    ctx.fillStyle = dotColor;
+    ctx.fillStyle = theme.dotColor;
     for (let y = spacing; y < height - spacing / 2; y += spacing) {
       for (let x = spacing; x < width - spacing / 2; x += spacing) {
         ctx.fillRect(Math.round(x) - 0.75, Math.round(y) - 0.75, 1.5, 1.5);
@@ -76,7 +120,7 @@ export function renderPaperBackground(
     const cueX = Math.round(width * 0.27);
     const summaryY = Math.round(height - 165);
 
-    ctx.strokeStyle = lineColor;
+    ctx.strokeStyle = theme.lineColor;
     ctx.beginPath();
     for (let y = topBand + spacing; y < summaryY; y += spacing) {
       const py = Math.round(y) + 0.5;
@@ -85,7 +129,7 @@ export function renderPaperBackground(
     }
     ctx.stroke();
 
-    ctx.strokeStyle = darkMode ? 'rgba(96, 165, 250, 0.35)' : 'rgba(37, 99, 235, 0.32)';
+    ctx.strokeStyle = theme.cornellLineColor;
     ctx.lineWidth = 1.4;
     ctx.beginPath();
     ctx.moveTo(28, topBand + 0.5);

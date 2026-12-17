@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useRef } from 'react';
-import { Plus } from '@phosphor-icons/react';
+import {
+  ArrowClockwise,
+  ArrowCounterClockwise,
+  CornersIn,
+  Plus,
+} from '@phosphor-icons/react';
 import { ExportModal } from './components/ExportModal';
 import { FloatingToolbar } from './components/FloatingToolbar';
 import { NewNotebookModal } from './components/NewNotebookModal';
@@ -8,6 +13,8 @@ import { SearchModal } from './components/SearchModal';
 import { Sidebar } from './components/Sidebar';
 import { ToastHost } from './components/ToastHost';
 import { TopBar } from './components/TopBar';
+import { getTheme } from './engine/themes';
+import { isTauriRuntime } from './storage/localSync';
 import { useAppStore } from './store/useAppStore';
 
 export function App() {
@@ -25,6 +32,10 @@ export function App() {
     setSearchOpen,
     sidebarOpen,
     setSidebarOpen,
+    themeId,
+    focusMode,
+    setFocusMode,
+    historyByNotebook,
     selection,
     clearSelection,
     deleteSelection,
@@ -39,20 +50,77 @@ export function App() {
   const scrollRef = useRef<HTMLDivElement>(null);
   const previousToolRef = useRef(useAppStore.getState().activeTool);
   const spaceHeldRef = useRef(false);
+  const preFocusRef = useRef<{ sidebarOpen: boolean; zoom: number } | null>(null);
 
   useEffect(() => {
     void init();
   }, [init]);
 
   const activeNb = notebooks.find((n) => n.id === activeNotebookId) ?? null;
+  const activeTheme = getTheme(themeId);
+  const stack = activeNb ? historyByNotebook[activeNb.id] : undefined;
+  const canUndo = Boolean(stack && stack.past.length > 0);
+  const canRedo = Boolean(stack && stack.future.length > 0);
 
   const handleFitWidth = useCallback(() => {
     const el = scrollRef.current;
     const page = activeNb?.pages[0];
     if (!el || !page) return;
-    const available = Math.max(320, el.clientWidth - 64);
+    const available = Math.max(320, el.clientWidth - (focusMode ? 24 : 64));
     setZoom(available / page.width);
-  }, [activeNb, setZoom]);
+  }, [activeNb, focusMode, setZoom]);
+
+  const toggleFocusMode = useCallback(
+    async (explicit?: boolean) => {
+      const current = useAppStore.getState().focusMode;
+      const next = explicit ?? !current;
+      if (next === current) return;
+
+      if (next) {
+        preFocusRef.current = {
+          sidebarOpen: useAppStore.getState().sidebarOpen,
+          zoom: useAppStore.getState().zoom,
+        };
+        setFocusMode(true);
+        setSidebarOpen(false);
+      } else {
+        setFocusMode(false);
+        if (preFocusRef.current) {
+          setSidebarOpen(preFocusRef.current.sidebarOpen);
+          setZoom(preFocusRef.current.zoom);
+          preFocusRef.current = null;
+        }
+      }
+
+      try {
+        if (isTauriRuntime()) {
+          const { getCurrentWindow } = await import('@tauri-apps/api/window');
+          await getCurrentWindow().setFullscreen(next);
+        } else if (typeof document !== 'undefined') {
+          if (next && !document.fullscreenElement && document.documentElement.requestFullscreen) {
+            await document.documentElement.requestFullscreen();
+          } else if (!next && document.fullscreenElement && document.exitFullscreen) {
+            await document.exitFullscreen();
+          }
+        }
+      } catch {
+        // Ignore fullscreen permission errors in headless/embedded contexts
+      }
+
+      if (next) {
+        setTimeout(() => {
+          const page = useAppStore
+            .getState()
+            .notebooks.find((n) => n.id === useAppStore.getState().activeNotebookId)?.pages[0];
+          const el = scrollRef.current;
+          if (page && el) {
+            setZoom(Math.max(320, el.clientWidth - 24) / page.width);
+          }
+        }, 120);
+      }
+    },
+    [setFocusMode, setSidebarOpen, setZoom]
+  );
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -64,6 +132,12 @@ export function App() {
 
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
+
+      if (e.key === 'F11') {
+        e.preventDefault();
+        void toggleFocusMode();
+        return;
+      }
 
       if (mod && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -126,6 +200,11 @@ export function App() {
         return;
       }
 
+      if (e.key === 'Escape' && useAppStore.getState().focusMode) {
+        void toggleFocusMode(false);
+        return;
+      }
+
       if (mod) return;
 
       switch (e.key.toLowerCase()) {
@@ -171,6 +250,7 @@ export function App() {
     setSearchOpen,
     setSidebarOpen,
     sidebarOpen,
+    toggleFocusMode,
     undo,
   ]);
 
@@ -225,14 +305,52 @@ export function App() {
 
   return (
     <div className="flex h-dvh w-full flex-col overflow-hidden bg-zinc-100 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
-      <TopBar onFitWidth={handleFitWidth} />
+      {!focusMode && (
+        <TopBar onFitWidth={handleFitWidth} onToggleFocusMode={() => void toggleFocusMode()} />
+      )}
+
+      {focusMode && (
+        <div className="fixed top-3 right-3 z-40 flex items-center gap-1 rounded-xl border border-zinc-200/90 bg-white/90 px-2 py-1 shadow-lg backdrop-blur-md dark:border-zinc-700/80 dark:bg-zinc-900/90">
+          <button
+            type="button"
+            disabled={!canUndo}
+            onClick={undo}
+            title="Hoàn tác (Ctrl+Z)"
+            className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-700 hover:bg-zinc-100 disabled:opacity-35 dark:text-zinc-300 dark:hover:bg-zinc-800"
+          >
+            <ArrowCounterClockwise size={15} />
+          </button>
+          <button
+            type="button"
+            disabled={!canRedo}
+            onClick={redo}
+            title="Làm lại (Ctrl+Y)"
+            className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-700 hover:bg-zinc-100 disabled:opacity-35 dark:text-zinc-300 dark:hover:bg-zinc-800"
+          >
+            <ArrowClockwise size={15} />
+          </button>
+          <span className="px-1.5 text-xs font-medium tabular-nums text-zinc-600 dark:text-zinc-300">
+            {Math.round(zoom * 100)}%
+          </span>
+          <button
+            type="button"
+            onClick={() => void toggleFocusMode(false)}
+            title="Thoát toàn màn hình (F11)"
+            className="flex h-7 items-center gap-1 rounded-lg bg-blue-600 px-2.5 text-xs font-medium text-white hover:bg-blue-700"
+          >
+            <CornersIn size={14} />
+            <span>Thoát (F11)</span>
+          </button>
+        </div>
+      )}
 
       <div className="flex flex-1 min-h-0 overflow-hidden">
-        <Sidebar />
+        {!focusMode && <Sidebar />}
 
         <main
           ref={scrollRef}
-          className="relative flex-1 overflow-auto inkfolio-scroll bg-zinc-200/70 dark:bg-zinc-950"
+          style={{ backgroundColor: activeTheme.deskBg }}
+          className="relative flex-1 overflow-auto inkfolio-scroll"
         >
           {activeNb ? (
             <div className="mx-auto flex min-w-fit flex-col items-center gap-7 px-6 pt-6 pb-28">

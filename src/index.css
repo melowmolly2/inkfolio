@@ -4,6 +4,48 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
+  :root {
+    --ink-desk: #e4e4e7;
+    --ink-chrome: #ffffff;
+    --ink-chrome-border: #e4e4e7;
+    --ink-paper: #ffffff;
+  }
+
+  html[data-theme='sepia'] {
+    --ink-desk: #e6dcc8;
+    --ink-chrome: #faf5ea;
+    --ink-chrome-border: #ded2bc;
+    --ink-paper: #f6f0e2;
+  }
+
+  html[data-theme='dark'] {
+    --ink-desk: #09090b;
+    --ink-chrome: #18181b;
+    --ink-chrome-border: #27272a;
+    --ink-paper: #1a1c21;
+  }
+
+  html[data-theme='dracula'] {
+    --ink-desk: #1e1f29;
+    --ink-chrome: #21222c;
+    --ink-chrome-border: #44475a;
+    --ink-paper: #282a36;
+  }
+
+  html[data-theme='monokai'] {
+    --ink-desk: #1d1e19;
+    --ink-chrome: #22231e;
+    --ink-chrome-border: #3e3d32;
+    --ink-paper: #272822;
+  }
+
+  html[data-theme='nord'] {
+    --ink-desk: #242933;
+    --ink-chrome: #272c36;
+    --ink-chrome-border: #3b4252;
+    --ink-paper: #2e3440;
+  }
+
   html,
   body,
   #root {
@@ -12,6 +54,15 @@
     padding: 0;
     font-family: 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, sans-serif;
   }
+}
+
+.ink-chrome-surface {
+  background-color: var(--ink-chrome);
+  border-color: var(--ink-chrome-border);
+}
+
+.ink-desk-surface {
+  background-color: var(--ink-desk);
 }
 
 .paper-shadow {

@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Copy, Plus, Trash } from '@phosphor-icons/react';
 import { isScratchOutGesture, selectByLasso } from '../engine/gestures';
-import { PAPER_TEMPLATES, renderPaperBackground } from '../engine/paperRenderer';
+import {
+  PAPER_TEMPLATES,
+  SPACING_PRESET_LABELS,
+  detectSpacingPreset,
+  getSpacingForTemplate,
+  renderPaperBackground,
+} from '../engine/paperRenderer';
 import { renderPdfPageToCanvas } from '../engine/pdfImport';
 import { recognizeShape } from '../engine/shapeRecognition';
 import { INK_SWATCHES } from '../engine/smartColor';
@@ -11,6 +17,7 @@ import {
   renderShape,
   renderStroke,
 } from '../engine/strokeRenderer';
+import { getTheme } from '../engine/themes';
 import { getAsset } from '../storage/db';
 import { useAppStore } from '../store/useAppStore';
 import type { ImageBlock, Page, PaperTemplate, PenTool, ShapeData, Stroke, StrokePoint } from '../types/note';
@@ -26,11 +33,20 @@ interface Props {
 
 const PEN_TOOLS = new Set<string>(['ballpoint', 'fountain', 'pencil', 'highlighter']);
 
-function toLogicalPoint(e: PointerEvent, rect: DOMRect, zoom: number): StrokePoint {
+function toLogicalPoint(
+  e: PointerEvent,
+  rect: DOMRect,
+  zoom: number,
+  pressureEnabled: boolean
+): StrokePoint {
   return {
     x: (e.clientX - rect.left) / zoom,
     y: (e.clientY - rect.top) / zoom,
-    pressure: e.pressure > 0 ? e.pressure : e.pointerType === 'pen' ? 0.5 : 0.5,
+    pressure: !pressureEnabled
+      ? 0.5
+      : e.pressure > 0
+        ? e.pressure
+        : 0.5,
     tiltX: e.tiltX || 0,
     tiltY: e.tiltY || 0,
     t: e.timeStamp || Date.now(),
@@ -141,9 +157,12 @@ export function PageCanvas({
     toolConfigs,
     eraserMode,
     palmRejection,
+    pressureEnabled,
     scratchOutEnabled,
     holdToShapeEnabled,
     zoom,
+    setZoom,
+    themeId,
     darkMode,
     selection,
     setSelection,
@@ -165,6 +184,8 @@ export function PageCanvas({
     duplicatePage,
     deletePage,
     setPageTemplate,
+    setPageLineSpacing,
+    markStylusDetected,
     snapshotHistory,
     showToast,
   } = useAppStore();
@@ -176,6 +197,10 @@ export function PageCanvas({
 
   const [isVisible, setIsVisible] = useState(pageIndex < 2);
   const [newlyCreatedTextId, setNewlyCreatedTextId] = useState<string | null>(null);
+
+  const lastPenTimeRef = useRef<number>(0);
+  const touchPointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchDistRef = useRef<number | null>(null);
 
   // Mutable live-drawing refs (zero React re-renders during pen strokes)
   const drawingRef = useRef<{
@@ -244,7 +269,7 @@ export function PageCanvas({
 
     ctx.save();
     ctx.scale(scale, scale);
-    renderPaperBackground(ctx, page.width, page.height, page.template, page.lineSpacing, darkMode);
+    renderPaperBackground(ctx, page.width, page.height, page.template, page.lineSpacing, themeId);
     ctx.restore();
 
     let cancelled = false;
@@ -277,7 +302,7 @@ export function PageCanvas({
     return () => {
       cancelled = true;
     };
-  }, [isVisible, page.width, page.height, page.template, page.lineSpacing, page.pdfAssetId, page.pdfPageIndex, darkMode, getPixelScale]);
+  }, [isVisible, page.width, page.height, page.template, page.lineSpacing, page.pdfAssetId, page.pdfPageIndex, themeId, darkMode, getPixelScale]);
 
   // 2. Render Committed Canvas (Images + Strokes/Shapes)
   useEffect(() => {
@@ -394,13 +419,14 @@ export function PageCanvas({
           opacity: cfg.opacity,
           points: d.points,
           bbox: { minX: 0, minY: 0, maxX: 0, maxY: 0 },
+          usePressure: pressureEnabled,
         };
         renderStroke(ctx, previewStroke, darkMode);
       }
     }
 
     ctx.restore();
-  }, [darkMode, getPixelScale, toolConfigs]);
+  }, [darkMode, getPixelScale, pressureEnabled, toolConfigs]);
 
   const clearDwellTimer = () => {
     if (drawingRef.current.dwellTimer !== null) {
@@ -429,12 +455,34 @@ export function PageCanvas({
     }
   };
 
+  const handlePointerEnter = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType === 'pen') {
+      lastPenTimeRef.current = performance.now();
+      markStylusDetected();
+    }
+  };
+
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = activeCanvasRef.current;
     if (!canvas) return;
 
-    // Palm rejection: ignore finger touches for drawing so native scroll/zoom works smoothly
+    if (e.pointerType === 'pen') {
+      lastPenTimeRef.current = performance.now();
+      markStylusDetected();
+    }
+
+    // Palm rejection: pen draws with touchAction: 'none'; fingers scroll/pinch smoothly unless pen is active/nearby
     if (palmRejection && e.pointerType === 'touch' && activeTool !== 'pan') {
+      if (drawingRef.current.active || performance.now() - lastPenTimeRef.current < 500) {
+        return;
+      }
+      touchPointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (touchPointersRef.current.size === 2) {
+        const pts = Array.from(touchPointersRef.current.values());
+        pinchDistRef.current = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      } else {
+        pinchDistRef.current = null;
+      }
       return;
     }
 
@@ -443,7 +491,7 @@ export function PageCanvas({
     setActivePage(page.id);
 
     const rect = canvas.getBoundingClientRect();
-    const pt = toLogicalPoint(e.nativeEvent, rect, zoom);
+    const pt = toLogicalPoint(e.nativeEvent, rect, zoom, pressureEnabled);
 
     // Handle Text tool click directly
     if (activeTool === 'text') {
@@ -509,6 +557,42 @@ export function PageCanvas({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType === 'pen') {
+      lastPenTimeRef.current = performance.now();
+      markStylusDetected();
+    }
+
+    if (palmRejection && e.pointerType === 'touch' && activeTool !== 'pan') {
+      const prev = touchPointersRef.current.get(e.pointerId);
+      if (!prev) return;
+      if (drawingRef.current.active || performance.now() - lastPenTimeRef.current < 500) {
+        touchPointersRef.current.clear();
+        pinchDistRef.current = null;
+        return;
+      }
+      const nextPt = { x: e.clientX, y: e.clientY };
+      if (touchPointersRef.current.size === 1 && scrollContainerRef.current) {
+        scrollContainerRef.current.scrollLeft -= nextPt.x - prev.x;
+        scrollContainerRef.current.scrollTop -= nextPt.y - prev.y;
+      } else if (touchPointersRef.current.size === 2) {
+        touchPointersRef.current.set(e.pointerId, nextPt);
+        const pts = Array.from(touchPointersRef.current.values());
+        const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        if (pinchDistRef.current && pinchDistRef.current > 10) {
+          const ratio = dist / pinchDistRef.current;
+          if (Math.abs(ratio - 1) > 0.02) {
+            setZoom(useAppStore.getState().zoom * ratio);
+            pinchDistRef.current = dist;
+          }
+        } else {
+          pinchDistRef.current = dist;
+        }
+        return;
+      }
+      touchPointersRef.current.set(e.pointerId, nextPt);
+      return;
+    }
+
     const d = drawingRef.current;
     if (!d.active || d.pointerId !== e.pointerId) return;
     const canvas = activeCanvasRef.current;
@@ -529,7 +613,7 @@ export function PageCanvas({
     const events = coalesced.length > 0 ? coalesced : [nativeEv];
 
     for (const ev of events) {
-      const pt = toLogicalPoint(ev, rect, zoom);
+      const pt = toLogicalPoint(ev, rect, zoom, pressureEnabled);
       if (d.mode === 'erase') {
         eraseStrokesAtPoint(page.id, pt.x, pt.y, eraserMode === 'partial' ? 6 : 14);
         continue;
@@ -564,6 +648,13 @@ export function PageCanvas({
   };
 
   const finishStroke = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType === 'touch') {
+      touchPointersRef.current.delete(e.pointerId);
+      if (touchPointersRef.current.size < 2) {
+        pinchDistRef.current = null;
+      }
+    }
+
     const d = drawingRef.current;
     if (!d.active || d.pointerId !== e.pointerId) return;
 
@@ -629,6 +720,7 @@ export function PageCanvas({
         points,
         bbox,
         shape: snappedShape ?? undefined,
+        usePressure: pressureEnabled,
       };
 
       addStroke(page.id, stroke);
@@ -738,6 +830,35 @@ export function PageCanvas({
               </option>
             ))}
           </select>
+
+          {page.template !== 'blank' && (
+            <div className="flex items-center rounded border border-zinc-200 bg-white/80 p-0.5 dark:border-zinc-700 dark:bg-zinc-800">
+              {SPACING_PRESET_LABELS.map((preset) => {
+                const active =
+                  detectSpacingPreset(page.template, page.lineSpacing) === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() =>
+                      setPageLineSpacing(
+                        page.id,
+                        getSpacingForTemplate(page.template, preset.id)
+                      )
+                    }
+                    title={`Cỡ dòng / ô: ${preset.label}`}
+                    className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                      active
+                        ? 'bg-blue-600 text-white'
+                        : 'text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-700'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         <div className="flex items-center gap-1 opacity-75 group-hover/page:opacity-100 transition-opacity">
@@ -779,8 +900,9 @@ export function PageCanvas({
         style={{
           width: page.width * zoom,
           height: page.height * zoom,
+          backgroundColor: getTheme(themeId).paperBg,
         }}
-        className="canvas-container paper-shadow relative overflow-hidden rounded-md bg-white dark:bg-[#1a1c21]"
+        className="canvas-container paper-shadow relative overflow-hidden rounded-md"
       >
         {isVisible && (
           <>
@@ -794,18 +916,12 @@ export function PageCanvas({
             />
             <canvas
               ref={activeCanvasRef}
+              onPointerEnter={handlePointerEnter}
               onPointerDown={handlePointerDown}
               onPointerMove={handlePointerMove}
               onPointerUp={finishStroke}
               onPointerCancel={finishStroke}
-              style={{
-                touchAction:
-                  activeTool === 'pan'
-                    ? 'none'
-                    : palmRejection
-                      ? 'pan-y pinch-zoom'
-                      : 'none',
-              }}
+              style={{ touchAction: 'none' }}
               className={`absolute inset-0 h-full w-full ${cursorClass}`}
             />
 

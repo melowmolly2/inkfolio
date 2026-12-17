@@ -1,23 +1,32 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowClockwise,
   ArrowCounterClockwise,
   ArrowsOutLineHorizontal,
+  Check,
   CloudCheck,
+  CornersOut,
   Export,
   FolderSimple,
   MagnifyingGlass,
   Minus,
-  Moon,
+  Palette,
+  PenNib,
   Plus,
   SidebarSimple,
-  Sun,
   Tag,
   X,
 } from '@phosphor-icons/react';
+import { APP_THEMES, getTheme } from '../engine/themes';
 import { useAppStore } from '../store/useAppStore';
 
-export function TopBar({ onFitWidth }: { onFitWidth: () => void }) {
+export function TopBar({
+  onFitWidth,
+  onToggleFocusMode,
+}: {
+  onFitWidth: () => void;
+  onToggleFocusMode: () => void;
+}) {
   const {
     notebooks,
     activeNotebookId,
@@ -28,8 +37,9 @@ export function TopBar({ onFitWidth }: { onFitWidth: () => void }) {
     setExportOpen,
     zoom,
     setZoom,
-    darkMode,
-    toggleDarkMode,
+    themeId,
+    setTheme,
+    stylusDetected,
     renameNotebook,
     addTagToNotebook,
     removeTagFromNotebook,
@@ -40,6 +50,22 @@ export function TopBar({ onFitWidth }: { onFitWidth: () => void }) {
     syncStatus,
     connectLocalSyncFolder,
   } = useAppStore();
+
+  const [themeMenuOpen, setThemeMenuOpen] = useState(false);
+  const themeMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!themeMenuOpen) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (themeMenuRef.current && !themeMenuRef.current.contains(e.target as Node)) {
+        setThemeMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocDown);
+    return () => document.removeEventListener('mousedown', onDocDown);
+  }, [themeMenuOpen]);
+
+  const currentTheme = getTheme(themeId);
 
   const activeNb = notebooks.find((n) => n.id === activeNotebookId) ?? null;
   const stack = activeNb ? historyByNotebook[activeNb.id] : undefined;
@@ -67,7 +93,7 @@ export function TopBar({ onFitWidth }: { onFitWidth: () => void }) {
   };
 
   return (
-    <header className="h-12 shrink-0 flex items-center justify-between gap-2 border-b border-zinc-200 bg-white/85 px-3 backdrop-blur-md dark:border-zinc-800 dark:bg-zinc-900/85">
+    <header className="relative z-30 h-12 shrink-0 flex items-center justify-between gap-2 border-b border-zinc-200 bg-white/85 px-3 backdrop-blur-md dark:border-zinc-800 dark:bg-zinc-900/85">
       {/* Left: Sidebar toggle, title & tags */}
       <div className="flex items-center gap-2 min-w-0 flex-1">
         <button
@@ -234,14 +260,80 @@ export function TopBar({ onFitWidth }: { onFitWidth: () => void }) {
           </button>
         </div>
 
+        {stylusDetected && (
+          <span
+            title="Đã phát hiện bút cảm ứng Stylus"
+            className="hidden xl:inline-flex items-center gap-1 rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700 dark:bg-blue-950/60 dark:text-blue-300"
+          >
+            <PenNib size={12} weight="fill" />
+            <span>Stylus</span>
+          </span>
+        )}
+
         <button
           type="button"
-          onClick={toggleDarkMode}
-          title={darkMode ? 'Chuyển sang giấy sáng' : 'Chế độ tối (Smart Ink Inversion)'}
+          onClick={onToggleFocusMode}
+          title="Phóng to trang giấy toàn màn hình (F11)"
           className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
         >
-          {darkMode ? <Sun size={18} weight="fill" className="text-amber-400" /> : <Moon size={18} />}
+          <CornersOut size={17} />
         </button>
+
+        {/* Theme Picker */}
+        <div ref={themeMenuRef} className="relative">
+          <button
+            type="button"
+            onClick={() => setThemeMenuOpen((v) => !v)}
+            title={`Giao diện: ${currentTheme.label}`}
+            className="flex h-8 items-center gap-1.5 rounded-lg px-2 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          >
+            <Palette size={17} />
+            <span
+              className="h-3 w-3 rounded-full border border-zinc-300 dark:border-zinc-600"
+              style={{ backgroundColor: currentTheme.paperBg }}
+            />
+          </button>
+
+          {themeMenuOpen && (
+            <div className="absolute right-0 top-10 z-40 w-52 rounded-xl border border-zinc-200 bg-white/95 p-1.5 shadow-xl backdrop-blur-md dark:border-zinc-700 dark:bg-zinc-900/95">
+              <div className="px-2 py-1 text-[11px] font-semibold text-zinc-400 uppercase tracking-wider">
+                Giao diện & Giấy
+              </div>
+              {APP_THEMES.map((t) => {
+                const selected = t.id === themeId;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => {
+                      setTheme(t.id);
+                      setThemeMenuOpen(false);
+                    }}
+                    className={`w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                      selected
+                        ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
+                        : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2">
+                      <span className="flex items-center -space-x-1">
+                        {t.swatchPreview.map((col, idx) => (
+                          <span
+                            key={idx}
+                            className="h-3.5 w-3.5 rounded-full border border-black/15"
+                            style={{ backgroundColor: col }}
+                          />
+                        ))}
+                      </span>
+                      <span>{t.label}</span>
+                    </span>
+                    {selected && <Check size={14} weight="bold" />}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
 
         <button
           type="button"
