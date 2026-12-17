@@ -1,0 +1,157 @@
+import { useState } from 'react';
+import { FileCode, FileImage, FilePdf, FloppyDisk, X } from '@phosphor-icons/react';
+import { exportNotebookToPDF, exportPageToPNG, exportPageToSVG } from '../engine/export';
+import { exportNotebookBackupJSON } from '../storage/localSync';
+import { useAppStore } from '../store/useAppStore';
+
+export function ExportModal() {
+  const { exportOpen, setExportOpen, notebooks, activeNotebookId, activePageId, darkMode, showToast } =
+    useAppStore();
+
+  const [useLightPaper, setUseLightPaper] = useState(true);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  if (!exportOpen) return null;
+
+  const activeNb = notebooks.find((n) => n.id === activeNotebookId);
+  if (!activeNb) return null;
+
+  const activePage =
+    activeNb.pages.find((p) => p.id === activePageId) ?? activeNb.pages[0];
+  const exportDark = useLightPaper ? false : darkMode;
+
+  const runExport = async (kind: 'pdf' | 'png' | 'svg' | 'json') => {
+    setBusy(kind);
+    try {
+      if (kind === 'pdf') {
+        await exportNotebookToPDF(activeNb, exportDark);
+        showToast('Đã xuất toàn bộ sổ tay sang PDF');
+      } else if (kind === 'png' && activePage) {
+        await exportPageToPNG(activePage, `${activeNb.title}-trang`, exportDark);
+        showToast('Đã xuất trang hiện tại sang PNG');
+      } else if (kind === 'svg' && activePage) {
+        await exportPageToSVG(activePage, `${activeNb.title}-trang`, exportDark);
+        showToast('Đã xuất trang hiện tại sang SVG vector');
+      } else if (kind === 'json') {
+        await exportNotebookBackupJSON(activeNb);
+        showToast('Đã tải tệp sao lưu .inkfolio.json');
+      }
+      setExportOpen(false);
+    } catch (err) {
+      showToast(`Lỗi khi xuất tệp: ${(err as Error).message}`);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <div
+      onClick={() => setExportOpen(false)}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-md rounded-2xl border border-zinc-200 bg-white p-5 shadow-2xl dark:border-zinc-700 dark:bg-zinc-900 space-y-4"
+      >
+        <div className="flex items-center justify-between">
+          <div>
+            <h2 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
+              Xuất & Sao lưu
+            </h2>
+            <p className="text-xs text-zinc-500 truncate max-w-[300px]">{activeNb.title}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setExportOpen(false)}
+            className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+          >
+            <X size={16} />
+          </button>
+        </div>
+
+        <label className="flex items-center justify-between rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2.5 text-xs dark:border-zinc-700 dark:bg-zinc-800/60 cursor-pointer">
+          <div>
+            <div className="font-medium text-zinc-800 dark:text-zinc-200">
+              Dùng nền giấy sáng để in ấn
+            </div>
+            <div className="text-[11px] text-zinc-500">
+              Giữ mực tối rõ nét khi in hoặc chia sẻ tài liệu
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            checked={useLightPaper}
+            onChange={(e) => setUseLightPaper(e.target.checked)}
+            className="h-4 w-4 accent-blue-600"
+          />
+        </label>
+
+        <div className="grid grid-cols-1 gap-2">
+          <button
+            type="button"
+            disabled={busy !== null}
+            onClick={() => void runExport('pdf')}
+            className="flex items-center gap-3 rounded-xl border border-zinc-200 p-3 text-left hover:border-blue-500 hover:bg-blue-50/40 dark:border-zinc-700 dark:hover:bg-zinc-800 transition-colors"
+          >
+            <FilePdf size={22} className="text-red-500 shrink-0" />
+            <div className="flex-1">
+              <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                Xuất PDF toàn bộ sổ tay ({activeNb.pages.length} trang)
+              </div>
+              <div className="text-[11px] text-zinc-500">Độ phân giải cao 2x, giữ đúng tỷ lệ trang</div>
+            </div>
+            {busy === 'pdf' && <span className="text-[11px] text-blue-600">Đang tạo...</span>}
+          </button>
+
+          <button
+            type="button"
+            disabled={busy !== null || !activePage}
+            onClick={() => void runExport('png')}
+            className="flex items-center gap-3 rounded-xl border border-zinc-200 p-3 text-left hover:border-blue-500 hover:bg-blue-50/40 dark:border-zinc-700 dark:hover:bg-zinc-800 transition-colors"
+          >
+            <FileImage size={22} className="text-blue-600 shrink-0" />
+            <div className="flex-1">
+              <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                Xuất PNG trang hiện tại
+              </div>
+              <div className="text-[11px] text-zinc-500">Ảnh sắc nét dùng cho báo cáo / slide</div>
+            </div>
+            {busy === 'png' && <span className="text-[11px] text-blue-600">Đang tạo...</span>}
+          </button>
+
+          <button
+            type="button"
+            disabled={busy !== null || !activePage}
+            onClick={() => void runExport('svg')}
+            className="flex items-center gap-3 rounded-xl border border-zinc-200 p-3 text-left hover:border-blue-500 hover:bg-blue-50/40 dark:border-zinc-700 dark:hover:bg-zinc-800 transition-colors"
+          >
+            <FileCode size={22} className="text-emerald-600 shrink-0" />
+            <div className="flex-1">
+              <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                Xuất SVG Vector trang hiện tại
+              </div>
+              <div className="text-[11px] text-zinc-500">Nét vector vô hạn độ phân giải, mở bằng Figma/Illustrator</div>
+            </div>
+            {busy === 'svg' && <span className="text-[11px] text-blue-600">Đang tạo...</span>}
+          </button>
+
+          <button
+            type="button"
+            disabled={busy !== null}
+            onClick={() => void runExport('json')}
+            className="flex items-center gap-3 rounded-xl border border-zinc-200 p-3 text-left hover:border-blue-500 hover:bg-blue-50/40 dark:border-zinc-700 dark:hover:bg-zinc-800 transition-colors"
+          >
+            <FloppyDisk size={22} className="text-amber-600 shrink-0" />
+            <div className="flex-1">
+              <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                Tải bản sao lưu (.inkfolio.json)
+              </div>
+              <div className="text-[11px] text-zinc-500">Chứa toàn bộ nét vẽ, ảnh và trang để đồng bộ / khôi phục</div>
+            </div>
+            {busy === 'json' && <span className="text-[11px] text-blue-600">Đang lưu...</span>}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

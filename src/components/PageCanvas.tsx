@@ -1,0 +1,911 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Copy, Plus, Trash } from '@phosphor-icons/react';
+import { isScratchOutGesture, selectByLasso } from '../engine/gestures';
+import { PAPER_TEMPLATES, renderPaperBackground } from '../engine/paperRenderer';
+import { renderPdfPageToCanvas } from '../engine/pdfImport';
+import { recognizeShape } from '../engine/shapeRecognition';
+import { INK_SWATCHES } from '../engine/smartColor';
+import {
+  computeBBox,
+  computeShapeBBox,
+  renderShape,
+  renderStroke,
+} from '../engine/strokeRenderer';
+import { getAsset } from '../storage/db';
+import { useAppStore } from '../store/useAppStore';
+import type { ImageBlock, Page, PaperTemplate, PenTool, ShapeData, Stroke, StrokePoint } from '../types/note';
+import { TextBlockItem } from './TextBlockItem';
+
+interface Props {
+  page: Page;
+  pageIndex: number;
+  isLastPage: boolean;
+  totalPages: number;
+  scrollContainerRef: React.RefObject<HTMLDivElement | null>;
+}
+
+const PEN_TOOLS = new Set<string>(['ballpoint', 'fountain', 'pencil', 'highlighter']);
+
+function toLogicalPoint(e: PointerEvent, rect: DOMRect, zoom: number): StrokePoint {
+  return {
+    x: (e.clientX - rect.left) / zoom,
+    y: (e.clientY - rect.top) / zoom,
+    pressure: e.pressure > 0 ? e.pressure : e.pointerType === 'pen' ? 0.5 : 0.5,
+    tiltX: e.tiltX || 0,
+    tiltY: e.tiltY || 0,
+    t: e.timeStamp || Date.now(),
+  };
+}
+
+function ImageBlockOverlay({
+  pageId,
+  block,
+  zoom,
+  isSelected,
+}: {
+  pageId: string;
+  block: ImageBlock;
+  zoom: number;
+  isSelected: boolean;
+}) {
+  const { updateImageBlock, deleteImageBlock } = useAppStore();
+
+  const handleDrag = (e: React.PointerEvent) => {
+    e.stopPropagation();
+    const sx = e.clientX;
+    const sy = e.clientY;
+    const ox = block.x;
+    const oy = block.y;
+    const onMove = (mv: PointerEvent) => {
+      updateImageBlock(
+        pageId,
+        block.id,
+        { x: Math.max(0, ox + (mv.clientX - sx) / zoom), y: Math.max(0, oy + (mv.clientY - sy) / zoom) },
+        false
+      );
+    };
+    const onUp = (up: PointerEvent) => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      updateImageBlock(
+        pageId,
+        block.id,
+        { x: Math.max(0, ox + (up.clientX - sx) / zoom), y: Math.max(0, oy + (up.clientY - sy) / zoom) },
+        true
+      );
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const handleResize = (e: React.PointerEvent) => {
+    e.stopPropagation();
+    const sx = e.clientX;
+    const ow = block.width;
+    const oh = block.height;
+    const ratio = ow / Math.max(1, oh);
+    const onMove = (mv: PointerEvent) => {
+      const nw = Math.max(48, ow + (mv.clientX - sx) / zoom);
+      updateImageBlock(pageId, block.id, { width: nw, height: Math.round(nw / ratio) }, false);
+    };
+    const onUp = (up: PointerEvent) => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      const nw = Math.max(48, ow + (up.clientX - sx) / zoom);
+      updateImageBlock(pageId, block.id, { width: nw, height: Math.round(nw / ratio) }, true);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  return (
+    <div
+      onPointerDown={handleDrag}
+      style={{
+        left: block.x * zoom,
+        top: block.y * zoom,
+        width: block.width * zoom,
+        height: block.height * zoom,
+      }}
+      className={`group absolute z-[5] cursor-move rounded transition-all ${
+        isSelected ? 'ring-2 ring-blue-500' : 'hover:ring-1 hover:ring-blue-400/70'
+      }`}
+    >
+      <button
+        type="button"
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={() => deleteImageBlock(pageId, block.id)}
+        title="Xóa ảnh"
+        className="absolute -top-3 -right-3 hidden group-hover:flex h-6 w-6 items-center justify-center rounded-full bg-zinc-900 text-white shadow hover:bg-red-600"
+      >
+        <Trash size={12} />
+      </button>
+      <div
+        onPointerDown={handleResize}
+        title="Kéo để thay đổi kích thước ảnh"
+        className="absolute bottom-0 right-0 hidden group-hover:block h-3.5 w-3.5 cursor-nwse-resize rounded-tl bg-blue-600"
+      />
+    </div>
+  );
+}
+
+export function PageCanvas({
+  page,
+  pageIndex,
+  isLastPage,
+  totalPages,
+  scrollContainerRef,
+}: Props) {
+  const {
+    activeTool,
+    toolConfigs,
+    eraserMode,
+    palmRejection,
+    scratchOutEnabled,
+    holdToShapeEnabled,
+    zoom,
+    darkMode,
+    selection,
+    setSelection,
+    clearSelection,
+    moveSelection,
+    scaleSelection,
+    recolorSelection,
+    resizeSelectionStrokes,
+    duplicateSelection,
+    deleteSelection,
+    setActivePage,
+    addStroke,
+    eraseStrokesByIds,
+    eraseStrokesAtPoint,
+    addTextBlock,
+    addImageFromFile,
+    autoAppendLastPage,
+    addPage,
+    duplicatePage,
+    deletePage,
+    setPageTemplate,
+    snapshotHistory,
+    showToast,
+  } = useAppStore();
+
+  const containerRef = useRef<HTMLDivElement>(null);
+  const bgCanvasRef = useRef<HTMLCanvasElement>(null);
+  const committedCanvasRef = useRef<HTMLCanvasElement>(null);
+  const activeCanvasRef = useRef<HTMLCanvasElement>(null);
+
+  const [isVisible, setIsVisible] = useState(pageIndex < 2);
+  const [newlyCreatedTextId, setNewlyCreatedTextId] = useState<string | null>(null);
+
+  // Mutable live-drawing refs (zero React re-renders during pen strokes)
+  const drawingRef = useRef<{
+    active: boolean;
+    pointerId: number | null;
+    mode: 'draw' | 'erase' | 'lasso' | 'pan' | null;
+    tool: PenTool;
+    points: StrokePoint[];
+    snappedShape: ShapeData | null;
+    dwellTimer: number | null;
+    dwellAnchor: { x: number; y: number } | null;
+    erasedAnything: boolean;
+    panLast: { x: number; y: number } | null;
+  }>({
+    active: false,
+    pointerId: null,
+    mode: null,
+    tool: 'ballpoint',
+    points: [],
+    snappedShape: null,
+    dwellTimer: null,
+    dwellAnchor: null,
+    erasedAnything: false,
+    panLast: null,
+  });
+
+  // Mount/unmount canvases smoothly with IntersectionObserver
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          setIsVisible(entry.isIntersecting);
+        }
+      },
+      {
+        root: scrollContainerRef.current,
+        rootMargin: '900px 0px',
+      }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [scrollContainerRef]);
+
+  const getPixelScale = useCallback(() => {
+    const dpr = window.devicePixelRatio || 1;
+    const rawScale = dpr * zoom;
+    const maxDim = Math.max(page.width, page.height);
+    const maxAllowedScale = 3072 / Math.max(1, maxDim);
+    return Math.min(rawScale, maxAllowedScale);
+  }, [page.width, page.height, zoom]);
+
+  // 1. Render Background Canvas (Paper + PDF)
+  useEffect(() => {
+    if (!isVisible) return;
+    const canvas = bgCanvasRef.current;
+    if (!canvas) return;
+
+    const scale = getPixelScale();
+    canvas.width = Math.round(page.width * scale);
+    canvas.height = Math.round(page.height * scale);
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.save();
+    ctx.scale(scale, scale);
+    renderPaperBackground(ctx, page.width, page.height, page.template, page.lineSpacing, darkMode);
+    ctx.restore();
+
+    let cancelled = false;
+    if (page.pdfAssetId && page.pdfPageIndex) {
+      const pdfCanvas = document.createElement('canvas');
+      pdfCanvas.width = canvas.width;
+      pdfCanvas.height = canvas.height;
+      renderPdfPageToCanvas(
+        page.pdfAssetId,
+        page.pdfPageIndex,
+        pdfCanvas,
+        page.width,
+        scale,
+        () => cancelled
+      )
+        .then(() => {
+          if (cancelled) return;
+          ctx.save();
+          if (darkMode) {
+            ctx.filter = 'invert(0.88) hue-rotate(180deg)';
+          }
+          ctx.drawImage(pdfCanvas, 0, 0);
+          ctx.restore();
+        })
+        .catch(() => {
+          // PDF page render failed silently
+        });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isVisible, page.width, page.height, page.template, page.lineSpacing, page.pdfAssetId, page.pdfPageIndex, darkMode, getPixelScale]);
+
+  // 2. Render Committed Canvas (Images + Strokes/Shapes)
+  useEffect(() => {
+    if (!isVisible) return;
+    const canvas = committedCanvasRef.current;
+    if (!canvas) return;
+
+    const scale = getPixelScale();
+    canvas.width = Math.round(page.width * scale);
+    canvas.height = Math.round(page.height * scale);
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let cancelled = false;
+
+    const drawAll = async () => {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      // Draw images first
+      if (page.imageBlocks.length > 0) {
+        for (const ib of page.imageBlocks) {
+          const asset = await getAsset(ib.assetId);
+          if (cancelled || !asset) continue;
+          await new Promise<void>((resolve) => {
+            const url = URL.createObjectURL(asset.blob);
+            const img = new Image();
+            img.onload = () => {
+              URL.revokeObjectURL(url);
+              if (!cancelled) {
+                ctx.save();
+                ctx.scale(scale, scale);
+                ctx.drawImage(img, ib.x, ib.y, ib.width, ib.height);
+                ctx.restore();
+              }
+              resolve();
+            };
+            img.onerror = () => {
+              URL.revokeObjectURL(url);
+              resolve();
+            };
+            img.src = url;
+          });
+        }
+      }
+
+      if (cancelled) return;
+      ctx.save();
+      ctx.scale(scale, scale);
+      for (const stroke of page.strokes) {
+        renderStroke(ctx, stroke, darkMode);
+      }
+      ctx.restore();
+    };
+
+    void drawAll();
+    return () => {
+      cancelled = true;
+    };
+  }, [isVisible, page.width, page.height, page.strokes, page.imageBlocks, darkMode, getPixelScale]);
+
+  // 3. Size Active Canvas
+  useEffect(() => {
+    if (!isVisible) return;
+    const canvas = activeCanvasRef.current;
+    if (!canvas) return;
+    const scale = getPixelScale();
+    canvas.width = Math.round(page.width * scale);
+    canvas.height = Math.round(page.height * scale);
+  }, [isVisible, page.width, page.height, getPixelScale]);
+
+  const drawLivePreview = useCallback(() => {
+    const canvas = activeCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d', { desynchronized: true }) ?? canvas.getContext('2d');
+    if (!ctx) return;
+
+    const scale = getPixelScale();
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    const d = drawingRef.current;
+    if (!d.active) return;
+
+    ctx.save();
+    ctx.scale(scale, scale);
+
+    if (d.mode === 'lasso' && d.points.length >= 2) {
+      ctx.strokeStyle = '#2563eb';
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([6, 4]);
+      ctx.fillStyle = 'rgba(37, 99, 235, 0.08)';
+      ctx.beginPath();
+      ctx.moveTo(d.points[0].x, d.points[0].y);
+      for (let i = 1; i < d.points.length; i++) {
+        ctx.lineTo(d.points[i].x, d.points[i].y);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+
+    if (d.mode === 'draw') {
+      const cfg = toolConfigs[d.tool];
+      if (d.snappedShape) {
+        renderShape(ctx, d.snappedShape, cfg.color, cfg.size, cfg.opacity, d.tool, darkMode);
+      } else if (d.points.length > 0) {
+        const previewStroke: Stroke = {
+          id: 'preview',
+          tool: d.tool,
+          color: cfg.color,
+          size: cfg.size,
+          opacity: cfg.opacity,
+          points: d.points,
+          bbox: { minX: 0, minY: 0, maxX: 0, maxY: 0 },
+        };
+        renderStroke(ctx, previewStroke, darkMode);
+      }
+    }
+
+    ctx.restore();
+  }, [darkMode, getPixelScale, toolConfigs]);
+
+  const clearDwellTimer = () => {
+    if (drawingRef.current.dwellTimer !== null) {
+      window.clearTimeout(drawingRef.current.dwellTimer);
+      drawingRef.current.dwellTimer = null;
+    }
+  };
+
+  const scheduleDwellCheck = (pt: StrokePoint) => {
+    if (!holdToShapeEnabled) return;
+    const d = drawingRef.current;
+    if (d.snappedShape) return;
+
+    if (!d.dwellAnchor || Math.hypot(pt.x - d.dwellAnchor.x, pt.y - d.dwellAnchor.y) > 6) {
+      clearDwellTimer();
+      d.dwellAnchor = { x: pt.x, y: pt.y };
+      d.dwellTimer = window.setTimeout(() => {
+        if (!d.active || d.mode !== 'draw' || d.snappedShape) return;
+        const shape = recognizeShape(d.points);
+        if (shape) {
+          d.snappedShape = shape;
+          drawLivePreview();
+          showToast('Đã nắn thành hình học');
+        }
+      }, 420);
+    }
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const canvas = activeCanvasRef.current;
+    if (!canvas) return;
+
+    // Palm rejection: ignore finger touches for drawing so native scroll/zoom works smoothly
+    if (palmRejection && e.pointerType === 'touch' && activeTool !== 'pan') {
+      return;
+    }
+
+    if (e.button !== 0 && e.button !== 5 && e.pointerType !== 'pen') return;
+
+    setActivePage(page.id);
+
+    const rect = canvas.getBoundingClientRect();
+    const pt = toLogicalPoint(e.nativeEvent, rect, zoom);
+
+    // Handle Text tool click directly
+    if (activeTool === 'text') {
+      e.preventDefault();
+      const id = addTextBlock(page.id, {
+        x: Math.max(20, Math.min(page.width - 280, pt.x - 20)),
+        y: Math.max(20, Math.min(page.height - 100, pt.y - 16)),
+        width: 280,
+        height: 90,
+        content: '',
+        fontSize: 15,
+        color: '#18181b',
+        bgColor: 'transparent',
+      });
+      setNewlyCreatedTextId(id);
+      return;
+    }
+
+    e.preventDefault();
+    canvas.setPointerCapture(e.pointerId);
+
+    // Stylus eraser barrel/tail button check
+    const isStylusEraser =
+      e.pointerType === 'pen' && ((e.buttons & 32) === 32 || e.button === 5);
+
+    const d = drawingRef.current;
+    clearDwellTimer();
+    d.active = true;
+    d.pointerId = e.pointerId;
+    d.points = [pt];
+    d.snappedShape = null;
+    d.dwellAnchor = null;
+    d.erasedAnything = false;
+
+    if (activeTool === 'pan') {
+      d.mode = 'pan';
+      d.panLast = { x: e.clientX, y: e.clientY };
+      return;
+    }
+
+    if (activeTool === 'eraser' || isStylusEraser) {
+      d.mode = 'erase';
+      if (eraseStrokesAtPoint(page.id, pt.x, pt.y, eraserMode === 'partial' ? 6 : 14)) {
+        d.erasedAnything = true;
+      }
+      return;
+    }
+
+    if (activeTool === 'lasso') {
+      clearSelection();
+      d.mode = 'lasso';
+      drawLivePreview();
+      return;
+    }
+
+    if (PEN_TOOLS.has(activeTool)) {
+      if (selection) clearSelection();
+      d.mode = 'draw';
+      d.tool = activeTool as PenTool;
+      scheduleDwellCheck(pt);
+      drawLivePreview();
+    }
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const d = drawingRef.current;
+    if (!d.active || d.pointerId !== e.pointerId) return;
+    const canvas = activeCanvasRef.current;
+    if (!canvas) return;
+
+    if (d.mode === 'pan' && d.panLast && scrollContainerRef.current) {
+      const dx = e.clientX - d.panLast.x;
+      const dy = e.clientY - d.panLast.y;
+      scrollContainerRef.current.scrollLeft -= dx;
+      scrollContainerRef.current.scrollTop -= dy;
+      d.panLast = { x: e.clientX, y: e.clientY };
+      return;
+    }
+
+    const rect = canvas.getBoundingClientRect();
+    const nativeEv = e.nativeEvent;
+    const coalesced = nativeEv.getCoalescedEvents ? nativeEv.getCoalescedEvents() : [nativeEv];
+    const events = coalesced.length > 0 ? coalesced : [nativeEv];
+
+    for (const ev of events) {
+      const pt = toLogicalPoint(ev, rect, zoom);
+      if (d.mode === 'erase') {
+        eraseStrokesAtPoint(page.id, pt.x, pt.y, eraserMode === 'partial' ? 6 : 14);
+        continue;
+      }
+
+      if (d.mode === 'draw' && d.snappedShape) {
+        // Allow adjusting snapped line/arrow endpoint or circle/rect while holding
+        if (d.snappedShape.kind === 'line' || d.snappedShape.kind === 'arrow') {
+          d.snappedShape = {
+            ...d.snappedShape,
+            points: [d.snappedShape.points[0], { x: pt.x, y: pt.y }],
+          };
+        } else if (d.snappedShape.kind === 'circle' || d.snappedShape.kind === 'ellipse') {
+          const cx = d.snappedShape.cx ?? pt.x;
+          const cy = d.snappedShape.cy ?? pt.y;
+          const r = Math.max(10, Math.hypot(pt.x - cx, pt.y - cy));
+          d.snappedShape = { ...d.snappedShape, rx: r, ry: r };
+        }
+        continue;
+      }
+
+      const last = d.points[d.points.length - 1];
+      if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= 1.5) {
+        d.points.push(pt);
+        if (d.mode === 'draw') scheduleDwellCheck(pt);
+      }
+    }
+
+    if (d.mode === 'draw' || d.mode === 'lasso') {
+      drawLivePreview();
+    }
+  };
+
+  const finishStroke = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const d = drawingRef.current;
+    if (!d.active || d.pointerId !== e.pointerId) return;
+
+    clearDwellTimer();
+    const canvas = activeCanvasRef.current;
+    if (canvas && canvas.hasPointerCapture(e.pointerId)) {
+      canvas.releasePointerCapture(e.pointerId);
+    }
+
+    const mode = d.mode;
+    const points = d.points;
+    const snappedShape = d.snappedShape;
+    const tool = d.tool;
+
+    d.active = false;
+    d.pointerId = null;
+    d.mode = null;
+    d.points = [];
+    d.snappedShape = null;
+
+    // Clear active overlay
+    if (canvas) {
+      const ctx = canvas.getContext('2d');
+      ctx?.clearRect(0, 0, canvas.width, canvas.height);
+    }
+
+    if (mode === 'lasso') {
+      if (points.length >= 3) {
+        const sel = selectByLasso(points, page);
+        if (sel) {
+          setSelection(sel);
+        } else {
+          showToast('Không có đối tượng nào trong vùng khoanh');
+        }
+      }
+      return;
+    }
+
+    if (mode === 'draw') {
+      // Scratch-out gesture check (MS Journal signature feature)
+      if (scratchOutEnabled && !snappedShape) {
+        const scratch = isScratchOutGesture(points, page.strokes);
+        if (scratch.triggered) {
+          eraseStrokesByIds(page.id, scratch.erasedIds);
+          showToast(`Đã gạch xóa ${scratch.erasedIds.length} nét`);
+          return;
+        }
+      }
+
+      if (points.length === 0) return;
+
+      const cfg = toolConfigs[tool];
+      const bbox = snappedShape
+        ? computeShapeBBox(snappedShape, 10)
+        : computeBBox(points, Math.max(8, cfg.size * 2));
+
+      const stroke: Stroke = {
+        id: `stroke-${crypto.randomUUID()}`,
+        tool,
+        color: cfg.color,
+        size: cfg.size,
+        opacity: cfg.opacity,
+        points,
+        bbox,
+        shape: snappedShape ?? undefined,
+      };
+
+      addStroke(page.id, stroke);
+
+      // Auto-append new page if writing in the bottom 15% of the last page
+      if (isLastPage && bbox.maxY >= page.height * 0.85) {
+        autoAppendLastPage();
+      }
+    }
+  };
+
+  // Drag & Drop image onto page
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    const files = Array.from(e.dataTransfer.files);
+    const imgFile = files.find((f) => f.type.startsWith('image/'));
+    if (!imgFile || !containerRef.current) return;
+    const rect = containerRef.current.getBoundingClientRect();
+    const x = Math.max(20, (e.clientX - rect.left) / zoom - 80);
+    const y = Math.max(20, (e.clientY - rect.top) / zoom - 60);
+    void addImageFromFile(page.id, imgFile, x, y);
+  };
+
+  const activeSelection = selection && selection.pageId === page.id ? selection : null;
+
+  const handleSelectionMovePointerDown = (e: React.PointerEvent) => {
+    e.stopPropagation();
+    if (!activeSelection) return;
+    snapshotHistory();
+    let lastX = e.clientX;
+    let lastY = e.clientY;
+
+    const onMove = (mv: PointerEvent) => {
+      const dx = (mv.clientX - lastX) / zoom;
+      const dy = (mv.clientY - lastY) / zoom;
+      lastX = mv.clientX;
+      lastY = mv.clientY;
+      moveSelection(dx, dy, false);
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const handleSelectionScalePointerDown = (e: React.PointerEvent) => {
+    e.stopPropagation();
+    if (!activeSelection) return;
+    snapshotHistory();
+    const anchorX = activeSelection.bbox.minX;
+    const anchorY = activeSelection.bbox.minY;
+    let prevW = Math.max(24, activeSelection.bbox.maxX - activeSelection.bbox.minX);
+    let prevH = Math.max(24, activeSelection.bbox.maxY - activeSelection.bbox.minY);
+    let lastX = e.clientX;
+    let lastY = e.clientY;
+
+    const onMove = (mv: PointerEvent) => {
+      const dx = (mv.clientX - lastX) / zoom;
+      const dy = (mv.clientY - lastY) / zoom;
+      lastX = mv.clientX;
+      lastY = mv.clientY;
+      const nextW = Math.max(24, prevW + dx);
+      const nextH = Math.max(24, prevH + dy);
+      scaleSelection(nextW / prevW, nextH / prevH, anchorX, anchorY, false);
+      prevW = nextW;
+      prevH = nextH;
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const cursorClass =
+    activeTool === 'pan'
+      ? 'cursor-grab active:cursor-grabbing'
+      : activeTool === 'text'
+        ? 'cursor-text'
+        : activeTool === 'eraser'
+          ? 'cursor-cell'
+          : 'cursor-crosshair';
+
+  return (
+    <div className="group/page relative flex flex-col items-center">
+      {/* Subtle Page Header Controls */}
+      <div className="mb-1.5 flex w-full items-center justify-between px-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+        <div className="flex items-center gap-2">
+          <span className="font-medium">
+            Trang {pageIndex + 1} / {totalPages}
+          </span>
+          <select
+            value={page.template}
+            onChange={(e) => setPageTemplate(page.id, e.target.value as PaperTemplate)}
+            className="rounded border border-zinc-200 bg-white/80 px-1.5 py-0.5 text-[11px] text-zinc-600 outline-none hover:border-zinc-300 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
+          >
+            {PAPER_TEMPLATES.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="flex items-center gap-1 opacity-75 group-hover/page:opacity-100 transition-opacity">
+          <button
+            type="button"
+            onClick={() => addPage(page.id)}
+            title="Chèn trang mới bên dưới"
+            className="flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-zinc-200/70 dark:hover:bg-zinc-800"
+          >
+            <Plus size={12} />
+            <span>Thêm trang</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => duplicatePage(page.id)}
+            title="Nhân đôi trang"
+            className="rounded p-1 hover:bg-zinc-200/70 dark:hover:bg-zinc-800"
+          >
+            <Copy size={13} />
+          </button>
+          {totalPages > 1 && (
+            <button
+              type="button"
+              onClick={() => deletePage(page.id)}
+              title="Xóa trang"
+              className="rounded p-1 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
+            >
+              <Trash size={13} />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Page Surface */}
+      <div
+        ref={containerRef}
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={handleDrop}
+        style={{
+          width: page.width * zoom,
+          height: page.height * zoom,
+        }}
+        className="canvas-container paper-shadow relative overflow-hidden rounded-md bg-white dark:bg-[#1a1c21]"
+      >
+        {isVisible && (
+          <>
+            <canvas
+              ref={bgCanvasRef}
+              className="pointer-events-none absolute inset-0 h-full w-full"
+            />
+            <canvas
+              ref={committedCanvasRef}
+              className="pointer-events-none absolute inset-0 h-full w-full"
+            />
+            <canvas
+              ref={activeCanvasRef}
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={finishStroke}
+              onPointerCancel={finishStroke}
+              style={{
+                touchAction:
+                  activeTool === 'pan'
+                    ? 'none'
+                    : palmRejection
+                      ? 'pan-y pinch-zoom'
+                      : 'none',
+              }}
+              className={`absolute inset-0 h-full w-full ${cursorClass}`}
+            />
+
+            {/* Image interaction overlays */}
+            {page.imageBlocks.map((ib) => (
+              <ImageBlockOverlay
+                key={ib.id}
+                pageId={page.id}
+                block={ib}
+                zoom={zoom}
+                isSelected={Boolean(activeSelection?.imageIds.includes(ib.id))}
+              />
+            ))}
+
+            {/* Text / Markdown / KaTeX blocks */}
+            {page.textBlocks.map((tb) => (
+              <TextBlockItem
+                key={tb.id}
+                pageId={page.id}
+                block={tb}
+                zoom={zoom}
+                darkMode={darkMode}
+                isSelected={Boolean(activeSelection?.textIds.includes(tb.id))}
+                initialEditing={tb.id === newlyCreatedTextId}
+              />
+            ))}
+
+            {/* Lasso Selection Box & Floating Action Pill */}
+            {activeSelection && (
+              <div
+                onPointerDown={handleSelectionMovePointerDown}
+                style={{
+                  left: activeSelection.bbox.minX * zoom,
+                  top: activeSelection.bbox.minY * zoom,
+                  width: Math.max(24, (activeSelection.bbox.maxX - activeSelection.bbox.minX) * zoom),
+                  height: Math.max(24, (activeSelection.bbox.maxY - activeSelection.bbox.minY) * zoom),
+                }}
+                className="absolute z-20 cursor-move rounded border-2 border-dashed border-blue-600 bg-blue-500/5"
+              >
+                {/* Floating action bar */}
+                <div
+                  onPointerDown={(e) => e.stopPropagation()}
+                  className="absolute -top-11 left-0 flex items-center gap-1 rounded-xl border border-zinc-200 bg-white/95 px-2 py-1 shadow-lg backdrop-blur-md dark:border-zinc-700 dark:bg-zinc-900/95 whitespace-nowrap"
+                >
+                  {INK_SWATCHES.slice(0, 5).map((sw) => (
+                    <button
+                      key={sw.hex}
+                      type="button"
+                      title={`Đổi sang ${sw.name}`}
+                      onClick={() => recolorSelection(sw.hex)}
+                      className="h-4 w-4 rounded-full border border-zinc-300 hover:scale-110 transition-transform"
+                      style={{ backgroundColor: sw.hex }}
+                    />
+                  ))}
+                  <div className="h-4 w-px bg-zinc-200 dark:bg-zinc-700 mx-0.5" />
+                  <button
+                    type="button"
+                    onClick={() => resizeSelectionStrokes(-1)}
+                    title="Nét mảnh hơn"
+                    className="rounded px-1.5 py-0.5 text-[11px] font-semibold text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                  >
+                    -
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => resizeSelectionStrokes(1)}
+                    title="Nét dày hơn"
+                    className="rounded px-1.5 py-0.5 text-[11px] font-semibold text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                  >
+                    +
+                  </button>
+                  <button
+                    type="button"
+                    onClick={duplicateSelection}
+                    title="Nhân đôi (Ctrl+D)"
+                    className="rounded p-1 text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                  >
+                    <Copy size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={deleteSelection}
+                    title="Xóa vùng chọn (Delete)"
+                    className="rounded p-1 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/50"
+                  >
+                    <Trash size={13} />
+                  </button>
+                </div>
+
+                {/* Bottom-right scale handle */}
+                <div
+                  onPointerDown={handleSelectionScalePointerDown}
+                  title="Kéo để thu phóng vùng chọn"
+                  className="absolute -bottom-1.5 -right-1.5 h-3.5 w-3.5 cursor-nwse-resize rounded-full border-2 border-white bg-blue-600 shadow"
+                />
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

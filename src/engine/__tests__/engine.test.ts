@@ -1,0 +1,262 @@
+import { describe, expect, it } from 'vitest';
+import { isScratchOutGesture, selectByLasso } from '../gestures';
+import { renderMarkdownWithMath } from '../markdownMath';
+import { recognizeShape } from '../shapeRecognition';
+import { adaptInkColor } from '../smartColor';
+import { computeBBox } from '../strokeRenderer';
+import type { Page, Stroke, StrokePoint } from '../../types/note';
+
+function pts(coords: [number, number][]): StrokePoint[] {
+  return coords.map(([x, y], i) => ({
+    x,
+    y,
+    pressure: 0.5,
+    tiltX: 0,
+    tiltY: 0,
+    t: i * 16,
+  }));
+}
+
+describe('InkFolio engine', () => {
+  describe('recognizeShape', () => {
+    it('recognizes a straight horizontal line and snaps angle', () => {
+      const linePts = pts([
+        [50, 100],
+        [90, 102],
+        [130, 99],
+        [170, 101],
+        [210, 103],
+      ]);
+      const shape = recognizeShape(linePts);
+      expect(shape).not.toBeNull();
+      expect(shape?.kind).toBe('line');
+      expect(shape?.points).toHaveLength(2);
+      expect(Math.abs(shape!.points[1].y - shape!.points[0].y)).toBeLessThan(1);
+    });
+
+    it('recognizes a single-stroke arrow', () => {
+      const arrowPts = pts([
+        [40, 200],
+        [90, 200],
+        [140, 200],
+        [190, 200],
+        [220, 200],
+        [195, 182],
+        [220, 200],
+        [195, 218],
+      ]);
+      const shape = recognizeShape(arrowPts);
+      expect(shape).not.toBeNull();
+      expect(shape?.kind).toBe('arrow');
+    });
+
+    it('recognizes a circle', () => {
+      const circlePts: [number, number][] = [];
+      const cx = 200;
+      const cy = 200;
+      const r = 60;
+      for (let i = 0; i <= 36; i++) {
+        const a = (i / 36) * Math.PI * 2;
+        circlePts.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]);
+      }
+      const shape = recognizeShape(pts(circlePts));
+      expect(shape).not.toBeNull();
+      expect(shape?.kind).toBe('circle');
+      expect(Math.abs((shape?.rx ?? 0) - r)).toBeLessThan(5);
+    });
+
+    it('recognizes a rectangle', () => {
+      const rectPts = pts([
+        [100, 100],
+        [160, 101],
+        [220, 100],
+        [221, 150],
+        [220, 200],
+        [160, 199],
+        [100, 200],
+        [99, 150],
+        [101, 102],
+      ]);
+      const shape = recognizeShape(rectPts);
+      expect(shape).not.toBeNull();
+      expect(shape?.kind).toBe('rectangle');
+      expect(shape?.points).toHaveLength(4);
+    });
+
+    it('recognizes a triangle', () => {
+      const triPts = pts([
+        [150, 80],
+        [190, 140],
+        [230, 200],
+        [150, 201],
+        [70, 200],
+        [110, 140],
+        [149, 82],
+      ]);
+      const shape = recognizeShape(triPts);
+      expect(shape).not.toBeNull();
+      expect(shape?.kind).toBe('triangle');
+      expect(shape?.points).toHaveLength(3);
+    });
+
+    it('returns null for wavy cursive handwriting', () => {
+      const wavy = pts([
+        [40, 100],
+        [55, 85],
+        [70, 115],
+        [85, 85],
+        [100, 115],
+        [115, 85],
+        [130, 115],
+        [145, 90],
+      ]);
+      expect(recognizeShape(wavy)).toBeNull();
+    });
+  });
+
+  describe('isScratchOutGesture', () => {
+    const existing: Stroke = {
+      id: 'stroke-1',
+      tool: 'ballpoint',
+      color: '#18181b',
+      size: 3,
+      opacity: 1,
+      points: pts([
+        [100, 100],
+        [140, 100],
+        [180, 100],
+      ]),
+      bbox: computeBBox(
+        [
+          { x: 100, y: 100 },
+          { x: 180, y: 100 },
+        ],
+        8
+      ),
+    };
+
+    it('detects scribble over an existing stroke', () => {
+      const scribble = pts([
+        [105, 85],
+        [130, 115],
+        [110, 88],
+        [140, 118],
+        [115, 90],
+        [150, 116],
+        [120, 88],
+        [155, 114],
+        [125, 90],
+        [160, 112],
+      ]);
+      const res = isScratchOutGesture(scribble, [existing]);
+      expect(res.triggered).toBe(true);
+      expect(res.erasedIds).toContain('stroke-1');
+    });
+
+    it('does not trigger on empty space', () => {
+      const scribble = pts([
+        [305, 385],
+        [330, 415],
+        [310, 388],
+        [340, 418],
+        [315, 390],
+        [350, 416],
+        [320, 388],
+        [355, 414],
+        [325, 390],
+        [360, 412],
+      ]);
+      const res = isScratchOutGesture(scribble, [existing]);
+      expect(res.triggered).toBe(false);
+    });
+
+    it('does not trigger on a normal curved stroke', () => {
+      const curve = pts([
+        [100, 100],
+        [115, 95],
+        [130, 93],
+        [145, 95],
+        [160, 100],
+        [175, 108],
+      ]);
+      const res = isScratchOutGesture(curve, [existing]);
+      expect(res.triggered).toBe(false);
+    });
+  });
+
+  describe('selectByLasso', () => {
+    it('selects strokes inside polygon and ignores strokes outside', () => {
+      const sInside: Stroke = {
+        id: 'inside',
+        tool: 'ballpoint',
+        color: '#18181b',
+        size: 3,
+        opacity: 1,
+        points: pts([
+          [120, 120],
+          [150, 140],
+        ]),
+        bbox: { minX: 112, minY: 112, maxX: 158, maxY: 148 },
+      };
+      const sOutside: Stroke = {
+        id: 'outside',
+        tool: 'ballpoint',
+        color: '#18181b',
+        size: 3,
+        opacity: 1,
+        points: pts([
+          [400, 400],
+          [450, 420],
+        ]),
+        bbox: { minX: 392, minY: 392, maxX: 458, maxY: 428 },
+      };
+      const page: Page = {
+        id: 'p1',
+        width: 794,
+        height: 1123,
+        template: 'blank',
+        lineSpacing: 28,
+        strokes: [sInside, sOutside],
+        textBlocks: [],
+        imageBlocks: [],
+      };
+      const poly = [
+        { x: 90, y: 90 },
+        { x: 200, y: 90 },
+        { x: 200, y: 200 },
+        { x: 90, y: 200 },
+      ];
+      const sel = selectByLasso(poly, page);
+      expect(sel).not.toBeNull();
+      expect(sel?.strokeIds).toEqual(['inside']);
+    });
+  });
+
+  describe('adaptInkColor', () => {
+    it('inverts dark charcoal ink to light readable ink in dark mode', () => {
+      const adapted = adaptInkColor('#18181b', true);
+      // Expect high lightness hex (starts with #d or #e or #f)
+      expect(adapted).not.toBe('#18181b');
+      const r = parseInt(adapted.slice(1, 3), 16);
+      const g = parseInt(adapted.slice(3, 5), 16);
+      const b = parseInt(adapted.slice(5, 7), 16);
+      expect((r + g + b) / 3).toBeGreaterThan(180);
+    });
+
+    it('keeps standard ink unchanged in light mode', () => {
+      expect(adaptInkColor('#18181b', false)).toBe('#18181b');
+      expect(adaptInkColor('#2563eb', false)).toBe('#2563eb');
+    });
+  });
+
+  describe('renderMarkdownWithMath', () => {
+    it('renders Markdown and preserves inline and display KaTeX math without mangling underscores', () => {
+      const html = renderMarkdownWithMath(
+        '**Công thức:** $a_1 + a_2$\n\n$$\\int_0^\\infty e^{-x^2}\\,dx = \\frac{\\sqrt{\\pi}}{2}$$'
+      );
+      expect(html).toContain('<strong>Công thức:</strong>');
+      expect(html).toContain('katex');
+      expect(html).toContain('katex-display');
+    });
+  });
+});

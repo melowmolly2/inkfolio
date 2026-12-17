@@ -1,0 +1,117 @@
+@import "tailwindcss";
+@import "katex/dist/katex.min.css";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    font-family: 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  }
+}
+
+.paper-shadow {
+  box-shadow:
+    0 1px 3px rgba(24, 24, 27, 0.06),
+    0 12px 32px -8px rgba(24, 24, 27, 0.12);
+}
+
+.dark .paper-shadow {
+  box-shadow:
+    0 1px 3px rgba(0, 0, 0, 0.45),
+    0 16px 36px -10px rgba(0, 0, 0, 0.65);
+}
+
+.canvas-container {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.inkfolio-scroll::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.inkfolio-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.inkfolio-scroll::-webkit-scrollbar-thumb {
+  background: rgba(113, 113, 122, 0.35);
+  border-radius: 9999px;
+}
+
+.inkfolio-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(113, 113, 122, 0.55);
+}
+
+.markdown-body h1 {
+  font-size: 1.35em;
+  font-weight: 700;
+  margin-bottom: 0.35em;
+  line-height: 1.25;
+}
+
+.markdown-body h2 {
+  font-size: 1.15em;
+  font-weight: 600;
+  margin-bottom: 0.3em;
+  line-height: 1.3;
+}
+
+.markdown-body h3 {
+  font-size: 1.02em;
+  font-weight: 600;
+  margin-bottom: 0.25em;
+}
+
+.markdown-body p {
+  margin-bottom: 0.4em;
+  line-height: 1.5;
+}
+
+.markdown-body p:last-child {
+  margin-bottom: 0;
+}
+
+.markdown-body ul,
+.markdown-body ol {
+  padding-left: 1.25em;
+  margin-bottom: 0.4em;
+}
+
+.markdown-body ul {
+  list-style-type: disc;
+}
+
+.markdown-body ol {
+  list-style-type: decimal;
+}
+
+.markdown-body code {
+  font-family: 'Cascadia Code', 'Consolas', monospace;
+  font-size: 0.88em;
+  padding: 0.1em 0.35em;
+  border-radius: 4px;
+  background: rgba(113, 113, 122, 0.14);
+}
+
+.markdown-body pre {
+  padding: 0.5em 0.7em;
+  border-radius: 6px;
+  background: rgba(113, 113, 122, 0.12);
+  overflow-x: auto;
+  margin-bottom: 0.4em;
+}
+
+.markdown-body blockquote {
+  border-left: 3px solid #2563eb;
+  padding-left: 0.7em;
+  opacity: 0.85;
+  margin-bottom: 0.4em;
+}

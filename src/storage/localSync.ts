@@ -1,0 +1,339 @@
+import type { AssetRecord, Notebook } from '../types/note';
+import { getAsset, saveAsset, saveNotebook } from './db';
+
+interface SerializedAsset {
+  id: string;
+  mimeType: string;
+  name: string;
+  base64: string;
+  createdAt: number;
+}
+
+interface SerializedNotebookPackage {
+  format: 'inkfolio-v1';
+  exportedAt: number;
+  notebook: Notebook;
+  assets: SerializedAsset[];
+}
+
+function slugify(input: string): string {
+  return (
+    input
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48) || 'so-tay'
+  );
+}
+
+export function notebookBaseName(nb: Notebook): string {
+  return `${slugify(nb.title)}-${nb.id.slice(0, 6)}`;
+}
+
+async function blobToBase64(blob: Blob): Promise<string> {
+  const buffer = await blob.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+function base64ToBlob(base64: string, mimeType: string): Blob {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mimeType });
+}
+
+export async function serializeNotebookPackage(notebook: Notebook): Promise<SerializedNotebookPackage> {
+  const assetIds = new Set<string>();
+  for (const page of notebook.pages) {
+    if (page.pdfAssetId) assetIds.add(page.pdfAssetId);
+    for (const img of page.imageBlocks) {
+      assetIds.add(img.assetId);
+    }
+  }
+
+  const assets: SerializedAsset[] = [];
+  for (const id of assetIds) {
+    const record = await getAsset(id);
+    if (!record) continue;
+    // Keep reasonable size limit (~18MB per asset)
+    if (record.blob.size > 18 * 1024 * 1024) continue;
+    assets.push({
+      id: record.id,
+      mimeType: record.mimeType,
+      name: record.name,
+      base64: await blobToBase64(record.blob),
+      createdAt: record.createdAt,
+    });
+  }
+
+  return {
+    format: 'inkfolio-v1',
+    exportedAt: Date.now(),
+    notebook,
+    assets,
+  };
+}
+
+export function notebookToObsidianMarkdown(notebook: Notebook): string {
+  const tagsYaml =
+    notebook.tags.length > 0
+      ? `[${notebook.tags.map((t) => `"${t.replace(/"/g, '\\"')}"`).join(', ')}]`
+      : '[]';
+  const lines: string[] = [
+    '---',
+    `title: "${notebook.title.replace(/"/g, '\\"')}"`,
+    `tags: ${tagsYaml}`,
+    `updated: ${new Date(notebook.updatedAt).toISOString()}`,
+    `pages: ${notebook.pages.length}`,
+    '---',
+    '',
+    `# ${notebook.title}`,
+    '',
+  ];
+
+  notebook.pages.forEach((page, idx) => {
+    lines.push(`## Trang ${idx + 1}`);
+    lines.push('');
+    if (page.textBlocks.length > 0) {
+      const sorted = [...page.textBlocks].sort((a, b) => a.y - b.y || a.x - b.x);
+      for (const block of sorted) {
+        lines.push(block.content.trim());
+        lines.push('');
+      }
+    } else {
+      lines.push(`_(Trang viết tay — ${page.strokes.length} nét vẽ)_`);
+      lines.push('');
+    }
+  });
+
+  return lines.join('\n');
+}
+
+export function isDirectoryPickerSupported(): boolean {
+  return typeof window !== 'undefined' && 'showDirectoryPicker' in window;
+}
+
+export async function pickSyncFolder(): Promise<FileSystemDirectoryHandle> {
+  const picker = (window as unknown as {
+    showDirectoryPicker: (opts?: { mode?: 'read' | 'readwrite' }) => Promise<FileSystemDirectoryHandle>;
+  }).showDirectoryPicker;
+  return picker({ mode: 'readwrite' });
+}
+
+export async function syncNotebookToFolder(
+  dirHandle: FileSystemDirectoryHandle,
+  notebook: Notebook
+): Promise<void> {
+  const base = notebookBaseName(notebook);
+  const pkg = await serializeNotebookPackage(notebook);
+
+  const jsonHandle = await dirHandle.getFileHandle(`${base}.inkfolio.json`, { create: true });
+  const jsonWritable = await jsonHandle.createWritable();
+  await jsonWritable.write(JSON.stringify(pkg, null, 2));
+  await jsonWritable.close();
+
+  const mdHandle = await dirHandle.getFileHandle(`${base}.md`, { create: true });
+  const mdWritable = await mdHandle.createWritable();
+  await mdWritable.write(notebookToObsidianMarkdown(notebook));
+  await mdWritable.close();
+}
+
+export async function restoreSerializedPackage(pkg: SerializedNotebookPackage): Promise<Notebook> {
+  if (pkg.format !== 'inkfolio-v1' || !pkg.notebook) {
+    throw new Error('Định dạng tệp InkFolio không hợp lệ.');
+  }
+  for (const a of pkg.assets ?? []) {
+    const record: AssetRecord = {
+      id: a.id,
+      mimeType: a.mimeType,
+      name: a.name,
+      blob: base64ToBlob(a.base64, a.mimeType),
+      createdAt: a.createdAt,
+    };
+    await saveAsset(record);
+  }
+  await saveNotebook(pkg.notebook);
+  return pkg.notebook;
+}
+
+export async function importNotebooksFromFolder(
+  dirHandle: FileSystemDirectoryHandle,
+  existingMap: Map<string, Notebook>
+): Promise<Notebook[]> {
+  const imported: Notebook[] = [];
+  const entries = (dirHandle as unknown as {
+    values: () => AsyncIterable<FileSystemHandle>;
+  }).values();
+
+  for await (const entry of entries) {
+    if (entry.kind !== 'file' || !entry.name.endsWith('.inkfolio.json')) continue;
+    const fileHandle = entry as FileSystemFileHandle;
+    const file = await fileHandle.getFile();
+    const raw = await file.text();
+    const pkg = JSON.parse(raw) as SerializedNotebookPackage;
+    if (pkg.format !== 'inkfolio-v1' || !pkg.notebook) continue;
+
+    const current = existingMap.get(pkg.notebook.id);
+    if (!current || pkg.notebook.updatedAt > current.updatedAt) {
+      const nb = await restoreSerializedPackage(pkg);
+      imported.push(nb);
+    }
+  }
+  return imported;
+}
+
+export async function exportNotebookBackupJSON(notebook: Notebook): Promise<void> {
+  const pkg = await serializeNotebookPackage(notebook);
+  const blob = new Blob([JSON.stringify(pkg, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${notebookBaseName(notebook)}.inkfolio.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export async function importNotebookBackupJSON(file: File): Promise<Notebook> {
+  const raw = await file.text();
+  const pkg = JSON.parse(raw) as SerializedNotebookPackage;
+  return restoreSerializedPackage(pkg);
+}
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+export async function getLocalServerSyncStatus(): Promise<{
+  available: boolean;
+  syncDir: string | null;
+}> {
+  if (isTauriRuntime()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      const syncDir = await invoke<string | null>('get_sync_dir');
+      return { available: true, syncDir: syncDir ?? null };
+    } catch {
+      return { available: true, syncDir: null };
+    }
+  }
+
+  try {
+    const res = await fetch('/api/local-sync/status', { cache: 'no-store' });
+    if (!res.ok) return { available: false, syncDir: null };
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) return { available: false, syncDir: null };
+    const data = (await res.json()) as { available?: boolean; syncDir?: string | null };
+    return {
+      available: Boolean(data?.available),
+      syncDir: typeof data?.syncDir === 'string' ? data.syncDir : null,
+    };
+  } catch {
+    return { available: false, syncDir: null };
+  }
+}
+
+export async function pickFolderViaLocalServer(): Promise<{
+  ok: boolean;
+  cancelled?: boolean;
+  syncDir: string | null;
+}> {
+  if (isTauriRuntime()) {
+    const { open } = await import('@tauri-apps/plugin-dialog');
+    const { invoke } = await import('@tauri-apps/api/core');
+    const selected = await open({
+      directory: true,
+      multiple: false,
+      title: 'Chọn thư mục đồng bộ InkFolio (OneDrive, Obsidian...)',
+    });
+    if (!selected || typeof selected !== 'string') {
+      const current = await invoke<string | null>('get_sync_dir');
+      return { ok: false, cancelled: true, syncDir: current ?? null };
+    }
+    const saved = await invoke<string | null>('set_sync_dir', { syncDir: selected });
+    return { ok: true, syncDir: saved ?? selected };
+  }
+
+  const res = await fetch('/api/local-sync/pick-folder', {
+    method: 'POST',
+  });
+  if (!res.ok) {
+    throw new Error('Không thể mở hộp thoại chọn thư mục');
+  }
+  return (await res.json()) as { ok: boolean; cancelled?: boolean; syncDir: string | null };
+}
+
+export async function syncNotebookViaLocalServer(notebook: Notebook): Promise<void> {
+  const pkg = await serializeNotebookPackage(notebook);
+  const baseName = notebookBaseName(notebook);
+  const jsonContent = JSON.stringify(pkg, null, 2);
+  const mdContent = notebookToObsidianMarkdown(notebook);
+
+  if (isTauriRuntime()) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('sync_notebook_files', {
+      baseName,
+      jsonContent,
+      mdContent,
+    });
+    return;
+  }
+
+  const res = await fetch('/api/local-sync/sync-notebook', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      baseName,
+      jsonContent,
+      mdContent,
+    }),
+  });
+  if (!res.ok) {
+    throw new Error('Lỗi khi đồng bộ sổ tay qua local server');
+  }
+}
+
+export async function importNotebooksViaLocalServer(
+  existingMap: Map<string, Notebook>
+): Promise<Notebook[]> {
+  let files: { name: string; content: string }[] = [];
+
+  if (isTauriRuntime()) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    files = await invoke<{ name: string; content: string }[]>('list_synced_notebooks');
+  } else {
+    const res = await fetch('/api/local-sync/list', { cache: 'no-store' });
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      ok?: boolean;
+      files?: { name: string; content: string }[];
+    };
+    if (!data?.ok || !Array.isArray(data.files)) return [];
+    files = data.files;
+  }
+
+  const imported: Notebook[] = [];
+  for (const file of files) {
+    try {
+      const pkg = JSON.parse(file.content) as SerializedNotebookPackage;
+      if (pkg.format !== 'inkfolio-v1' || !pkg.notebook) continue;
+      const current = existingMap.get(pkg.notebook.id);
+      if (!current || pkg.notebook.updatedAt > current.updatedAt) {
+        const nb = await restoreSerializedPackage(pkg);
+        imported.push(nb);
+      }
+    } catch {
+      // Skip malformed json
+    }
+  }
+  return imported;
+}

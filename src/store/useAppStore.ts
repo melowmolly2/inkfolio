@@ -1,0 +1,1363 @@
+import { create } from 'zustand';
+import { computeBBox, computeShapeBBox, hitTestStroke } from '../engine/strokeRenderer';
+import { importPdfFile } from '../engine/pdfImport';
+import {
+  deleteFolderFromDB,
+  deleteNotebookFromDB,
+  getAllFolders,
+  getAllNotebooks,
+  getMeta,
+  saveAsset,
+  saveFolder,
+  saveNotebook,
+  setMeta,
+} from '../storage/db';
+import {
+  getLocalServerSyncStatus,
+  importNotebookBackupJSON,
+  importNotebooksFromFolder,
+  importNotebooksViaLocalServer,
+  isDirectoryPickerSupported,
+  pickFolderViaLocalServer,
+  pickSyncFolder,
+  syncNotebookToFolder,
+  syncNotebookViaLocalServer,
+} from '../storage/localSync';
+import { createSeedData } from '../storage/seed';
+import type {
+  ActiveTool,
+  BBox,
+  EraserMode,
+  Folder,
+  ImageBlock,
+  Notebook,
+  Page,
+  PageSize,
+  PaperTemplate,
+  PenTool,
+  SelectionState,
+  Stroke,
+  TextBlock,
+  ToolConfig,
+} from '../types/note';
+import { PAGE_DIMENSIONS } from '../types/note';
+
+interface HistoryStack {
+  past: Page[][];
+  future: Page[][];
+}
+
+interface ClipboardData {
+  strokes: Stroke[];
+  textBlocks: TextBlock[];
+}
+
+export interface ToastItem {
+  id: number;
+  message: string;
+}
+
+interface AppState {
+  initialized: boolean;
+  folders: Folder[];
+  notebooks: Notebook[];
+  activeNotebookId: string | null;
+  activePageId: string | null;
+  historyByNotebook: Record<string, HistoryStack>;
+
+  activeTool: ActiveTool;
+  toolConfigs: Record<PenTool, ToolConfig>;
+  eraserMode: EraserMode;
+  palmRejection: boolean;
+  scratchOutEnabled: boolean;
+  holdToShapeEnabled: boolean;
+  zoom: number;
+  darkMode: boolean;
+
+  sidebarOpen: boolean;
+  searchOpen: boolean;
+  exportOpen: boolean;
+  newNotebookOpen: boolean;
+
+  selection: SelectionState | null;
+  clipboard: ClipboardData | null;
+
+  syncDirHandle: FileSystemDirectoryHandle | null;
+  syncDirPath: string | null;
+  localServerSyncAvailable: boolean;
+  syncStatus: 'idle' | 'syncing' | 'synced' | 'error';
+  toast: ToastItem | null;
+
+  init: () => Promise<void>;
+  showToast: (message: string) => void;
+
+  setActiveTool: (tool: ActiveTool) => void;
+  updateToolConfig: (tool: PenTool, patch: Partial<ToolConfig>) => void;
+  setEraserMode: (mode: EraserMode) => void;
+  togglePalmRejection: () => void;
+  toggleScratchOut: () => void;
+  toggleHoldToShape: () => void;
+  setZoom: (zoom: number) => void;
+  toggleDarkMode: () => void;
+
+  setSidebarOpen: (open: boolean) => void;
+  setSearchOpen: (open: boolean) => void;
+  setExportOpen: (open: boolean) => void;
+  setNewNotebookOpen: (open: boolean) => void;
+
+  selectNotebook: (notebookId: string, pageId?: string) => void;
+  createNotebook: (opts: {
+    title: string;
+    folderId: string | null;
+    coverColor: string;
+    template: PaperTemplate;
+    pageSize: PageSize;
+  }) => void;
+  renameNotebook: (notebookId: string, title: string) => void;
+  toggleStarNotebook: (notebookId: string) => void;
+  moveNotebookToFolder: (notebookId: string, folderId: string | null) => void;
+  deleteNotebook: (notebookId: string) => void;
+  addTagToNotebook: (notebookId: string, tag: string) => void;
+  removeTagFromNotebook: (notebookId: string, tag: string) => void;
+
+  createFolder: (name: string, color?: string) => void;
+  renameFolder: (folderId: string, name: string) => void;
+  deleteFolder: (folderId: string) => void;
+
+  setActivePage: (pageId: string) => void;
+  addPage: (afterPageId?: string, template?: PaperTemplate) => string | null;
+  autoAppendLastPage: () => void;
+  duplicatePage: (pageId: string) => void;
+  deletePage: (pageId: string) => void;
+  setPageTemplate: (pageId: string, template: PaperTemplate) => void;
+
+  addStroke: (pageId: string, stroke: Stroke) => void;
+  eraseStrokesByIds: (pageId: string, strokeIds: string[]) => void;
+  eraseStrokesAtPoint: (pageId: string, x: number, y: number, radius?: number) => boolean;
+
+  setSelection: (selection: SelectionState | null) => void;
+  clearSelection: () => void;
+  moveSelection: (dx: number, dy: number, recordHistory?: boolean) => void;
+  scaleSelection: (scaleX: number, scaleY: number, anchorX: number, anchorY: number, recordHistory?: boolean) => void;
+  recolorSelection: (color: string) => void;
+  resizeSelectionStrokes: (deltaSize: number) => void;
+  duplicateSelection: () => void;
+  deleteSelection: () => void;
+  copySelection: () => void;
+  pasteClipboard: (pageId?: string) => void;
+
+  addTextBlock: (pageId: string, block: Omit<TextBlock, 'id'>) => string;
+  updateTextBlock: (pageId: string, blockId: string, patch: Partial<TextBlock>, recordHistory?: boolean) => void;
+  deleteTextBlock: (pageId: string, blockId: string) => void;
+
+  addImageFromFile: (pageId: string, file: File, x?: number, y?: number) => Promise<void>;
+  updateImageBlock: (pageId: string, blockId: string, patch: Partial<ImageBlock>, recordHistory?: boolean) => void;
+  deleteImageBlock: (pageId: string, blockId: string) => void;
+
+  importPdfIntoNewNotebook: (file: File) => Promise<void>;
+  appendPdfToCurrentNotebook: (file: File) => Promise<void>;
+  importJsonBackup: (file: File) => Promise<void>;
+  connectLocalSyncFolder: () => Promise<void>;
+
+  undo: () => void;
+  redo: () => void;
+  snapshotHistory: () => void;
+}
+
+const DEFAULT_TOOL_CONFIGS: Record<PenTool, ToolConfig> = {
+  ballpoint: { color: '#18181b', size: 3.2, opacity: 1 },
+  fountain: { color: '#2563eb', size: 4.8, opacity: 1 },
+  pencil: { color: '#18181b', size: 3.5, opacity: 0.9 },
+  highlighter: { color: '#fde047', size: 10, opacity: 0.42 },
+};
+
+const MAX_HISTORY = 60;
+const saveTimers = new Map<string, number>();
+let toastTimer: number | null = null;
+let toastSeq = 1;
+
+function clonePages(pages: Page[]): Page[] {
+  return structuredClone(pages);
+}
+
+function scheduleNotebookSave(notebook: Notebook, getState: () => AppState, setState: (p: Partial<AppState>) => void) {
+  const existing = saveTimers.get(notebook.id);
+  if (existing) window.clearTimeout(existing);
+
+  const timer = window.setTimeout(async () => {
+    saveTimers.delete(notebook.id);
+    const latest = getState().notebooks.find((n) => n.id === notebook.id);
+    if (!latest) return;
+    await saveNotebook(latest);
+
+    const dirPath = getState().syncDirPath;
+    const dir = getState().syncDirHandle;
+    if (dirPath) {
+      setState({ syncStatus: 'syncing' });
+      try {
+        await syncNotebookViaLocalServer(latest);
+        setState({ syncStatus: 'synced' });
+      } catch {
+        setState({ syncStatus: 'error' });
+      }
+    } else if (dir) {
+      setState({ syncStatus: 'syncing' });
+      try {
+        await syncNotebookToFolder(dir, latest);
+        setState({ syncStatus: 'synced' });
+      } catch {
+        setState({ syncStatus: 'error' });
+      }
+    }
+  }, 350);
+
+  saveTimers.set(notebook.id, timer);
+}
+
+function computeUnionBBox(page: Page, strokeIds: string[], textIds: string[], imageIds: string[]): BBox {
+  const bbox: BBox = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+  for (const s of page.strokes) {
+    if (!strokeIds.includes(s.id)) continue;
+    bbox.minX = Math.min(bbox.minX, s.bbox.minX);
+    bbox.minY = Math.min(bbox.minY, s.bbox.minY);
+    bbox.maxX = Math.max(bbox.maxX, s.bbox.maxX);
+    bbox.maxY = Math.max(bbox.maxY, s.bbox.maxY);
+  }
+  for (const tb of page.textBlocks) {
+    if (!textIds.includes(tb.id)) continue;
+    bbox.minX = Math.min(bbox.minX, tb.x);
+    bbox.minY = Math.min(bbox.minY, tb.y);
+    bbox.maxX = Math.max(bbox.maxX, tb.x + tb.width);
+    bbox.maxY = Math.max(bbox.maxY, tb.y + tb.height);
+  }
+  for (const ib of page.imageBlocks) {
+    if (!imageIds.includes(ib.id)) continue;
+    bbox.minX = Math.min(bbox.minX, ib.x);
+    bbox.minY = Math.min(bbox.minY, ib.y);
+    bbox.maxX = Math.max(bbox.maxX, ib.x + ib.width);
+    bbox.maxY = Math.max(bbox.maxY, ib.y + ib.height);
+  }
+  return bbox;
+}
+
+export const useAppStore = create<AppState>((set, get) => {
+  const applyDarkClass = (dark: boolean) => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.classList.toggle('dark', dark);
+    }
+  };
+
+  const mutateActiveNotebookPages = (
+    mutator: (pages: Page[], nb: Notebook) => Page[] | null,
+    recordHistory = true
+  ) => {
+    const state = get();
+    const nb = state.notebooks.find((n) => n.id === state.activeNotebookId);
+    if (!nb) return;
+
+    const prevSnapshot = recordHistory ? clonePages(nb.pages) : null;
+    const nextPages = mutator(clonePages(nb.pages), nb);
+    if (!nextPages) return;
+
+    const updatedNb: Notebook = {
+      ...nb,
+      pages: nextPages,
+      updatedAt: Date.now(),
+    };
+
+    const nextNotebooks = state.notebooks.map((n) => (n.id === nb.id ? updatedNb : n));
+    let nextHistory = state.historyByNotebook;
+
+    if (recordHistory && prevSnapshot) {
+      const stack = state.historyByNotebook[nb.id] ?? { past: [], future: [] };
+      const past = [...stack.past, prevSnapshot].slice(-MAX_HISTORY);
+      nextHistory = {
+        ...state.historyByNotebook,
+        [nb.id]: { past, future: [] },
+      };
+    }
+
+    set({
+      notebooks: nextNotebooks,
+      historyByNotebook: nextHistory,
+    });
+    scheduleNotebookSave(updatedNb, get, set);
+  };
+
+  return {
+    initialized: false,
+    folders: [],
+    notebooks: [],
+    activeNotebookId: null,
+    activePageId: null,
+    historyByNotebook: {},
+
+    activeTool: 'ballpoint',
+    toolConfigs: DEFAULT_TOOL_CONFIGS,
+    eraserMode: 'stroke',
+    palmRejection: true,
+    scratchOutEnabled: true,
+    holdToShapeEnabled: true,
+    zoom: 1,
+    darkMode: false,
+
+    sidebarOpen: typeof window !== 'undefined' ? window.innerWidth >= 1024 : true,
+    searchOpen: false,
+    exportOpen: false,
+    newNotebookOpen: false,
+
+    selection: null,
+    clipboard: null,
+
+    syncDirHandle: null,
+    syncDirPath: null,
+    localServerSyncAvailable: false,
+    syncStatus: 'idle',
+    toast: null,
+
+    showToast: (message) => {
+      const id = toastSeq++;
+      set({ toast: { id, message } });
+      if (toastTimer) window.clearTimeout(toastTimer);
+      toastTimer = window.setTimeout(() => {
+        if (get().toast?.id === id) set({ toast: null });
+      }, 2400);
+    },
+
+    init: async () => {
+      if (get().initialized) return;
+
+      const [
+        savedDark,
+        savedPalm,
+        savedScratch,
+        savedShape,
+        savedFolders,
+        savedNotebooks,
+        savedActiveId,
+        serverSync,
+      ] = await Promise.all([
+        getMeta<boolean>('darkMode'),
+        getMeta<boolean>('palmRejection'),
+        getMeta<boolean>('scratchOutEnabled'),
+        getMeta<boolean>('holdToShapeEnabled'),
+        getAllFolders(),
+        getAllNotebooks(),
+        getMeta<string>('activeNotebookId'),
+        getLocalServerSyncStatus(),
+      ]);
+
+      let folders = savedFolders;
+      let notebooks = savedNotebooks;
+
+      if (notebooks.length === 0) {
+        const seed = createSeedData();
+        folders = seed.folders;
+        notebooks = seed.notebooks;
+        await Promise.all([
+          ...folders.map((f) => saveFolder(f)),
+          ...notebooks.map((n) => saveNotebook(n)),
+        ]);
+      }
+
+      if (serverSync.available && serverSync.syncDir) {
+        try {
+          const existingMap = new Map(notebooks.map((n) => [n.id, n]));
+          const imported = await importNotebooksViaLocalServer(existingMap);
+          if (imported.length > 0) {
+            const importedMap = new Map(imported.map((n) => [n.id, n]));
+            const merged = notebooks.map((n) => importedMap.get(n.id) ?? n);
+            for (const n of imported) {
+              if (!existingMap.has(n.id)) merged.unshift(n);
+            }
+            notebooks = merged.sort((a, b) => b.updatedAt - a.updatedAt);
+          }
+        } catch {
+          // Ignore transient sync error on startup
+        }
+      }
+
+      const activeNb =
+        notebooks.find((n) => n.id === savedActiveId) ?? notebooks[0] ?? null;
+      const dark = savedDark ?? false;
+      applyDarkClass(dark);
+
+      set({
+        initialized: true,
+        folders,
+        notebooks,
+        activeNotebookId: activeNb?.id ?? null,
+        activePageId: activeNb?.pages[0]?.id ?? null,
+        darkMode: dark,
+        palmRejection: savedPalm ?? true,
+        scratchOutEnabled: savedScratch ?? true,
+        holdToShapeEnabled: savedShape ?? true,
+        localServerSyncAvailable: serverSync.available,
+        syncDirPath: serverSync.syncDir,
+        syncStatus: serverSync.syncDir ? 'synced' : 'idle',
+      });
+    },
+
+    setActiveTool: (tool) => set({ activeTool: tool, selection: tool === 'lasso' ? get().selection : null }),
+
+    updateToolConfig: (tool, patch) =>
+      set((s) => ({
+        toolConfigs: {
+          ...s.toolConfigs,
+          [tool]: { ...s.toolConfigs[tool], ...patch },
+        },
+      })),
+
+    setEraserMode: (mode) => set({ eraserMode: mode }),
+
+    togglePalmRejection: () => {
+      const next = !get().palmRejection;
+      set({ palmRejection: next });
+      void setMeta('palmRejection', next);
+      get().showToast(next ? 'Đã bật Chống tỳ tay (ngón tay chỉ cuộn)' : 'Đã tắt Chống tỳ tay');
+    },
+
+    toggleScratchOut: () => {
+      const next = !get().scratchOutEnabled;
+      set({ scratchOutEnabled: next });
+      void setMeta('scratchOutEnabled', next);
+    },
+
+    toggleHoldToShape: () => {
+      const next = !get().holdToShapeEnabled;
+      set({ holdToShapeEnabled: next });
+      void setMeta('holdToShapeEnabled', next);
+    },
+
+    setZoom: (zoom) => set({ zoom: Math.max(0.5, Math.min(2.5, Number(zoom.toFixed(2)))) }),
+
+    toggleDarkMode: () => {
+      const next = !get().darkMode;
+      applyDarkClass(next);
+      set({ darkMode: next });
+      void setMeta('darkMode', next);
+      get().showToast(next ? 'Chế độ tối (mực tự đảo màu)' : 'Chế độ giấy sáng');
+    },
+
+    setSidebarOpen: (open) => set({ sidebarOpen: open }),
+    setSearchOpen: (open) => set({ searchOpen: open }),
+    setExportOpen: (open) => set({ exportOpen: open }),
+    setNewNotebookOpen: (open) => set({ newNotebookOpen: open }),
+
+    selectNotebook: (notebookId, pageId) => {
+      const nb = get().notebooks.find((n) => n.id === notebookId);
+      if (!nb) return;
+      void setMeta('activeNotebookId', notebookId);
+      set({
+        activeNotebookId: notebookId,
+        activePageId: pageId ?? nb.pages[0]?.id ?? null,
+        selection: null,
+      });
+    },
+
+    createNotebook: ({ title, folderId, coverColor, template, pageSize }) => {
+      const dim = PAGE_DIMENSIONS[pageSize];
+      const now = Date.now();
+      const firstPage: Page = {
+        id: `page-${crypto.randomUUID()}`,
+        width: dim.width,
+        height: dim.height,
+        template,
+        lineSpacing: template === 'ruled' || template === 'cornell' ? 32 : 28,
+        strokes: [],
+        textBlocks: [],
+        imageBlocks: [],
+      };
+      const nb: Notebook = {
+        id: `nb-${crypto.randomUUID()}`,
+        title: title.trim() || 'Sổ tay chưa đặt tên',
+        folderId,
+        tags: [],
+        coverColor,
+        defaultTemplate: template,
+        defaultPageSize: pageSize,
+        starred: false,
+        createdAt: now,
+        updatedAt: now,
+        pages: [firstPage],
+      };
+      set((s) => ({
+        notebooks: [nb, ...s.notebooks],
+        activeNotebookId: nb.id,
+        activePageId: firstPage.id,
+        selection: null,
+        newNotebookOpen: false,
+      }));
+      void saveNotebook(nb);
+      void setMeta('activeNotebookId', nb.id);
+      get().showToast(`Đã tạo "${nb.title}"`);
+    },
+
+    renameNotebook: (notebookId, title) => {
+      const clean = title.trim();
+      if (!clean) return;
+      set((s) => ({
+        notebooks: s.notebooks.map((n) =>
+          n.id === notebookId ? { ...n, title: clean, updatedAt: Date.now() } : n
+        ),
+      }));
+      const nb = get().notebooks.find((n) => n.id === notebookId);
+      if (nb) scheduleNotebookSave(nb, get, set);
+    },
+
+    toggleStarNotebook: (notebookId) => {
+      set((s) => ({
+        notebooks: s.notebooks.map((n) =>
+          n.id === notebookId ? { ...n, starred: !n.starred, updatedAt: Date.now() } : n
+        ),
+      }));
+      const nb = get().notebooks.find((n) => n.id === notebookId);
+      if (nb) scheduleNotebookSave(nb, get, set);
+    },
+
+    moveNotebookToFolder: (notebookId, folderId) => {
+      set((s) => ({
+        notebooks: s.notebooks.map((n) =>
+          n.id === notebookId ? { ...n, folderId, updatedAt: Date.now() } : n
+        ),
+      }));
+      const nb = get().notebooks.find((n) => n.id === notebookId);
+      if (nb) scheduleNotebookSave(nb, get, set);
+    },
+
+    deleteNotebook: (notebookId) => {
+      const remaining = get().notebooks.filter((n) => n.id !== notebookId);
+      const activeId =
+        get().activeNotebookId === notebookId ? (remaining[0]?.id ?? null) : get().activeNotebookId;
+      const activeNb = remaining.find((n) => n.id === activeId);
+      set({
+        notebooks: remaining,
+        activeNotebookId: activeId,
+        activePageId: activeNb?.pages[0]?.id ?? null,
+        selection: null,
+      });
+      void deleteNotebookFromDB(notebookId);
+      if (activeId) void setMeta('activeNotebookId', activeId);
+    },
+
+    addTagToNotebook: (notebookId, tag) => {
+      const clean = tag.trim().replace(/^#/, '');
+      if (!clean) return;
+      set((s) => ({
+        notebooks: s.notebooks.map((n) =>
+          n.id === notebookId && !n.tags.includes(clean)
+            ? { ...n, tags: [...n.tags, clean], updatedAt: Date.now() }
+            : n
+        ),
+      }));
+      const nb = get().notebooks.find((n) => n.id === notebookId);
+      if (nb) scheduleNotebookSave(nb, get, set);
+    },
+
+    removeTagFromNotebook: (notebookId, tag) => {
+      set((s) => ({
+        notebooks: s.notebooks.map((n) =>
+          n.id === notebookId
+            ? { ...n, tags: n.tags.filter((t) => t !== tag), updatedAt: Date.now() }
+            : n
+        ),
+      }));
+      const nb = get().notebooks.find((n) => n.id === notebookId);
+      if (nb) scheduleNotebookSave(nb, get, set);
+    },
+
+    createFolder: (name, color = '#2563eb') => {
+      const clean = name.trim();
+      if (!clean) return;
+      const folder: Folder = {
+        id: `folder-${crypto.randomUUID()}`,
+        name: clean,
+        color,
+        createdAt: Date.now(),
+      };
+      set((s) => ({ folders: [...s.folders, folder] }));
+      void saveFolder(folder);
+    },
+
+    renameFolder: (folderId, name) => {
+      const clean = name.trim();
+      if (!clean) return;
+      set((s) => ({
+        folders: s.folders.map((f) => (f.id === folderId ? { ...f, name: clean } : f)),
+      }));
+      const updated = get().folders.find((f) => f.id === folderId);
+      if (updated) void saveFolder(updated);
+    },
+
+    deleteFolder: (folderId) => {
+      set((s) => ({
+        folders: s.folders.filter((f) => f.id !== folderId),
+        notebooks: s.notebooks.map((n) => (n.folderId === folderId ? { ...n, folderId: null } : n)),
+      }));
+      void deleteFolderFromDB(folderId);
+      get()
+        .notebooks.filter((n) => n.folderId === null)
+        .forEach((n) => void saveNotebook(n));
+    },
+
+    setActivePage: (pageId) => set({ activePageId: pageId }),
+
+    addPage: (afterPageId, template) => {
+      let createdId: string | null = null;
+      mutateActiveNotebookPages((pages, nb) => {
+        const refPage = pages.find((p) => p.id === afterPageId) ?? pages[pages.length - 1];
+        const dim = PAGE_DIMENSIONS[nb.defaultPageSize];
+        const tpl = template ?? refPage?.template ?? nb.defaultTemplate;
+        const newPage: Page = {
+          id: `page-${crypto.randomUUID()}`,
+          width: refPage?.width ?? dim.width,
+          height: refPage?.height ?? dim.height,
+          template: tpl,
+          lineSpacing: tpl === 'ruled' || tpl === 'cornell' ? 32 : 28,
+          strokes: [],
+          textBlocks: [],
+          imageBlocks: [],
+        };
+        createdId = newPage.id;
+        if (!afterPageId) return [...pages, newPage];
+        const idx = pages.findIndex((p) => p.id === afterPageId);
+        if (idx === -1) return [...pages, newPage];
+        const next = [...pages];
+        next.splice(idx + 1, 0, newPage);
+        return next;
+      });
+      if (createdId) set({ activePageId: createdId });
+      return createdId;
+    },
+
+    autoAppendLastPage: () => {
+      const nb = get().notebooks.find((n) => n.id === get().activeNotebookId);
+      if (!nb || nb.pages.length === 0) return;
+      const last = nb.pages[nb.pages.length - 1];
+      // Avoid appending if last page is already empty
+      if (
+        last.strokes.length === 0 &&
+        last.textBlocks.length === 0 &&
+        last.imageBlocks.length === 0
+      ) {
+        return;
+      }
+      const newPageId = get().addPage(last.id, last.template);
+      if (newPageId) {
+        get().showToast('Đã tự động thêm trang mới bên dưới');
+      }
+    },
+
+    duplicatePage: (pageId) => {
+      mutateActiveNotebookPages((pages) => {
+        const idx = pages.findIndex((p) => p.id === pageId);
+        if (idx === -1) return null;
+        const copy: Page = {
+          ...clonePages([pages[idx]])[0],
+          id: `page-${crypto.randomUUID()}`,
+        };
+        const next = [...pages];
+        next.splice(idx + 1, 0, copy);
+        return next;
+      });
+    },
+
+    deletePage: (pageId) => {
+      mutateActiveNotebookPages((pages) => {
+        if (pages.length <= 1) return null;
+        return pages.filter((p) => p.id !== pageId);
+      });
+      if (get().selection?.pageId === pageId) {
+        set({ selection: null });
+      }
+    },
+
+    setPageTemplate: (pageId, template) => {
+      mutateActiveNotebookPages((pages) =>
+        pages.map((p) =>
+          p.id === pageId
+            ? {
+                ...p,
+                template,
+                lineSpacing: template === 'ruled' || template === 'cornell' ? 32 : 28,
+              }
+            : p
+        )
+      );
+    },
+
+    addStroke: (pageId, stroke) => {
+      mutateActiveNotebookPages((pages) =>
+        pages.map((p) => (p.id === pageId ? { ...p, strokes: [...p.strokes, stroke] } : p))
+      );
+    },
+
+    eraseStrokesByIds: (pageId, strokeIds) => {
+      if (strokeIds.length === 0) return;
+      const idSet = new Set(strokeIds);
+      mutateActiveNotebookPages((pages) =>
+        pages.map((p) =>
+          p.id === pageId
+            ? { ...p, strokes: p.strokes.filter((s) => !idSet.has(s.id)) }
+            : p
+        )
+      );
+    },
+
+    eraseStrokesAtPoint: (pageId, x, y, radius = 12) => {
+      const nb = get().notebooks.find((n) => n.id === get().activeNotebookId);
+      const page = nb?.pages.find((p) => p.id === pageId);
+      if (!page) return false;
+      const hitIds = page.strokes
+        .filter((s) => hitTestStroke(s, x, y, radius))
+        .map((s) => s.id);
+      if (hitIds.length === 0) return false;
+      get().eraseStrokesByIds(pageId, hitIds);
+      return true;
+    },
+
+    setSelection: (selection) => set({ selection }),
+    clearSelection: () => set({ selection: null }),
+
+    moveSelection: (dx, dy, recordHistory = true) => {
+      const sel = get().selection;
+      if (!sel) return;
+      mutateActiveNotebookPages((pages) => {
+        return pages.map((p) => {
+          if (p.id !== sel.pageId) return p;
+          const sSet = new Set(sel.strokeIds);
+          const tSet = new Set(sel.textIds);
+          const iSet = new Set(sel.imageIds);
+
+          const strokes = p.strokes.map((s) => {
+            if (!sSet.has(s.id)) return s;
+            const points = s.points.map((pt) => ({ ...pt, x: pt.x + dx, y: pt.y + dy }));
+            const shape = s.shape
+              ? {
+                  ...s.shape,
+                  points: s.shape.points.map((pt) => ({ x: pt.x + dx, y: pt.y + dy })),
+                  cx: s.shape.cx !== undefined ? s.shape.cx + dx : undefined,
+                  cy: s.shape.cy !== undefined ? s.shape.cy + dy : undefined,
+                }
+              : undefined;
+            return {
+              ...s,
+              points,
+              shape,
+              bbox: {
+                minX: s.bbox.minX + dx,
+                minY: s.bbox.minY + dy,
+                maxX: s.bbox.maxX + dx,
+                maxY: s.bbox.maxY + dy,
+              },
+            };
+          });
+
+          const textBlocks = p.textBlocks.map((tb) =>
+            tSet.has(tb.id) ? { ...tb, x: tb.x + dx, y: tb.y + dy } : tb
+          );
+          const imageBlocks = p.imageBlocks.map((ib) =>
+            iSet.has(ib.id) ? { ...ib, x: ib.x + dx, y: ib.y + dy } : ib
+          );
+          return { ...p, strokes, textBlocks, imageBlocks };
+        });
+      }, recordHistory);
+
+      set({
+        selection: {
+          ...sel,
+          bbox: {
+            minX: sel.bbox.minX + dx,
+            minY: sel.bbox.minY + dy,
+            maxX: sel.bbox.maxX + dx,
+            maxY: sel.bbox.maxY + dy,
+          },
+        },
+      });
+    },
+
+    scaleSelection: (scaleX, scaleY, anchorX, anchorY, recordHistory = true) => {
+      const sel = get().selection;
+      if (!sel) return;
+      let nextBBox: BBox | null = null;
+      mutateActiveNotebookPages((pages) => {
+        return pages.map((p) => {
+          if (p.id !== sel.pageId) return p;
+          const sSet = new Set(sel.strokeIds);
+          const tSet = new Set(sel.textIds);
+          const iSet = new Set(sel.imageIds);
+
+          const tx = (v: number) => anchorX + (v - anchorX) * scaleX;
+          const ty = (v: number) => anchorY + (v - anchorY) * scaleY;
+
+          const strokes = p.strokes.map((s) => {
+            if (!sSet.has(s.id)) return s;
+            const points = s.points.map((pt) => ({ ...pt, x: tx(pt.x), y: ty(pt.y) }));
+            const shape = s.shape
+              ? {
+                  ...s.shape,
+                  points: s.shape.points.map((pt) => ({ x: tx(pt.x), y: ty(pt.y) })),
+                  cx: s.shape.cx !== undefined ? tx(s.shape.cx) : undefined,
+                  cy: s.shape.cy !== undefined ? ty(s.shape.cy) : undefined,
+                  rx: s.shape.rx !== undefined ? Math.max(4, s.shape.rx * Math.abs(scaleX)) : undefined,
+                  ry: s.shape.ry !== undefined ? Math.max(4, s.shape.ry * Math.abs(scaleY)) : undefined,
+                }
+              : undefined;
+            const bbox = shape ? computeShapeBBox(shape, 10) : computeBBox(points, 8);
+            return { ...s, points, shape, bbox };
+          });
+
+          const textBlocks = p.textBlocks.map((tb) =>
+            tSet.has(tb.id)
+              ? {
+                  ...tb,
+                  x: tx(tb.x),
+                  y: ty(tb.y),
+                  width: Math.max(120, tb.width * scaleX),
+                  height: Math.max(50, tb.height * scaleY),
+                }
+              : tb
+          );
+
+          const imageBlocks = p.imageBlocks.map((ib) =>
+            iSet.has(ib.id)
+              ? {
+                  ...ib,
+                  x: tx(ib.x),
+                  y: ty(ib.y),
+                  width: Math.max(48, ib.width * scaleX),
+                  height: Math.max(48, ib.height * scaleY),
+                }
+              : ib
+          );
+
+          const updatedPage = { ...p, strokes, textBlocks, imageBlocks };
+          nextBBox = computeUnionBBox(updatedPage, sel.strokeIds, sel.textIds, sel.imageIds);
+          return updatedPage;
+        });
+      }, recordHistory);
+
+      if (nextBBox) {
+        set({ selection: { ...sel, bbox: nextBBox } });
+      }
+    },
+
+    recolorSelection: (color) => {
+      const sel = get().selection;
+      if (!sel) return;
+      const sSet = new Set(sel.strokeIds);
+      const tSet = new Set(sel.textIds);
+      mutateActiveNotebookPages((pages) =>
+        pages.map((p) =>
+          p.id !== sel.pageId
+            ? p
+            : {
+                ...p,
+                strokes: p.strokes.map((s) => (sSet.has(s.id) ? { ...s, color } : s)),
+                textBlocks: p.textBlocks.map((tb) => (tSet.has(tb.id) ? { ...tb, color } : tb)),
+              }
+        )
+      );
+    },
+
+    resizeSelectionStrokes: (deltaSize) => {
+      const sel = get().selection;
+      if (!sel) return;
+      const sSet = new Set(sel.strokeIds);
+      mutateActiveNotebookPages((pages) =>
+        pages.map((p) =>
+          p.id !== sel.pageId
+            ? p
+            : {
+                ...p,
+                strokes: p.strokes.map((s) =>
+                  sSet.has(s.id)
+                    ? { ...s, size: Math.max(1.2, Math.min(24, s.size + deltaSize)) }
+                    : s
+                ),
+              }
+        )
+      );
+    },
+
+    duplicateSelection: () => {
+      const sel = get().selection;
+      if (!sel) return;
+      const newStrokeIds: string[] = [];
+      const newTextIds: string[] = [];
+      let newBBox: BBox | null = null;
+      const offset = 24;
+
+      mutateActiveNotebookPages((pages) =>
+        pages.map((p) => {
+          if (p.id !== sel.pageId) return p;
+          const dupStrokes: Stroke[] = p.strokes
+            .filter((s) => sel.strokeIds.includes(s.id))
+            .map((s) => {
+              const id = `stroke-${crypto.randomUUID()}`;
+              newStrokeIds.push(id);
+              return {
+                ...s,
+                id,
+                points: s.points.map((pt) => ({ ...pt, x: pt.x + offset, y: pt.y + offset })),
+                shape: s.shape
+                  ? {
+                      ...s.shape,
+                      points: s.shape.points.map((pt) => ({ x: pt.x + offset, y: pt.y + offset })),
+                      cx: s.shape.cx !== undefined ? s.shape.cx + offset : undefined,
+                      cy: s.shape.cy !== undefined ? s.shape.cy + offset : undefined,
+                    }
+                  : undefined,
+                bbox: {
+                  minX: s.bbox.minX + offset,
+                  minY: s.bbox.minY + offset,
+                  maxX: s.bbox.maxX + offset,
+                  maxY: s.bbox.maxY + offset,
+                },
+              };
+            });
+
+          const dupTexts: TextBlock[] = p.textBlocks
+            .filter((tb) => sel.textIds.includes(tb.id))
+            .map((tb) => {
+              const id = `txt-${crypto.randomUUID()}`;
+              newTextIds.push(id);
+              return { ...tb, id, x: tb.x + offset, y: tb.y + offset };
+            });
+
+          const updatedPage = {
+            ...p,
+            strokes: [...p.strokes, ...dupStrokes],
+            textBlocks: [...p.textBlocks, ...dupTexts],
+          };
+          newBBox = computeUnionBBox(updatedPage, newStrokeIds, newTextIds, []);
+          return updatedPage;
+        })
+      );
+
+      if (newBBox && (newStrokeIds.length > 0 || newTextIds.length > 0)) {
+        set({
+          selection: {
+            pageId: sel.pageId,
+            strokeIds: newStrokeIds,
+            textIds: newTextIds,
+            imageIds: [],
+            bbox: newBBox,
+          },
+        });
+      }
+    },
+
+    deleteSelection: () => {
+      const sel = get().selection;
+      if (!sel) return;
+      const sSet = new Set(sel.strokeIds);
+      const tSet = new Set(sel.textIds);
+      const iSet = new Set(sel.imageIds);
+      mutateActiveNotebookPages((pages) =>
+        pages.map((p) =>
+          p.id !== sel.pageId
+            ? p
+            : {
+                ...p,
+                strokes: p.strokes.filter((s) => !sSet.has(s.id)),
+                textBlocks: p.textBlocks.filter((tb) => !tSet.has(tb.id)),
+                imageBlocks: p.imageBlocks.filter((ib) => !iSet.has(ib.id)),
+              }
+        )
+      );
+      set({ selection: null });
+    },
+
+    copySelection: () => {
+      const sel = get().selection;
+      if (!sel) return;
+      const nb = get().notebooks.find((n) => n.id === get().activeNotebookId);
+      const page = nb?.pages.find((p) => p.id === sel.pageId);
+      if (!page) return;
+      const strokes = structuredClone(page.strokes.filter((s) => sel.strokeIds.includes(s.id)));
+      const textBlocks = structuredClone(page.textBlocks.filter((t) => sel.textIds.includes(t.id)));
+      set({ clipboard: { strokes, textBlocks } });
+      get().showToast('Đã sao chép vùng chọn');
+    },
+
+    pasteClipboard: (targetPageId) => {
+      const clip = get().clipboard;
+      if (!clip || (clip.strokes.length === 0 && clip.textBlocks.length === 0)) return;
+      const pageId = targetPageId ?? get().activePageId;
+      if (!pageId) return;
+      const newStrokeIds: string[] = [];
+      const newTextIds: string[] = [];
+      let newBBox: BBox | null = null;
+      const offset = 28;
+
+      mutateActiveNotebookPages((pages) =>
+        pages.map((p) => {
+          if (p.id !== pageId) return p;
+          const pastedStrokes = clip.strokes.map((s) => {
+            const id = `stroke-${crypto.randomUUID()}`;
+            newStrokeIds.push(id);
+            return {
+              ...s,
+              id,
+              points: s.points.map((pt) => ({ ...pt, x: pt.x + offset, y: pt.y + offset })),
+              shape: s.shape
+                ? {
+                    ...s.shape,
+                    points: s.shape.points.map((pt) => ({ x: pt.x + offset, y: pt.y + offset })),
+                    cx: s.shape.cx !== undefined ? s.shape.cx + offset : undefined,
+                    cy: s.shape.cy !== undefined ? s.shape.cy + offset : undefined,
+                  }
+                : undefined,
+              bbox: {
+                minX: s.bbox.minX + offset,
+                minY: s.bbox.minY + offset,
+                maxX: s.bbox.maxX + offset,
+                maxY: s.bbox.maxY + offset,
+              },
+            };
+          });
+          const pastedTexts = clip.textBlocks.map((tb) => {
+            const id = `txt-${crypto.randomUUID()}`;
+            newTextIds.push(id);
+            return { ...tb, id, x: tb.x + offset, y: tb.y + offset };
+          });
+          const updated = {
+            ...p,
+            strokes: [...p.strokes, ...pastedStrokes],
+            textBlocks: [...p.textBlocks, ...pastedTexts],
+          };
+          newBBox = computeUnionBBox(updated, newStrokeIds, newTextIds, []);
+          return updated;
+        })
+      );
+
+      if (newBBox) {
+        set({
+          activeTool: 'lasso',
+          selection: {
+            pageId,
+            strokeIds: newStrokeIds,
+            textIds: newTextIds,
+            imageIds: [],
+            bbox: newBBox,
+          },
+        });
+      }
+    },
+
+    addTextBlock: (pageId, block) => {
+      const id = `txt-${crypto.randomUUID()}`;
+      mutateActiveNotebookPages((pages) =>
+        pages.map((p) =>
+          p.id === pageId ? { ...p, textBlocks: [...p.textBlocks, { ...block, id }] } : p
+        )
+      );
+      return id;
+    },
+
+    updateTextBlock: (pageId, blockId, patch, recordHistory = true) => {
+      mutateActiveNotebookPages(
+        (pages) =>
+          pages.map((p) =>
+            p.id === pageId
+              ? {
+                  ...p,
+                  textBlocks: p.textBlocks.map((tb) => (tb.id === blockId ? { ...tb, ...patch } : tb)),
+                }
+              : p
+          ),
+        recordHistory
+      );
+    },
+
+    deleteTextBlock: (pageId, blockId) => {
+      mutateActiveNotebookPages((pages) =>
+        pages.map((p) =>
+          p.id === pageId
+            ? { ...p, textBlocks: p.textBlocks.filter((tb) => tb.id !== blockId) }
+            : p
+        )
+      );
+    },
+
+    addImageFromFile: async (pageId, file, x = 80, y = 120) => {
+      const assetId = `img-${crypto.randomUUID()}`;
+      await saveAsset({
+        id: assetId,
+        mimeType: file.type || 'image/png',
+        name: file.name,
+        blob: file,
+        createdAt: Date.now(),
+      });
+
+      const dims = await new Promise<{ w: number; h: number }>((resolve) => {
+        const url = URL.createObjectURL(file);
+        const img = new Image();
+        img.onload = () => {
+          URL.revokeObjectURL(url);
+          const maxW = 360;
+          const scale = img.naturalWidth > maxW ? maxW / img.naturalWidth : 1;
+          resolve({
+            w: Math.max(80, Math.round(img.naturalWidth * scale)),
+            h: Math.max(60, Math.round(img.naturalHeight * scale)),
+          });
+        };
+        img.onerror = () => {
+          URL.revokeObjectURL(url);
+          resolve({ w: 280, h: 200 });
+        };
+        img.src = url;
+      });
+
+      const block: ImageBlock = {
+        id: `ib-${crypto.randomUUID()}`,
+        assetId,
+        x,
+        y,
+        width: dims.w,
+        height: dims.h,
+      };
+      mutateActiveNotebookPages((pages) =>
+        pages.map((p) => (p.id === pageId ? { ...p, imageBlocks: [...p.imageBlocks, block] } : p))
+      );
+      get().showToast('Đã chèn hình ảnh vào trang');
+    },
+
+    updateImageBlock: (pageId, blockId, patch, recordHistory = true) => {
+      mutateActiveNotebookPages(
+        (pages) =>
+          pages.map((p) =>
+            p.id === pageId
+              ? {
+                  ...p,
+                  imageBlocks: p.imageBlocks.map((ib) =>
+                    ib.id === blockId ? { ...ib, ...patch } : ib
+                  ),
+                }
+              : p
+          ),
+        recordHistory
+      );
+    },
+
+    deleteImageBlock: (pageId, blockId) => {
+      mutateActiveNotebookPages((pages) =>
+        pages.map((p) =>
+          p.id === pageId
+            ? { ...p, imageBlocks: p.imageBlocks.filter((ib) => ib.id !== blockId) }
+            : p
+        )
+      );
+    },
+
+    importPdfIntoNewNotebook: async (file) => {
+      get().showToast('Đang đọc file PDF...');
+      const { pages, title } = await importPdfFile(file);
+      const now = Date.now();
+      const nb: Notebook = {
+        id: `nb-${crypto.randomUUID()}`,
+        title,
+        folderId: null,
+        tags: ['pdf'],
+        coverColor: '#dc2626',
+        defaultTemplate: 'blank',
+        defaultPageSize: 'a4',
+        starred: false,
+        createdAt: now,
+        updatedAt: now,
+        pages,
+      };
+      set((s) => ({
+        notebooks: [nb, ...s.notebooks],
+        activeNotebookId: nb.id,
+        activePageId: nb.pages[0]?.id ?? null,
+        selection: null,
+      }));
+      await saveNotebook(nb);
+      await setMeta('activeNotebookId', nb.id);
+      get().showToast(`Đã nhập ${pages.length} trang PDF`);
+    },
+
+    appendPdfToCurrentNotebook: async (file) => {
+      if (!get().activeNotebookId) {
+        await get().importPdfIntoNewNotebook(file);
+        return;
+      }
+      get().showToast('Đang chèn các trang PDF...');
+      const { pages } = await importPdfFile(file);
+      mutateActiveNotebookPages((existing) => [...existing, ...pages]);
+      if (pages[0]) set({ activePageId: pages[0].id });
+      get().showToast(`Đã chèn ${pages.length} trang PDF vào sổ hiện tại`);
+    },
+
+    importJsonBackup: async (file) => {
+      const nb = await importNotebookBackupJSON(file);
+      set((s) => {
+        const exists = s.notebooks.some((n) => n.id === nb.id);
+        const notebooks = exists
+          ? s.notebooks.map((n) => (n.id === nb.id ? nb : n))
+          : [nb, ...s.notebooks];
+        return {
+          notebooks,
+          activeNotebookId: nb.id,
+          activePageId: nb.pages[0]?.id ?? null,
+        };
+      });
+      get().showToast(`Đã nhập sổ tay "${nb.title}"`);
+    },
+
+    connectLocalSyncFolder: async () => {
+      try {
+        let useLocalServer = get().localServerSyncAvailable;
+        if (!useLocalServer) {
+          const probe = await getLocalServerSyncStatus();
+          useLocalServer = probe.available;
+          if (useLocalServer) {
+            set({ localServerSyncAvailable: true });
+          }
+        }
+
+        if (useLocalServer) {
+          const picked = await pickFolderViaLocalServer();
+          if (picked.cancelled || !picked.syncDir) return;
+
+          set({ syncDirPath: picked.syncDir, syncStatus: 'syncing' });
+
+          const existingMap = new Map(get().notebooks.map((n) => [n.id, n]));
+          const imported = await importNotebooksViaLocalServer(existingMap);
+          if (imported.length > 0) {
+            const importedMap = new Map(imported.map((n) => [n.id, n]));
+            set((s) => {
+              const merged = s.notebooks.map((n) => importedMap.get(n.id) ?? n);
+              for (const n of imported) {
+                if (!existingMap.has(n.id)) merged.unshift(n);
+              }
+              return { notebooks: merged.sort((a, b) => b.updatedAt - a.updatedAt) };
+            });
+          }
+
+          for (const nb of get().notebooks) {
+            await syncNotebookViaLocalServer(nb);
+          }
+
+          set({ syncStatus: 'synced' });
+          const folderName = picked.syncDir.split(/[\\/]/).filter(Boolean).pop() || picked.syncDir;
+          get().showToast(`Đã liên kết thư mục: ${folderName}`);
+          return;
+        }
+
+        if (!isDirectoryPickerSupported()) {
+          get().showToast(
+            'Trình duyệt không hỗ trợ chọn thư mục trực tiếp — hãy mở qua shortcut InkFolio hoặc dùng Xuất/Sao lưu JSON'
+          );
+          return;
+        }
+
+        const dir = await pickSyncFolder();
+        set({ syncDirHandle: dir, syncStatus: 'syncing' });
+
+        const existingMap = new Map(get().notebooks.map((n) => [n.id, n]));
+        const imported = await importNotebooksFromFolder(dir, existingMap);
+
+        if (imported.length > 0) {
+          const importedMap = new Map(imported.map((n) => [n.id, n]));
+          set((s) => {
+            const merged = s.notebooks.map((n) => importedMap.get(n.id) ?? n);
+            for (const n of imported) {
+              if (!existingMap.has(n.id)) merged.unshift(n);
+            }
+            return { notebooks: merged };
+          });
+        }
+
+        const active = get().notebooks.find((n) => n.id === get().activeNotebookId);
+        if (active) {
+          await syncNotebookToFolder(dir, active);
+        }
+        set({ syncStatus: 'synced' });
+        get().showToast('Đã kết nối thư mục đồng bộ (.json + .md)');
+      } catch (err) {
+        if ((err as { name?: string })?.name === 'AbortError') return;
+        set({ syncStatus: 'error' });
+        get().showToast('Không thể kết nối thư mục đồng bộ');
+      }
+    },
+
+    snapshotHistory: () => {
+      const state = get();
+      const nb = state.notebooks.find((n) => n.id === state.activeNotebookId);
+      if (!nb) return;
+      const stack = state.historyByNotebook[nb.id] ?? { past: [], future: [] };
+      const past = [...stack.past, clonePages(nb.pages)].slice(-MAX_HISTORY);
+      set({
+        historyByNotebook: {
+          ...state.historyByNotebook,
+          [nb.id]: { past, future: [] },
+        },
+      });
+    },
+
+    undo: () => {
+      const state = get();
+      const nbId = state.activeNotebookId;
+      if (!nbId) return;
+      const stack = state.historyByNotebook[nbId];
+      if (!stack || stack.past.length === 0) return;
+
+      const nb = state.notebooks.find((n) => n.id === nbId);
+      if (!nb) return;
+
+      const previousPages = stack.past[stack.past.length - 1];
+      const nextPast = stack.past.slice(0, -1);
+      const nextFuture = [clonePages(nb.pages), ...stack.future].slice(0, MAX_HISTORY);
+
+      const updatedNb: Notebook = {
+        ...nb,
+        pages: previousPages,
+        updatedAt: Date.now(),
+      };
+
+      set({
+        notebooks: state.notebooks.map((n) => (n.id === nbId ? updatedNb : n)),
+        historyByNotebook: {
+          ...state.historyByNotebook,
+          [nbId]: { past: nextPast, future: nextFuture },
+        },
+        selection: null,
+      });
+      scheduleNotebookSave(updatedNb, get, set);
+    },
+
+    redo: () => {
+      const state = get();
+      const nbId = state.activeNotebookId;
+      if (!nbId) return;
+      const stack = state.historyByNotebook[nbId];
+      if (!stack || stack.future.length === 0) return;
+
+      const nb = state.notebooks.find((n) => n.id === nbId);
+      if (!nb) return;
+
+      const restoredPages = stack.future[0];
+      const nextFuture = stack.future.slice(1);
+      const nextPast = [...stack.past, clonePages(nb.pages)].slice(-MAX_HISTORY);
+
+      const updatedNb: Notebook = {
+        ...nb,
+        pages: restoredPages,
+        updatedAt: Date.now(),
+      };
+
+      set({
+        notebooks: state.notebooks.map((n) => (n.id === nbId ? updatedNb : n)),
+        historyByNotebook: {
+          ...state.historyByNotebook,
+          [nbId]: { past: nextPast, future: nextFuture },
+        },
+        selection: null,
+      });
+      scheduleNotebookSave(updatedNb, get, set);
+    },
+  };
+});

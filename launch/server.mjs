@@ -1,0 +1,356 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFile, spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const DIST_DIR = path.resolve(__dirname, '../dist');
+const SYNC_CONFIG_PATH = path.join(__dirname, 'sync-config.json');
+const HOST = '127.0.0.1';
+const PORT = 41735;
+const APP_URL = `http://${HOST}:${PORT}`;
+const NO_OPEN = process.argv.includes('--no-open');
+const MAX_JSON_BODY_BYTES = 50 * 1024 * 1024; // 50MB
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf',
+};
+
+function readSyncConfig() {
+  try {
+    if (!fs.existsSync(SYNC_CONFIG_PATH)) {
+      return { syncDir: null };
+    }
+    const raw = fs.readFileSync(SYNC_CONFIG_PATH, 'utf8');
+    const parsed = JSON.parse(raw);
+    const dir = typeof parsed?.syncDir === 'string' && parsed.syncDir.trim() ? parsed.syncDir : null;
+    if (dir && fs.existsSync(dir) && fs.statSync(dir).isDirectory()) {
+      return { syncDir: dir };
+    }
+    return { syncDir: null };
+  } catch {
+    return { syncDir: null };
+  }
+}
+
+function writeSyncConfig(syncDir) {
+  fs.writeFileSync(
+    SYNC_CONFIG_PATH,
+    JSON.stringify({ syncDir: syncDir || null }, null, 2),
+    'utf8'
+  );
+}
+
+function sendJson(res, status, data) {
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  });
+  res.end(JSON.stringify(data));
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > MAX_JSON_BODY_BYTES) {
+        reject(new Error('Payload too large'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      try {
+        const text = Buffer.concat(chunks).toString('utf8');
+        resolve(text ? JSON.parse(text) : {});
+      } catch (err) {
+        reject(err);
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function openNativeFolderDialog(initialDir) {
+  return new Promise((resolve, reject) => {
+    const safeInit = (initialDir || '').replace(/'/g, "''");
+    const psScript = `
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -AssemblyName System.Windows.Forms
+[System.Windows.Forms.Application]::EnableVisualStyles()
+$owner = New-Object System.Windows.Forms.Form
+$owner.TopMost = $true
+$owner.StartPosition = 'CenterScreen'
+$owner.ShowInTaskbar = $false
+$owner.WindowState = 'Minimized'
+$dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+$dlg.Description = 'Chon thu muc dong bo cho InkFolio (OneDrive, Obsidian...)'
+$dlg.UseDescriptionForTitle = $true
+$dlg.ShowNewFolderButton = $true
+if ('${safeInit}' -ne '' -and (Test-Path '${safeInit}')) {
+  $dlg.SelectedPath = '${safeInit}'
+}
+$result = $dlg.ShowDialog($owner)
+$owner.Dispose()
+if ($result -eq [System.Windows.Forms.DialogResult]::OK -and $dlg.SelectedPath) {
+  [Console]::Out.Write($dlg.SelectedPath)
+}
+`;
+    const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+    execFile(
+      'powershell.exe',
+      ['-NoProfile', '-STA', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded],
+      { windowsHide: true, encoding: 'utf8', maxBuffer: 1024 * 1024 },
+      (err, stdout) => {
+        if (err) {
+          reject(err);
+          return;
+        }
+        const selected = (stdout || '').trim();
+        resolve(selected || null);
+      }
+    );
+  });
+}
+
+async function handleApiRequest(req, res, urlPath) {
+  // Only allow requests from localhost
+  const remote = req.socket.remoteAddress || '';
+  if (remote && remote !== '127.0.0.1' && remote !== '::1' && remote !== '::ffff:127.0.0.1') {
+    sendJson(res, 403, { ok: false, error: 'Forbidden' });
+    return true;
+  }
+
+  if (req.method === 'GET' && urlPath === '/api/local-sync/status') {
+    const cfg = readSyncConfig();
+    sendJson(res, 200, { available: true, syncDir: cfg.syncDir });
+    return true;
+  }
+
+  if (req.method === 'POST' && urlPath === '/api/local-sync/pick-folder') {
+    try {
+      const cfg = readSyncConfig();
+      const picked = await openNativeFolderDialog(cfg.syncDir);
+      if (!picked) {
+        sendJson(res, 200, { ok: false, cancelled: true, syncDir: cfg.syncDir });
+        return true;
+      }
+      if (!fs.existsSync(picked) || !fs.statSync(picked).isDirectory()) {
+        sendJson(res, 400, { ok: false, error: 'Invalid directory' });
+        return true;
+      }
+      writeSyncConfig(picked);
+      sendJson(res, 200, { ok: true, syncDir: picked });
+    } catch (err) {
+      sendJson(res, 500, { ok: false, error: String(err) });
+    }
+    return true;
+  }
+
+  if (req.method === 'POST' && urlPath === '/api/local-sync/set-folder') {
+    try {
+      const body = await readJsonBody(req);
+      const syncDir = typeof body?.syncDir === 'string' ? body.syncDir.trim() : '';
+      if (!syncDir || !fs.existsSync(syncDir) || !fs.statSync(syncDir).isDirectory()) {
+        sendJson(res, 400, { ok: false, error: 'Thư mục không tồn tại' });
+        return true;
+      }
+      writeSyncConfig(syncDir);
+      sendJson(res, 200, { ok: true, syncDir });
+    } catch (err) {
+      sendJson(res, 400, { ok: false, error: String(err) });
+    }
+    return true;
+  }
+
+  if (req.method === 'POST' && urlPath === '/api/local-sync/disconnect') {
+    writeSyncConfig(null);
+    sendJson(res, 200, { ok: true });
+    return true;
+  }
+
+  if (req.method === 'POST' && urlPath === '/api/local-sync/sync-notebook') {
+    try {
+      const cfg = readSyncConfig();
+      if (!cfg.syncDir) {
+        sendJson(res, 400, { ok: false, error: 'Chưa chọn thư mục đồng bộ' });
+        return true;
+      }
+      const body = await readJsonBody(req);
+      const baseName = typeof body?.baseName === 'string' ? body.baseName.trim() : '';
+      if (!/^[a-zA-Z0-9_-]+$/.test(baseName)) {
+        sendJson(res, 400, { ok: false, error: 'Invalid baseName' });
+        return true;
+      }
+      const jsonContent = typeof body?.jsonContent === 'string' ? body.jsonContent : '';
+      const mdContent = typeof body?.mdContent === 'string' ? body.mdContent : '';
+
+      const jsonPath = path.join(cfg.syncDir, `${baseName}.inkfolio.json`);
+      const mdPath = path.join(cfg.syncDir, `${baseName}.md`);
+      fs.writeFileSync(jsonPath, jsonContent, 'utf8');
+      fs.writeFileSync(mdPath, mdContent, 'utf8');
+
+      sendJson(res, 200, { ok: true, syncDir: cfg.syncDir });
+    } catch (err) {
+      sendJson(res, 500, { ok: false, error: String(err) });
+    }
+    return true;
+  }
+
+  if (req.method === 'GET' && urlPath === '/api/local-sync/list') {
+    try {
+      const cfg = readSyncConfig();
+      if (!cfg.syncDir) {
+        sendJson(res, 200, { ok: true, syncDir: null, files: [] });
+        return true;
+      }
+      const entries = fs.readdirSync(cfg.syncDir, { withFileTypes: true });
+      const files = [];
+      for (const entry of entries) {
+        if (!entry.isFile() || !entry.name.endsWith('.inkfolio.json')) continue;
+        const fullPath = path.join(cfg.syncDir, entry.name);
+        try {
+          files.push({
+            name: entry.name,
+            content: fs.readFileSync(fullPath, 'utf8'),
+          });
+        } catch {
+          // Skip unreadable file
+        }
+      }
+      sendJson(res, 200, { ok: true, syncDir: cfg.syncDir, files });
+    } catch (err) {
+      sendJson(res, 500, { ok: false, error: String(err) });
+    }
+    return true;
+  }
+
+  return false;
+}
+
+function isServerAlreadyRunning() {
+  return new Promise((resolve) => {
+    const req = http.get(`${APP_URL}/manifest.webmanifest`, { timeout: 800 }, (res) => {
+      res.resume();
+      resolve(res.statusCode === 200);
+    });
+    req.on('error', () => resolve(false));
+    req.on('timeout', () => {
+      req.destroy();
+      resolve(false);
+    });
+  });
+}
+
+function findChromiumBrowser() {
+  const localAppData = process.env.LOCALAPPDATA || '';
+  const programFiles = process.env.ProgramFiles || 'C:\\Program Files';
+  const programFilesX86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+
+  const candidates = [
+    path.join(programFiles, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
+    path.join(localAppData, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
+    path.join(programFilesX86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+    path.join(programFiles, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+    path.join(programFiles, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    path.join(localAppData, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+  ];
+
+  return candidates.find((p) => p && fs.existsSync(p)) || null;
+}
+
+function openAppWindow() {
+  if (NO_OPEN) return;
+  const browserPath = findChromiumBrowser();
+  if (browserPath) {
+    const child = spawn(browserPath, [`--app=${APP_URL}`], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    child.unref();
+    return;
+  }
+
+  const fallback = spawn('cmd.exe', ['/c', 'start', '', APP_URL], {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  fallback.unref();
+}
+
+function startStaticServer() {
+  const server = http.createServer((req, res) => {
+    const urlPath = (req.url || '/').split('?')[0];
+
+    if (urlPath.startsWith('/api/local-sync/')) {
+      void handleApiRequest(req, res, urlPath).then((handled) => {
+        if (!handled) {
+          sendJson(res, 404, { ok: false, error: 'Not found' });
+        }
+      });
+      return;
+    }
+
+    let relPath = decodeURIComponent(urlPath === '/' ? '/index.html' : urlPath);
+    relPath = relPath.replace(/^\/+/, '');
+    let filePath = path.resolve(DIST_DIR, relPath);
+
+    // Prevent path traversal outside DIST_DIR
+    if (!filePath.startsWith(DIST_DIR)) {
+      res.writeHead(403);
+      res.end('Forbidden');
+      return;
+    }
+
+    if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+      filePath = path.join(DIST_DIR, 'index.html');
+    }
+
+    const ext = path.extname(filePath).toLowerCase();
+    const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+
+    fs.readFile(filePath, (err, data) => {
+      if (err) {
+        res.writeHead(404);
+        res.end('Not found');
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': contentType,
+        'Cache-Control':
+          ext === '.html' || ext === '.webmanifest' ? 'no-cache' : 'public, max-age=31536000',
+      });
+      res.end(data);
+    });
+  });
+
+  server.listen(PORT, HOST, () => {
+    openAppWindow();
+  });
+}
+
+const alreadyUp = await isServerAlreadyRunning();
+if (alreadyUp) {
+  openAppWindow();
+  process.exit(0);
+} else {
+  startStaticServer();
+}

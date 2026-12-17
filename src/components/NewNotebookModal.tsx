@@ -1,0 +1,164 @@
+import { useState } from 'react';
+import { X } from '@phosphor-icons/react';
+import { PAPER_TEMPLATES } from '../engine/paperRenderer';
+import { useAppStore } from '../store/useAppStore';
+import type { PageSize, PaperTemplate } from '../types/note';
+import { PAGE_DIMENSIONS } from '../types/note';
+
+const COVER_COLORS = ['#2563eb', '#18181b', '#dc2626', '#15803d', '#d97706', '#7c3aed'];
+
+export function NewNotebookModal() {
+  const { newNotebookOpen, setNewNotebookOpen, folders, createNotebook } = useAppStore();
+  const [title, setTitle] = useState('');
+  const [folderId, setFolderId] = useState<string>('');
+  const [coverColor, setCoverColor] = useState('#2563eb');
+  const [template, setTemplate] = useState<PaperTemplate>('ruled');
+  const [pageSize, setPageSize] = useState<PageSize>('a4');
+
+  if (!newNotebookOpen) return null;
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    createNotebook({
+      title: title || `Ghi chú ${new Date().toLocaleDateString('vi-VN')}`,
+      folderId: folderId || null,
+      coverColor,
+      template,
+      pageSize,
+    });
+    setTitle('');
+  };
+
+  return (
+    <div
+      onClick={() => setNewNotebookOpen(false)}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs"
+    >
+      <form
+        onClick={(e) => e.stopPropagation()}
+        onSubmit={handleSubmit}
+        className="w-full max-w-md rounded-2xl border border-zinc-200 bg-white p-5 shadow-2xl dark:border-zinc-700 dark:bg-zinc-900 space-y-4"
+      >
+        <div className="flex items-center justify-between">
+          <h2 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
+            Tạo sổ tay mới
+          </h2>
+          <button
+            type="button"
+            onClick={() => setNewNotebookOpen(false)}
+            className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+          >
+            <X size={16} />
+          </button>
+        </div>
+
+        <div className="space-y-1.5">
+          <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+            Tên sổ tay
+          </label>
+          <input
+            autoFocus
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder="Ví dụ: Giải tích II, Họp dự án..."
+            className="w-full rounded-xl border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900 outline-none focus:border-blue-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
+          />
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+              Thư mục
+            </label>
+            <select
+              value={folderId}
+              onChange={(e) => setFolderId(e.target.value)}
+              className="w-full rounded-xl border border-zinc-300 bg-white px-2.5 py-2 text-xs text-zinc-800 outline-none dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
+            >
+              <option value="">Chưa phân loại</option>
+              {folders.map((f) => (
+                <option key={f.id} value={f.id}>
+                  {f.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+              Khổ giấy
+            </label>
+            <select
+              value={pageSize}
+              onChange={(e) => setPageSize(e.target.value as PageSize)}
+              className="w-full rounded-xl border border-zinc-300 bg-white px-2.5 py-2 text-xs text-zinc-800 outline-none dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
+            >
+              {(Object.keys(PAGE_DIMENSIONS) as PageSize[]).map((sz) => (
+                <option key={sz} value={sz}>
+                  {PAGE_DIMENSIONS[sz].label}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="space-y-1.5">
+          <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+            Mẫu giấy mặc định
+          </label>
+          <div className="grid grid-cols-3 gap-1.5">
+            {PAPER_TEMPLATES.map((tpl) => (
+              <button
+                key={tpl.id}
+                type="button"
+                onClick={() => setTemplate(tpl.id)}
+                className={`rounded-xl border px-2.5 py-2 text-xs font-medium transition-colors ${
+                  template === tpl.id
+                    ? 'border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
+                    : 'border-zinc-200 text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800'
+                }`}
+              >
+                {tpl.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="space-y-1.5">
+          <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">Màu gáy sổ</label>
+          <div className="flex items-center gap-2">
+            {COVER_COLORS.map((c) => (
+              <button
+                key={c}
+                type="button"
+                onClick={() => setCoverColor(c)}
+                className={`h-6 w-6 rounded-full transition-transform ${
+                  coverColor === c
+                    ? 'scale-115 ring-2 ring-blue-500 ring-offset-2 dark:ring-offset-zinc-900'
+                    : 'hover:scale-105'
+                }`}
+                style={{ backgroundColor: c }}
+              />
+            ))}
+          </div>
+        </div>
+
+        <div className="flex justify-end gap-2 pt-2">
+          <button
+            type="button"
+            onClick={() => setNewNotebookOpen(false)}
+            className="rounded-xl px-4 py-2 text-xs font-medium text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
+          >
+            Hủy
+          </button>
+          <button
+            type="submit"
+            className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+          >
+            Tạo sổ tay
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}

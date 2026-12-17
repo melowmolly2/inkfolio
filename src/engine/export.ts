@@ -1,0 +1,295 @@
+import { PDFDocument } from 'pdf-lib';
+import type { Notebook, Page } from '../types/note';
+import { getAsset } from '../storage/db';
+import { renderPaperBackground } from './paperRenderer';
+import { renderPdfPageToCanvas } from './pdfImport';
+import { adaptInkColor } from './smartColor';
+import {
+  buildStrokeOutline,
+  getSvgPathFromStrokeOutline,
+  renderStroke,
+} from './strokeRenderer';
+
+function triggerDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+function loadImageFromBlob(blob: Blob): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      resolve(img);
+    };
+    img.onerror = (err) => {
+      URL.revokeObjectURL(url);
+      reject(err);
+    };
+    img.src = url;
+  });
+}
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = reject;
+    reader.readAsDataURL(blob);
+  });
+}
+
+function drawWrappedTextFallback(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  maxWidth: number,
+  fontSize: number,
+  color: string
+): void {
+  ctx.save();
+  ctx.fillStyle = color;
+  ctx.font = `${fontSize}px 'Segoe UI', system-ui, sans-serif`;
+  ctx.textBaseline = 'top';
+  const lineHeight = fontSize * 1.45;
+  let cy = y + 8;
+
+  for (const para of text.split('\n')) {
+    const clean = para.replace(/^#+\s*/, '').replace(/\*\*/g, '');
+    const words = clean.split(/\s+/);
+    let line = '';
+    for (const word of words) {
+      const test = line ? `${line} ${word}` : word;
+      if (ctx.measureText(test).width > maxWidth - 16 && line) {
+        ctx.fillText(line, x + 8, cy);
+        cy += lineHeight;
+        line = word;
+      } else {
+        line = test;
+      }
+    }
+    if (line) {
+      ctx.fillText(line, x + 8, cy);
+      cy += lineHeight;
+    } else {
+      cy += lineHeight * 0.5;
+    }
+  }
+  ctx.restore();
+}
+
+export async function renderPageCompositeCanvas(
+  page: Page,
+  darkMode: boolean,
+  scale = 2
+): Promise<HTMLCanvasElement> {
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(page.width * scale);
+  canvas.height = Math.round(page.height * scale);
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.save();
+  ctx.scale(scale, scale);
+  renderPaperBackground(ctx, page.width, page.height, page.template, page.lineSpacing, darkMode);
+  ctx.restore();
+
+  if (page.pdfAssetId && page.pdfPageIndex) {
+    const pdfCanvas = document.createElement('canvas');
+    pdfCanvas.width = canvas.width;
+    pdfCanvas.height = canvas.height;
+    await renderPdfPageToCanvas(
+      page.pdfAssetId,
+      page.pdfPageIndex,
+      pdfCanvas,
+      page.width,
+      scale,
+      () => false
+    );
+    ctx.drawImage(pdfCanvas, 0, 0);
+  }
+
+  ctx.save();
+  ctx.scale(scale, scale);
+
+  // Embedded images
+  for (const ib of page.imageBlocks) {
+    const asset = await getAsset(ib.assetId);
+    if (!asset) continue;
+    try {
+      const img = await loadImageFromBlob(asset.blob);
+      ctx.drawImage(img, ib.x, ib.y, ib.width, ib.height);
+    } catch {
+      // Skip unreadable image
+    }
+  }
+
+  // Strokes & shapes
+  for (const stroke of page.strokes) {
+    renderStroke(ctx, stroke, darkMode);
+  }
+
+  // Text blocks
+  for (const tb of page.textBlocks) {
+    if (tb.bgColor && tb.bgColor !== 'transparent') {
+      ctx.save();
+      ctx.fillStyle = tb.bgColor;
+      ctx.beginPath();
+      ctx.roundRect(tb.x, tb.y, tb.width, tb.height, 8);
+      ctx.fill();
+      ctx.restore();
+    }
+    const textColor = adaptInkColor(tb.color, darkMode);
+    drawWrappedTextFallback(ctx, tb.content, tb.x, tb.y, tb.width, tb.fontSize, textColor);
+  }
+
+  ctx.restore();
+  return canvas;
+}
+
+export async function exportPageToPNG(
+  page: Page,
+  filename: string,
+  darkMode: boolean
+): Promise<void> {
+  const canvas = await renderPageCompositeCanvas(page, darkMode, 2);
+  const blob = await new Promise<Blob>((resolve, reject) =>
+    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Không thể tạo PNG'))), 'image/png')
+  );
+  triggerDownload(blob, filename.endsWith('.png') ? filename : `${filename}.png`);
+}
+
+function escapeXml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+export async function exportPageToSVG(
+  page: Page,
+  filename: string,
+  darkMode: boolean
+): Promise<void> {
+  const bg = darkMode ? '#1a1c21' : '#ffffff';
+  const elements: string[] = [];
+  elements.push(`<rect width="${page.width}" height="${page.height}" fill="${bg}" />`);
+
+  // Paper pattern lines
+  const spacing = Math.max(16, page.lineSpacing || 28);
+  const lineCol = darkMode ? 'rgba(255,255,255,0.08)' : 'rgba(24,24,27,0.085)';
+  if (page.template === 'ruled') {
+    for (let y = 84; y < page.height - 36; y += spacing) {
+      elements.push(`<line x1="28" y1="${y}" x2="${page.width - 28}" y2="${y}" stroke="${lineCol}" stroke-width="1" />`);
+    }
+  } else if (page.template === 'grid') {
+    for (let x = spacing; x < page.width; x += spacing) {
+      elements.push(`<line x1="${x}" y1="0" x2="${x}" y2="${page.height}" stroke="${lineCol}" stroke-width="1" />`);
+    }
+    for (let y = spacing; y < page.height; y += spacing) {
+      elements.push(`<line x1="0" y1="${y}" x2="${page.width}" y2="${y}" stroke="${lineCol}" stroke-width="1" />`);
+    }
+  } else if (page.template === 'dot') {
+    const dotCol = darkMode ? 'rgba(255,255,255,0.22)' : 'rgba(24,24,27,0.22)';
+    for (let y = spacing; y < page.height - spacing / 2; y += spacing) {
+      for (let x = spacing; x < page.width - spacing / 2; x += spacing) {
+        elements.push(`<circle cx="${x}" cy="${y}" r="0.9" fill="${dotCol}" />`);
+      }
+    }
+  }
+
+  for (const ib of page.imageBlocks) {
+    const asset = await getAsset(ib.assetId);
+    if (!asset) continue;
+    const dataUrl = await blobToDataUrl(asset.blob);
+    elements.push(
+      `<image href="${dataUrl}" x="${ib.x}" y="${ib.y}" width="${ib.width}" height="${ib.height}" preserveAspectRatio="none" />`
+    );
+  }
+
+  for (const stroke of page.strokes) {
+    const color = stroke.tool === 'highlighter' ? stroke.color : adaptInkColor(stroke.color, darkMode);
+    const opacity = stroke.tool === 'highlighter' ? 0.38 : stroke.opacity;
+
+    if (stroke.shape) {
+      const s = stroke.shape;
+      const sw = Math.max(1.2, stroke.size * 0.72);
+      if (s.kind === 'circle' || s.kind === 'ellipse') {
+        elements.push(
+          `<ellipse cx="${s.cx ?? 0}" cy="${s.cy ?? 0}" rx="${s.rx ?? 10}" ry="${s.ry ?? 10}" fill="none" stroke="${color}" stroke-width="${sw}" opacity="${opacity}" />`
+        );
+      } else if (s.kind === 'rectangle' || s.kind === 'triangle') {
+        const ptsAttr = s.points.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+        elements.push(
+          `<polygon points="${ptsAttr}" fill="none" stroke="${color}" stroke-width="${sw}" stroke-linejoin="round" opacity="${opacity}" />`
+        );
+      } else if (s.points.length >= 2) {
+        const ptsAttr = s.points.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+        elements.push(
+          `<polyline points="${ptsAttr}" fill="none" stroke="${color}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" opacity="${opacity}" />`
+        );
+      }
+      continue;
+    }
+
+    const d = getSvgPathFromStrokeOutline(buildStrokeOutline(stroke));
+    if (d) {
+      elements.push(`<path d="${d}" fill="${color}" opacity="${opacity}" />`);
+    }
+  }
+
+  for (const tb of page.textBlocks) {
+    const col = adaptInkColor(tb.color, darkMode);
+    const lines = tb.content.split('\n');
+    elements.push(
+      `<rect x="${tb.x}" y="${tb.y}" width="${tb.width}" height="${tb.height}" rx="8" fill="${tb.bgColor}" />`
+    );
+    lines.forEach((ln, idx) => {
+      const y = tb.y + 18 + idx * tb.fontSize * 1.4;
+      elements.push(
+        `<text x="${tb.x + 8}" y="${y}" font-family="Segoe UI, sans-serif" font-size="${tb.fontSize}" fill="${col}">${escapeXml(ln)}</text>`
+      );
+    });
+  }
+
+  const svg = `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${page.width} ${page.height}" width="${page.width}" height="${page.height}">
+${elements.join('\n')}
+</svg>`;
+
+  const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
+  triggerDownload(blob, filename.endsWith('.svg') ? filename : `${filename}.svg`);
+}
+
+export async function exportNotebookToPDF(
+  notebook: Notebook,
+  darkMode: boolean
+): Promise<void> {
+  const pdfDoc = await PDFDocument.create();
+  for (const page of notebook.pages) {
+    const canvas = await renderPageCompositeCanvas(page, darkMode, 2);
+    const pngBytes = await new Promise<ArrayBuffer>((resolve, reject) =>
+      canvas.toBlob(
+        (b) => (b ? b.arrayBuffer().then(resolve, reject) : reject(new Error('PNG export error'))),
+        'image/png'
+      )
+    );
+    const embedded = await pdfDoc.embedPng(pngBytes);
+    const pdfPage = pdfDoc.addPage([page.width * 0.75, page.height * 0.75]);
+    pdfPage.drawImage(embedded, {
+      x: 0,
+      y: 0,
+      width: page.width * 0.75,
+      height: page.height * 0.75,
+    });
+  }
+  const pdfBytes = await pdfDoc.save();
+  const blob = new Blob([pdfBytes as unknown as BlobPart], { type: 'application/pdf' });
+  triggerDownload(blob, `${notebook.title || 'InkFolio'}.pdf`);
+}

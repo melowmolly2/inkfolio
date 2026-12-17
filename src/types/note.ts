@@ -1,0 +1,126 @@
+export interface StrokePoint {
+  x: number;
+  y: number;
+  pressure: number;
+  tiltX: number;
+  tiltY: number;
+  t: number;
+}
+
+export type PenTool = 'ballpoint' | 'fountain' | 'pencil' | 'highlighter';
+export type ActiveTool = PenTool | 'eraser' | 'lasso' | 'text' | 'pan';
+export type EraserMode = 'stroke' | 'partial';
+
+export type PaperTemplate = 'blank' | 'ruled' | 'grid' | 'dot' | 'cornell';
+export type PageSize = 'a4' | 'letter' | 'wide';
+
+export const PAGE_DIMENSIONS: Record<PageSize, { width: number; height: number; label: string }> = {
+  a4: { width: 794, height: 1123, label: 'A4 Dọc (794 × 1123)' },
+  letter: { width: 816, height: 1056, label: 'Letter (816 × 1056)' },
+  wide: { width: 1123, height: 794, label: 'A4 Ngang (1123 × 794)' },
+};
+
+export interface ShapeData {
+  kind: 'line' | 'arrow' | 'circle' | 'ellipse' | 'rectangle' | 'triangle';
+  points: { x: number; y: number }[];
+  cx?: number;
+  cy?: number;
+  rx?: number;
+  ry?: number;
+  rotation?: number;
+}
+
+export interface BBox {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+export interface Stroke {
+  id: string;
+  tool: PenTool;
+  color: string;
+  size: number;
+  opacity: number;
+  points: StrokePoint[];
+  bbox: BBox;
+  shape?: ShapeData;
+}
+
+export interface TextBlock {
+  id: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  content: string;
+  fontSize: number;
+  color: string;
+  bgColor: string;
+}
+
+export interface ImageBlock {
+  id: string;
+  assetId: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface Page {
+  id: string;
+  width: number;
+  height: number;
+  template: PaperTemplate;
+  lineSpacing: number;
+  pdfAssetId?: string;
+  pdfPageIndex?: number;
+  strokes: Stroke[];
+  textBlocks: TextBlock[];
+  imageBlocks: ImageBlock[];
+}
+
+export interface Notebook {
+  id: string;
+  title: string;
+  folderId: string | null;
+  tags: string[];
+  coverColor: string;
+  defaultTemplate: PaperTemplate;
+  defaultPageSize: PageSize;
+  starred: boolean;
+  createdAt: number;
+  updatedAt: number;
+  pages: Page[];
+}
+
+export interface Folder {
+  id: string;
+  name: string;
+  color: string;
+  createdAt: number;
+}
+
+export interface AssetRecord {
+  id: string;
+  mimeType: string;
+  name: string;
+  blob: Blob;
+  createdAt: number;
+}
+
+export interface ToolConfig {
+  color: string;
+  size: number;
+  opacity: number;
+}
+
+export interface SelectionState {
+  pageId: string;
+  strokeIds: string[];
+  textIds: string[];
+  imageIds: string[];
+  bbox: BBox;
+}
