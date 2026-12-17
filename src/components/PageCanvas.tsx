@@ -95,15 +95,18 @@ function ImageBlockOverlay({
   block,
   zoom,
   isSelected,
+  interactive,
 }: {
   pageId: string;
   block: ImageBlock;
   zoom: number;
   isSelected: boolean;
+  interactive: boolean;
 }) {
   const { updateImageBlock, deleteImageBlock } = useAppStore();
 
   const handleDrag = (e: React.PointerEvent) => {
+    if (!interactive) return;
     e.stopPropagation();
     const sx = e.clientX;
     const sy = e.clientY;
@@ -160,8 +163,12 @@ function ImageBlockOverlay({
         width: block.width * zoom,
         height: block.height * zoom,
       }}
-      className={`group absolute z-[5] cursor-move rounded transition-all ${
-        isSelected ? 'ring-2 ring-blue-500' : 'hover:ring-1 hover:ring-blue-400/70'
+      className={`group absolute z-[5] rounded transition-all ${
+        !interactive
+          ? 'pointer-events-none'
+          : isSelected
+            ? 'pointer-events-auto cursor-move ring-2 ring-blue-500'
+            : 'pointer-events-auto cursor-move hover:ring-1 hover:ring-blue-400/70'
       }`}
     >
       <button
@@ -1262,6 +1269,7 @@ export const PageCanvas = memo(function PageCanvas({
                 block={ib}
                 zoom={zoom}
                 isSelected={Boolean(activeSelection?.imageIds.includes(ib.id))}
+                interactive={activeTool === 'lasso' || Boolean(activeSelection?.imageIds.includes(ib.id))}
               />
             ))}
 
@@ -1275,6 +1283,11 @@ export const PageCanvas = memo(function PageCanvas({
                 darkMode={darkMode}
                 isSelected={Boolean(activeSelection?.textIds.includes(tb.id))}
                 initialEditing={tb.id === newlyCreatedTextId}
+                interactive={
+                  activeTool === 'text' ||
+                  activeTool === 'lasso' ||
+                  Boolean(activeSelection?.textIds.includes(tb.id))
+                }
               />
             ))}
 

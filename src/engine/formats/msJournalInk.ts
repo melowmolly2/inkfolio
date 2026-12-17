@@ -1,6 +1,7 @@
 import sqlWasmUrl from 'sql.js/dist/sql-wasm.wasm?url';
-import { saveAsset } from '../../storage/db';
+import { saveAssetsBatch } from '../../storage/db';
 import type {
+  AssetRecord,
   ImageBlock,
   Notebook,
   Page,
@@ -243,17 +244,21 @@ function mapJournalTemplate(pageTypeId: number, styleId: string): PaperTemplate 
   return 'ruled';
 }
 
-function safeSaveAsset(id: string, mimeType: string, name: string, bytes: Uint8Array) {
-  if (typeof indexedDB === 'undefined') return Promise.resolve();
+function makeAssetRecord(
+  id: string,
+  mimeType: string,
+  name: string,
+  bytes: Uint8Array
+): AssetRecord {
   const copy = new Uint8Array(bytes.length);
   copy.set(bytes);
-  return saveAsset({
+  return {
     id,
     mimeType,
     name,
     blob: new Blob([copy], { type: mimeType }),
     createdAt: Date.now(),
-  });
+  };
 }
 
 export async function importMsJournalInkBuffer(
@@ -342,6 +347,7 @@ export async function importMsJournalInkBuffer(
     }
 
     const pages: Page[] = [];
+    const pendingAssets: AssetRecord[] = [];
 
     for (const row of pageRows) {
       const pageHex = String(row[0]);
@@ -352,7 +358,7 @@ export async function importMsJournalInkBuffer(
       const strokes = inkBytes ? parseMsJournalInkBlob(inkBytes) : [];
 
       const imageBlocks: ImageBlock[] = [];
-      const attachRaster = async (
+      const attachRaster = (
         ownerId: string,
         x: number,
         y: number,
@@ -363,7 +369,7 @@ export async function importMsJournalInkBuffer(
         if (!imgBytes || (!isPngBytes(imgBytes) && !isJpegBytes(imgBytes))) return;
         const mime = isPngBytes(imgBytes) ? 'image/png' : 'image/jpeg';
         const assetId = `ink-img-${crypto.randomUUID()}`;
-        await safeSaveAsset(assetId, mime, `${ownerId}.png`, imgBytes);
+        pendingAssets.push(makeAssetRecord(assetId, mime, `${ownerId}.png`, imgBytes));
         imageBlocks.push({
           id: `ib-${crypto.randomUUID()}`,
           assetId,
@@ -375,10 +381,10 @@ export async function importMsJournalInkBuffer(
       };
 
       for (const pImg of pdfImagesByPage.get(pageHex) ?? []) {
-        await attachRaster(pImg.ownerId, pImg.x, pImg.y, pImg.width, pImg.height);
+        attachRaster(pImg.ownerId, pImg.x, pImg.y, pImg.width, pImg.height);
       }
       for (const obj of objectsByPage.get(pageHex) ?? []) {
-        await attachRaster(obj.ownerId, obj.x, obj.y, obj.width, obj.height);
+        attachRaster(obj.ownerId, obj.x, obj.y, obj.width, obj.height);
       }
 
       // Fallback: if page had no vector strokes and no embedded PDF/photo, attach ordinal 0 PNG snapshot
@@ -386,7 +392,9 @@ export async function importMsJournalInkBuffer(
         const previewPng = blobMap.get(`${pageHex}:0`);
         if (previewPng && isPngBytes(previewPng)) {
           const assetId = `ink-snap-${crypto.randomUUID()}`;
-          await safeSaveAsset(assetId, 'image/png', `page-${pages.length + 1}.png`, previewPng);
+          pendingAssets.push(
+            makeAssetRecord(assetId, 'image/png', `page-${pages.length + 1}.png`, previewPng)
+          );
           imageBlocks.push({
             id: `ib-${crypto.randomUUID()}`,
             assetId,
@@ -432,6 +440,10 @@ export async function importMsJournalInkBuffer(
         textBlocks: [],
         imageBlocks: [],
       });
+    }
+
+    if (typeof indexedDB !== 'undefined' && pendingAssets.length > 0) {
+      await saveAssetsBatch(pendingAssets);
     }
 
     const title = filename.replace(/\.ink$/i, '') || 'Sổ MS Journal';

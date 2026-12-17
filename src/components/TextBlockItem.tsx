@@ -12,6 +12,7 @@ interface Props {
   darkMode: boolean;
   isSelected: boolean;
   initialEditing?: boolean;
+  interactive?: boolean;
 }
 
 const BG_OPTIONS = [
@@ -28,6 +29,7 @@ export function TextBlockItem({
   darkMode,
   isSelected,
   initialEditing = false,
+  interactive = true,
 }: Props) {
   const { updateTextBlock, deleteTextBlock } = useAppStore();
   const [editing, setEditing] = useState(initialEditing);
@@ -47,6 +49,7 @@ export function TextBlockItem({
 
   const renderedHtml = useMemo(() => renderMarkdownWithMath(block.content), [block.content]);
   const textColor = adaptInkColor(block.color, darkMode);
+  const canInteract = editing || interactive;
 
   const commitEdit = () => {
     setEditing(false);
@@ -156,11 +159,15 @@ export function TextBlockItem({
         color: textColor,
       }}
       className={`group absolute z-10 rounded-xl transition-shadow ${
+        !canInteract ? 'pointer-events-none' : 'pointer-events-auto'
+      } ${
         editing
           ? 'ring-2 ring-blue-500 shadow-lg bg-white/95 dark:bg-zinc-900/95'
           : isSelected
             ? 'ring-2 ring-blue-500/80'
-            : 'hover:ring-1 hover:ring-zinc-400/60'
+            : canInteract
+              ? 'hover:ring-1 hover:ring-zinc-400/60'
+              : ''
       }`}
     >
       {/* Top hover/edit controls */}

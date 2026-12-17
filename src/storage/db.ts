@@ -77,6 +77,21 @@ export async function saveAsset(asset: AssetRecord): Promise<void> {
   await txPromise('assets', 'readwrite', (s) => s.put(asset));
 }
 
+export async function saveAssetsBatch(assets: AssetRecord[]): Promise<void> {
+  if (assets.length === 0) return;
+  const db = await openDB();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction('assets', 'readwrite');
+    const store = tx.objectStore('assets');
+    for (const asset of assets) {
+      store.put(asset);
+    }
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
+  });
+}
+
 export async function getAsset(id: string): Promise<AssetRecord | undefined> {
   return txPromise<AssetRecord | undefined>('assets', 'readonly', (s) => s.get(id));
 }

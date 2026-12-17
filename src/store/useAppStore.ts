@@ -1332,6 +1332,20 @@ export const useAppStore = create<AppState>((set, get) => {
       mutateActiveNotebookPages((pages) =>
         pages.map((p) => (p.id === pageId ? { ...p, imageBlocks: [...p.imageBlocks, block] } : p))
       );
+      set({
+        selection: {
+          pageId,
+          strokeIds: [],
+          textIds: [],
+          imageIds: [block.id],
+          bbox: {
+            minX: block.x,
+            minY: block.y,
+            maxX: block.x + block.width,
+            maxY: block.y + block.height,
+          },
+        },
+      });
       get().showToast('Đã chèn hình ảnh vào trang');
     },
 
