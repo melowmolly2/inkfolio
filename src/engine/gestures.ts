@@ -89,7 +89,13 @@ export function isScratchOutGesture(
   }
 
   const erasedSet = new Set<string>();
-  const sampleStep = Math.max(1, Math.floor(candidatePoints.length / 40));
+  const hitSamples = resampleMinDist(candidatePoints, 9);
+  const lastCandidate = candidatePoints[candidatePoints.length - 1];
+  const lastHit = hitSamples[hitSamples.length - 1];
+  if (lastCandidate && (!lastHit || lastHit.x !== lastCandidate.x || lastHit.y !== lastCandidate.y)) {
+    hitSamples.push({ x: lastCandidate.x, y: lastCandidate.y });
+  }
+
   for (const stroke of existingStrokes) {
     // Fast bbox overlap check
     if (
@@ -101,8 +107,7 @@ export function isScratchOutGesture(
       continue;
     }
 
-    for (let i = 0; i < candidatePoints.length; i += sampleStep) {
-      const pt = candidatePoints[i];
+    for (const pt of hitSamples) {
       if (hitTestStroke(stroke, pt.x, pt.y, 10)) {
         erasedSet.add(stroke.id);
         break;

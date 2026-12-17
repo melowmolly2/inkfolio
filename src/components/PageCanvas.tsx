@@ -12,7 +12,7 @@ import {
 import { renderPdfPageToCanvas } from '../engine/pdfImport';
 import { detectRulerEdgeLock, projectPointOntoRulerEdge } from '../engine/ruler';
 import { recognizeShape } from '../engine/shapeRecognition';
-import { INK_SWATCHES } from '../engine/smartColor';
+import { INK_SWATCHES, adaptInkColor, getHighlighterComposite } from '../engine/smartColor';
 import {
   computeBBox,
   computeShapeBBox,
@@ -222,7 +222,7 @@ export const PageCanvas = memo(function PageCanvas({
     setActivePage,
     addStroke,
     eraseStrokesByIds,
-    eraseStrokesAtPoint,
+    eraseStrokesAtPoints,
     addTextBlock,
     addImageFromFile,
     autoAppendLastPage,
@@ -262,7 +262,7 @@ export const PageCanvas = memo(function PageCanvas({
       setActivePage: s.setActivePage,
       addStroke: s.addStroke,
       eraseStrokesByIds: s.eraseStrokesByIds,
-      eraseStrokesAtPoint: s.eraseStrokesAtPoint,
+      eraseStrokesAtPoints: s.eraseStrokesAtPoints,
       addTextBlock: s.addTextBlock,
       addImageFromFile: s.addImageFromFile,
       autoAppendLastPage: s.autoAppendLastPage,
@@ -307,6 +307,10 @@ export const PageCanvas = memo(function PageCanvas({
   const pinchDistRef = useRef<number | null>(null);
   const laserPointsRef = useRef<{ x: number; y: number; t: number }[]>([]);
   const laserRafRef = useRef<number | null>(null);
+  const liveRafRef = useRef<number | null>(null);
+  const liveDrawnCountRef = useRef<number>(0);
+  const pendingErasePtsRef = useRef<{ x: number; y: number }[]>([]);
+  const eraseRafRef = useRef<number | null>(null);
 
   // Mutable live-drawing refs (zero React re-renders during pen strokes)
   const drawingRef = useRef<{
@@ -569,52 +573,168 @@ export const PageCanvas = memo(function PageCanvas({
     if (!ctx) return;
 
     const scale = getPixelScale();
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-
     const d = drawingRef.current;
-    if (!d.active) return;
+    if (!d.active) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      liveDrawnCountRef.current = 0;
+      return;
+    }
 
-    ctx.save();
-    ctx.scale(scale, scale);
+    if (d.mode === 'lasso') {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      liveDrawnCountRef.current = 0;
+      if (d.points.length >= 2) {
+        ctx.save();
+        ctx.scale(scale, scale);
+        ctx.strokeStyle = '#2563eb';
+        ctx.lineWidth = 1.6;
+        ctx.setLineDash([6, 4]);
+        ctx.fillStyle = 'rgba(37, 99, 235, 0.08)';
+        ctx.beginPath();
+        ctx.moveTo(d.points[0].x, d.points[0].y);
+        for (let i = 1; i < d.points.length; i++) {
+          ctx.lineTo(d.points[i].x, d.points[i].y);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+      return;
+    }
 
-    if (d.mode === 'lasso' && d.points.length >= 2) {
-      ctx.strokeStyle = '#2563eb';
-      ctx.lineWidth = 1.6;
-      ctx.setLineDash([6, 4]);
-      ctx.fillStyle = 'rgba(37, 99, 235, 0.08)';
+    if (d.mode !== 'draw') return;
+
+    const cfg = toolConfigs[d.tool];
+    if (d.snappedShape) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      liveDrawnCountRef.current = 0;
+      ctx.save();
+      ctx.scale(scale, scale);
+      renderShape(ctx, d.snappedShape, cfg.color, cfg.size, cfg.opacity, d.tool, darkMode);
+      ctx.restore();
+      return;
+    }
+
+    if (d.points.length === 0) return;
+
+    // Fast GPU polyline preview for highlighter so long continuous drags keep uniform alpha
+    if (d.tool === 'highlighter') {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      liveDrawnCountRef.current = d.points.length;
+      ctx.save();
+      ctx.scale(scale, scale);
+      ctx.strokeStyle = cfg.color;
+      ctx.lineWidth = cfg.size * 3.1;
+      ctx.lineCap = 'butt';
+      ctx.lineJoin = 'round';
+      ctx.globalAlpha = darkMode ? 0.34 : 0.42;
+      ctx.globalCompositeOperation = getHighlighterComposite(darkMode);
       ctx.beginPath();
       ctx.moveTo(d.points[0].x, d.points[0].y);
-      for (let i = 1; i < d.points.length; i++) {
-        ctx.lineTo(d.points[i].x, d.points[i].y);
+      if (d.points.length === 1) {
+        ctx.lineTo(d.points[0].x + 0.01, d.points[0].y);
+      } else {
+        for (let i = 1; i < d.points.length - 1; i++) {
+          const p0 = d.points[i];
+          const p1 = d.points[i + 1];
+          ctx.quadraticCurveTo(p0.x, p0.y, (p0.x + p1.x) / 2, (p0.y + p1.y) / 2);
+        }
+        const last = d.points[d.points.length - 1];
+        ctx.lineTo(last.x, last.y);
       }
-      ctx.closePath();
-      ctx.fill();
       ctx.stroke();
       ctx.restore();
       return;
     }
 
-    if (d.mode === 'draw') {
-      const cfg = toolConfigs[d.tool];
-      if (d.snappedShape) {
-        renderShape(ctx, d.snappedShape, cfg.color, cfg.size, cfg.opacity, d.tool, darkMode);
-      } else if (d.points.length > 0) {
-        const previewStroke: Stroke = {
-          id: 'preview',
-          tool: d.tool,
-          color: cfg.color,
-          size: cfg.size,
-          opacity: cfg.opacity,
-          points: d.points,
-          bbox: { minX: 0, minY: 0, maxX: 0, maxY: 0 },
-          usePressure: pressureEnabled,
-        };
-        renderStroke(ctx, previewStroke, darkMode);
-      }
+    // For short strokes <= 120 points, render full perfect-freehand live preview
+    if (d.points.length <= 120) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.save();
+      ctx.scale(scale, scale);
+      const previewStroke: Stroke = {
+        id: 'preview',
+        tool: d.tool,
+        color: cfg.color,
+        size: cfg.size,
+        opacity: cfg.opacity,
+        points: d.points,
+        bbox: { minX: 0, minY: 0, maxX: 0, maxY: 0 },
+        usePressure: pressureEnabled,
+      };
+      renderStroke(ctx, previewStroke, darkMode);
+      ctx.restore();
+      liveDrawnCountRef.current = d.points.length;
+      return;
+    }
+
+    // O(1) incremental canvas preview for long/fast strokes (> 120 points)
+    if (liveDrawnCountRef.current === 0) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+    }
+    const startIdx = Math.max(1, liveDrawnCountRef.current - 1);
+    if (startIdx >= d.points.length) return;
+
+    const adapted = adaptInkColor(cfg.color, darkMode);
+    ctx.save();
+    ctx.scale(scale, scale);
+    ctx.strokeStyle = adapted;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.globalAlpha = d.tool === 'pencil' ? cfg.opacity * 0.8 : cfg.opacity;
+
+    for (let i = startIdx; i < d.points.length; i++) {
+      const p0 = d.points[i - 1];
+      const p1 = d.points[i];
+      const midX = (p0.x + p1.x) / 2;
+      const midY = (p0.y + p1.y) / 2;
+      const prevMidX = i >= 2 ? (d.points[i - 2].x + p0.x) / 2 : p0.x;
+      const prevMidY = i >= 2 ? (d.points[i - 2].y + p0.y) / 2 : p0.y;
+      const pressureScale = pressureEnabled ? 0.55 + p1.pressure * 0.75 : 0.9;
+      ctx.lineWidth = Math.max(1, cfg.size * pressureScale);
+      ctx.beginPath();
+      ctx.moveTo(prevMidX, prevMidY);
+      ctx.quadraticCurveTo(p0.x, p0.y, midX, midY);
+      ctx.stroke();
     }
 
     ctx.restore();
+    liveDrawnCountRef.current = d.points.length;
   }, [darkMode, getPixelScale, pressureEnabled, toolConfigs]);
+
+  const scheduleLivePreview = useCallback(() => {
+    if (liveRafRef.current !== null) return;
+    liveRafRef.current = window.requestAnimationFrame(() => {
+      liveRafRef.current = null;
+      drawLivePreview();
+    });
+  }, [drawLivePreview]);
+
+  const flushPendingErase = useCallback(() => {
+    const pts = pendingErasePtsRef.current;
+    if (pts.length === 0) return;
+    pendingErasePtsRef.current = [];
+    const radius = eraserMode === 'partial' ? 6 : 14;
+    const erased = eraseStrokesAtPoints(
+      page.id,
+      pts,
+      radius,
+      eraserMode === 'highlighter',
+      !drawingRef.current.erasedAnything
+    );
+    if (erased) {
+      drawingRef.current.erasedAnything = true;
+    }
+  }, [eraseStrokesAtPoints, eraserMode, page.id]);
+
+  const scheduleEraseFlush = useCallback(() => {
+    if (eraseRafRef.current !== null) return;
+    eraseRafRef.current = window.requestAnimationFrame(() => {
+      eraseRafRef.current = null;
+      flushPendingErase();
+    });
+  }, [flushPendingErase]);
 
   const clearDwellTimer = () => {
     if (drawingRef.current.dwellTimer !== null) {
@@ -707,6 +827,12 @@ export const PageCanvas = memo(function PageCanvas({
       if (laserRafRef.current !== null) {
         window.cancelAnimationFrame(laserRafRef.current);
       }
+      if (liveRafRef.current !== null) {
+        window.cancelAnimationFrame(liveRafRef.current);
+      }
+      if (eraseRafRef.current !== null) {
+        window.cancelAnimationFrame(eraseRafRef.current);
+      }
     };
   }, []);
 
@@ -774,6 +900,8 @@ export const PageCanvas = memo(function PageCanvas({
 
     const d = drawingRef.current;
     clearDwellTimer();
+    liveDrawnCountRef.current = 0;
+    pendingErasePtsRef.current = [];
     d.active = true;
     d.pointerId = e.pointerId;
     d.points = [pt];
@@ -799,17 +927,8 @@ export const PageCanvas = memo(function PageCanvas({
 
     if (activeTool === 'eraser' || isStylusEraser) {
       d.mode = 'erase';
-      if (
-        eraseStrokesAtPoint(
-          page.id,
-          pt.x,
-          pt.y,
-          eraserMode === 'partial' ? 6 : 14,
-          eraserMode === 'highlighter'
-        )
-      ) {
-        d.erasedAnything = true;
-      }
+      pendingErasePtsRef.current.push({ x: pt.x, y: pt.y });
+      flushPendingErase();
       return;
     }
 
@@ -905,13 +1024,7 @@ export const PageCanvas = memo(function PageCanvas({
         continue;
       }
       if (d.mode === 'erase') {
-        eraseStrokesAtPoint(
-          page.id,
-          rawPt.x,
-          rawPt.y,
-          eraserMode === 'partial' ? 6 : 14,
-          eraserMode === 'highlighter'
-        );
+        pendingErasePtsRef.current.push({ x: rawPt.x, y: rawPt.y });
         continue;
       }
 
@@ -951,8 +1064,10 @@ export const PageCanvas = memo(function PageCanvas({
       }
     }
 
-    if (d.mode === 'draw' || d.mode === 'lasso') {
-      drawLivePreview();
+    if (d.mode === 'erase') {
+      scheduleEraseFlush();
+    } else if (d.mode === 'draw' || d.mode === 'lasso') {
+      scheduleLivePreview();
     }
   };
 
@@ -968,6 +1083,15 @@ export const PageCanvas = memo(function PageCanvas({
     if (!d.active || d.pointerId !== e.pointerId) return;
 
     clearDwellTimer();
+    if (liveRafRef.current !== null) {
+      window.cancelAnimationFrame(liveRafRef.current);
+      liveRafRef.current = null;
+    }
+    if (eraseRafRef.current !== null) {
+      window.cancelAnimationFrame(eraseRafRef.current);
+      eraseRafRef.current = null;
+    }
+
     const canvas = activeCanvasRef.current;
     if (canvas && canvas.hasPointerCapture(e.pointerId)) {
       canvas.releasePointerCapture(e.pointerId);
@@ -979,14 +1103,19 @@ export const PageCanvas = memo(function PageCanvas({
     const lockedRulerEdge = d.lockedRulerEdge;
     const tool = d.tool;
 
+    if (mode === 'erase') {
+      flushPendingErase();
+    }
+
     d.active = false;
     d.pointerId = null;
     d.mode = null;
     d.points = [];
     d.snappedShape = null;
     d.lockedRulerEdge = null;
+    liveDrawnCountRef.current = 0;
 
-    if (mode === 'laser') {
+    if (mode === 'laser' || mode === 'erase') {
       return;
     }
 

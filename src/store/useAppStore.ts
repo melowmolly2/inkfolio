@@ -162,8 +162,22 @@ interface AppState {
 
   addStroke: (pageId: string, stroke: Stroke) => void;
   insertStamp: (pageId: string, kind: StampKind, cx?: number, cy?: number) => void;
-  eraseStrokesByIds: (pageId: string, strokeIds: string[]) => void;
-  eraseStrokesAtPoint: (pageId: string, x: number, y: number, radius?: number, onlyHighlighter?: boolean) => boolean;
+  eraseStrokesByIds: (pageId: string, strokeIds: string[], recordHistory?: boolean) => void;
+  eraseStrokesAtPoint: (
+    pageId: string,
+    x: number,
+    y: number,
+    radius?: number,
+    onlyHighlighter?: boolean,
+    recordHistory?: boolean
+  ) => boolean;
+  eraseStrokesAtPoints: (
+    pageId: string,
+    points: { x: number; y: number }[],
+    radius?: number,
+    onlyHighlighter?: boolean,
+    recordHistory?: boolean
+  ) => boolean;
 
   setSelection: (selection: SelectionState | null) => void;
   clearSelection: () => void;
@@ -903,29 +917,76 @@ export const useAppStore = create<AppState>((set, get) => {
       get().showToast('Đã chèn mẫu trục / hình học');
     },
 
-    eraseStrokesByIds: (pageId, strokeIds) => {
+    eraseStrokesByIds: (pageId, strokeIds, recordHistory = true) => {
       if (strokeIds.length === 0) return;
       const idSet = new Set(strokeIds);
-      mutateActiveNotebookPages((pages) =>
-        pages.map((p) =>
-          p.id === pageId
-            ? { ...p, strokes: p.strokes.filter((s) => !idSet.has(s.id)) }
-            : p
-        )
+      mutateActiveNotebookPages(
+        (pages) =>
+          pages.map((p) =>
+            p.id === pageId
+              ? { ...p, strokes: p.strokes.filter((s) => !idSet.has(s.id)) }
+              : p
+          ),
+        recordHistory
       );
     },
 
-    eraseStrokesAtPoint: (pageId, x, y, radius = 12, onlyHighlighter = false) => {
+    eraseStrokesAtPoints: (
+      pageId,
+      points,
+      radius = 12,
+      onlyHighlighter = false,
+      recordHistory = true
+    ) => {
+      if (points.length === 0) return false;
       const nb = get().notebooks.find((n) => n.id === get().activeNotebookId);
       const page = nb?.pages.find((p) => p.id === pageId);
       if (!page) return false;
-      const hitIds = page.strokes
-        .filter((s) => (!onlyHighlighter || s.tool === 'highlighter') && hitTestStroke(s, x, y, radius))
-        .map((s) => s.id);
+
+      let pMinX = Infinity;
+      let pMinY = Infinity;
+      let pMaxX = -Infinity;
+      let pMaxY = -Infinity;
+      for (const pt of points) {
+        if (pt.x < pMinX) pMinX = pt.x;
+        if (pt.y < pMinY) pMinY = pt.y;
+        if (pt.x > pMaxX) pMaxX = pt.x;
+        if (pt.y > pMaxY) pMaxY = pt.y;
+      }
+
+      const hitIds: string[] = [];
+      for (const s of page.strokes) {
+        if (onlyHighlighter && s.tool !== 'highlighter') continue;
+        const pad = radius + s.size * 0.6;
+        if (
+          s.bbox.maxX < pMinX - pad ||
+          s.bbox.minX > pMaxX + pad ||
+          s.bbox.maxY < pMinY - pad ||
+          s.bbox.minY > pMaxY + pad
+        ) {
+          continue;
+        }
+        for (const pt of points) {
+          if (hitTestStroke(s, pt.x, pt.y, radius)) {
+            hitIds.push(s.id);
+            break;
+          }
+        }
+      }
+
       if (hitIds.length === 0) return false;
-      get().eraseStrokesByIds(pageId, hitIds);
+      get().eraseStrokesByIds(pageId, hitIds, recordHistory);
       return true;
     },
+
+    eraseStrokesAtPoint: (
+      pageId,
+      x,
+      y,
+      radius = 12,
+      onlyHighlighter = false,
+      recordHistory = true
+    ) => get().eraseStrokesAtPoints(pageId, [{ x, y }], radius, onlyHighlighter, recordHistory),
 
     setSelection: (selection) => set({ selection }),
     clearSelection: () => set({ selection: null }),

@@ -344,5 +344,38 @@ describe('InkFolio engine', () => {
       const unitCircle = createStampStrokes('unit-circle', 400, 500, '#18181b');
       expect(unitCircle.some((s) => s.shape?.kind === 'circle')).toBe(true);
     });
+
+    it('erases all closely spaced strokes under a long dense scratch-out scribble', () => {
+      const targets: Stroke[] = Array.from({ length: 8 }, (_, idx) => {
+        const x = 100 + idx * 45;
+        const p = pts([
+          [x, 200],
+          [x + 6, 225],
+        ]);
+        return {
+          id: `letter-${idx}`,
+          tool: 'ballpoint',
+          color: '#18181b',
+          size: 3,
+          opacity: 1,
+          points: p,
+          bbox: computeBBox(p),
+        };
+      });
+
+      // Build a long dense multi-pass zig-zag (> 300 points) sweeping across x=80..460
+      const raw: [number, number][] = [];
+      for (let pass = 0; pass < 4; pass++) {
+        const forward = pass % 2 === 0;
+        const y = 204 + pass * 6;
+        for (let step = 0; step <= 80; step++) {
+          const t = forward ? step / 80 : 1 - step / 80;
+          raw.push([80 + t * 380, y + (step % 2 === 0 ? -4 : 4)]);
+        }
+      }
+      const res = isScratchOutGesture(pts(raw), targets);
+      expect(res.triggered).toBe(true);
+      expect(res.erasedIds).toHaveLength(8);
+    });
   });
 });
