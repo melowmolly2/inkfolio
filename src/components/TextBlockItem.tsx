@@ -197,6 +197,30 @@ export function TextBlockItem({
             </button>
             <button
               type="button"
+              onClick={() => insertSnippet('```ts\n\n```')}
+              className="rounded px-1 py-0.5 font-mono text-[10px] text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-700"
+              title="Chèn khối code"
+            >
+              ```
+            </button>
+            <span className="h-3 w-px bg-zinc-200 dark:bg-zinc-700" />
+            {(['sans', 'mono', 'serif'] as const).map((ff) => (
+              <button
+                key={ff}
+                type="button"
+                onClick={() => updateTextBlock(pageId, block.id, { fontFamily: ff })}
+                className={`rounded px-1.5 py-0.5 text-[10px] ${
+                  (block.fontFamily ?? 'sans') === ff
+                    ? 'bg-blue-600 text-white'
+                    : 'text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-700'
+                }`}
+                title={`Phông chữ ${ff === 'mono' ? 'Monospace (Code)' : ff === 'serif' ? 'Serif' : 'Sans'}`}
+              >
+                {ff === 'sans' ? 'Sans' : ff === 'mono' ? 'Mono' : 'Serif'}
+              </button>
+            ))}
+            <button
+              type="button"
               onClick={() =>
                 updateTextBlock(pageId, block.id, {
                   fontSize: Math.max(11, block.fontSize - 1),
@@ -276,13 +300,25 @@ export function TextBlockItem({
             if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') commitEdit();
           }}
           style={{ fontSize: `${block.fontSize * zoom}px` }}
-          placeholder="Nhập Markdown hoặc công thức $E=mc^2$..."
-          className="w-full h-full min-h-[70px] resize-none rounded-xl bg-transparent p-2.5 outline-none leading-relaxed font-sans"
+          placeholder="Nhập Markdown, ```code``` hoặc $E=mc^2$..."
+          className={`w-full h-full min-h-[70px] resize-none rounded-xl bg-transparent p-2.5 outline-none leading-relaxed ${
+            block.fontFamily === 'mono'
+              ? 'font-mono text-[0.92em]'
+              : block.fontFamily === 'serif'
+                ? 'font-serif'
+                : 'font-sans'
+          }`}
         />
       ) : (
         <div
           style={{ fontSize: `${block.fontSize * zoom}px` }}
-          className="markdown-body p-2.5 cursor-text"
+          className={`markdown-body p-2.5 cursor-text ${
+            block.fontFamily === 'mono'
+              ? 'font-mono text-[0.92em]'
+              : block.fontFamily === 'serif'
+                ? 'font-serif'
+                : 'font-sans'
+          }`}
           dangerouslySetInnerHTML={{ __html: renderedHtml }}
         />
       )}

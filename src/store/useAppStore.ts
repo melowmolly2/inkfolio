@@ -4,6 +4,7 @@ import { importExcalidrawJson } from '../engine/formats/excalidraw';
 import { importInkMLString } from '../engine/formats/inkml';
 import { importMsJournalInkBuffer } from '../engine/formats/msJournalInk';
 import { importXoppBuffer } from '../engine/formats/xournalpp';
+import { createStampStrokes, type StampKind } from '../engine/stamps';
 import { computeBBox, computeShapeBBox, hitTestStroke } from '../engine/strokeRenderer';
 import { getTheme, type ThemeId } from '../engine/themes';
 import { importPdfFile } from '../engine/pdfImport';
@@ -40,7 +41,9 @@ import type {
   Page,
   PageSize,
   PaperTemplate,
+  PenPreset,
   PenTool,
+  RulerState,
   SelectionState,
   Stroke,
   TextBlock,
@@ -73,6 +76,8 @@ interface AppState {
 
   activeTool: ActiveTool;
   toolConfigs: Record<PenTool, ToolConfig>;
+  penPresets: PenPreset[];
+  ruler: RulerState;
   eraserMode: EraserMode;
   palmRejection: boolean;
   pressureEnabled: boolean;
@@ -88,6 +93,7 @@ interface AppState {
   searchOpen: boolean;
   exportOpen: boolean;
   newNotebookOpen: boolean;
+  pageOverviewOpen: boolean;
 
   selection: SelectionState | null;
   clipboard: ClipboardData | null;
@@ -103,6 +109,11 @@ interface AppState {
 
   setActiveTool: (tool: ActiveTool) => void;
   updateToolConfig: (tool: PenTool, patch: Partial<ToolConfig>) => void;
+  applyPenPreset: (id: string) => void;
+  saveCurrentAsPreset: (name?: string) => void;
+  deletePenPreset: (id: string) => void;
+  toggleRuler: () => void;
+  updateRuler: (patch: Partial<RulerState>) => void;
   setEraserMode: (mode: EraserMode) => void;
   togglePalmRejection: () => void;
   togglePressureEnabled: () => void;
@@ -118,6 +129,7 @@ interface AppState {
   setSearchOpen: (open: boolean) => void;
   setExportOpen: (open: boolean) => void;
   setNewNotebookOpen: (open: boolean) => void;
+  setPageOverviewOpen: (open: boolean) => void;
 
   selectNotebook: (notebookId: string, pageId?: string) => void;
   createNotebook: (opts: {
@@ -143,12 +155,15 @@ interface AppState {
   autoAppendLastPage: () => void;
   duplicatePage: (pageId: string) => void;
   deletePage: (pageId: string) => void;
+  togglePageBookmark: (pageId: string) => void;
+  reorderPage: (pageId: string, toIndex: number) => void;
   setPageTemplate: (pageId: string, template: PaperTemplate) => void;
   setPageLineSpacing: (pageId: string, lineSpacing: number) => void;
 
   addStroke: (pageId: string, stroke: Stroke) => void;
+  insertStamp: (pageId: string, kind: StampKind, cx?: number, cy?: number) => void;
   eraseStrokesByIds: (pageId: string, strokeIds: string[]) => void;
-  eraseStrokesAtPoint: (pageId: string, x: number, y: number, radius?: number) => boolean;
+  eraseStrokesAtPoint: (pageId: string, x: number, y: number, radius?: number, onlyHighlighter?: boolean) => boolean;
 
   setSelection: (selection: SelectionState | null) => void;
   clearSelection: () => void;
@@ -186,6 +201,21 @@ const DEFAULT_TOOL_CONFIGS: Record<PenTool, ToolConfig> = {
   fountain: { color: '#2563eb', size: 4.8, opacity: 1 },
   pencil: { color: '#18181b', size: 3.5, opacity: 0.9 },
   highlighter: { color: '#fde047', size: 10, opacity: 0.42 },
+};
+
+const DEFAULT_PEN_PRESETS: PenPreset[] = [
+  { id: 'preset-black', name: 'Mực đen', tool: 'ballpoint', color: '#18181b', size: 3.2, opacity: 1 },
+  { id: 'preset-blue', name: 'Bút máy xanh', tool: 'fountain', color: '#2563eb', size: 4.5, opacity: 1 },
+  { id: 'preset-red', name: 'Sửa bài đỏ', tool: 'ballpoint', color: '#dc2626', size: 3.2, opacity: 1 },
+  { id: 'preset-hl', name: 'Dạ quang vàng', tool: 'highlighter', color: '#fde047', size: 12, opacity: 0.42 },
+];
+
+const DEFAULT_RULER_STATE: RulerState = {
+  visible: false,
+  x: 397,
+  y: 420,
+  angle: 0,
+  length: 460,
 };
 
 const MAX_HISTORY = 60;
@@ -314,6 +344,8 @@ export const useAppStore = create<AppState>((set, get) => {
 
     activeTool: 'ballpoint',
     toolConfigs: DEFAULT_TOOL_CONFIGS,
+    penPresets: DEFAULT_PEN_PRESETS,
+    ruler: DEFAULT_RULER_STATE,
     eraserMode: 'stroke',
     palmRejection: true,
     pressureEnabled: true,
@@ -329,6 +361,7 @@ export const useAppStore = create<AppState>((set, get) => {
     searchOpen: false,
     exportOpen: false,
     newNotebookOpen: false,
+    pageOverviewOpen: false,
 
     selection: null,
     clipboard: null,
@@ -358,6 +391,7 @@ export const useAppStore = create<AppState>((set, get) => {
         savedPressure,
         savedScratch,
         savedShape,
+        savedPresets,
         savedFolders,
         savedNotebooks,
         savedActiveId,
@@ -369,6 +403,7 @@ export const useAppStore = create<AppState>((set, get) => {
         getMeta<boolean>('pressureEnabled'),
         getMeta<boolean>('scratchOutEnabled'),
         getMeta<boolean>('holdToShapeEnabled'),
+        getMeta<PenPreset[]>('penPresets'),
         getAllFolders(),
         getAllNotebooks(),
         getMeta<string>('activeNotebookId'),
@@ -422,6 +457,7 @@ export const useAppStore = create<AppState>((set, get) => {
         pressureEnabled: savedPressure ?? true,
         scratchOutEnabled: savedScratch ?? true,
         holdToShapeEnabled: savedShape ?? true,
+        penPresets: savedPresets && savedPresets.length > 0 ? savedPresets : DEFAULT_PEN_PRESETS,
         localServerSyncAvailable: serverSync.available,
         syncDirPath: serverSync.syncDir,
         syncStatus: serverSync.syncDir ? 'synced' : 'idle',
@@ -436,6 +472,72 @@ export const useAppStore = create<AppState>((set, get) => {
           ...s.toolConfigs,
           [tool]: { ...s.toolConfigs[tool], ...patch },
         },
+      })),
+
+    applyPenPreset: (id) => {
+      const preset = get().penPresets.find((p) => p.id === id);
+      if (!preset) return;
+      set((s) => ({
+        activeTool: preset.tool,
+        selection: null,
+        toolConfigs: {
+          ...s.toolConfigs,
+          [preset.tool]: {
+            color: preset.color,
+            size: preset.size,
+            opacity: preset.opacity,
+          },
+        },
+      }));
+    },
+
+    saveCurrentAsPreset: (name) => {
+      const state = get();
+      const tool: PenTool =
+        state.activeTool === 'ballpoint' ||
+        state.activeTool === 'fountain' ||
+        state.activeTool === 'pencil' ||
+        state.activeTool === 'highlighter'
+          ? state.activeTool
+          : 'ballpoint';
+      const cfg = state.toolConfigs[tool];
+      const nextPreset: PenPreset = {
+        id: `preset-${crypto.randomUUID()}`,
+        name: name?.trim() || `${tool === 'highlighter' ? 'Dạ quang' : 'Bút'} ${state.penPresets.length + 1}`,
+        tool,
+        color: cfg.color,
+        size: cfg.size,
+        opacity: cfg.opacity,
+      };
+      const updated = [...state.penPresets, nextPreset].slice(-8);
+      set({ penPresets: updated });
+      void setMeta('penPresets', updated);
+      get().showToast(`Đã lưu mẫu bút "${nextPreset.name}"`);
+    },
+
+    deletePenPreset: (id) => {
+      const updated = get().penPresets.filter((p) => p.id !== id);
+      set({ penPresets: updated });
+      void setMeta('penPresets', updated);
+    },
+
+    toggleRuler: () => {
+      const nextVisible = !get().ruler.visible;
+      const nb = get().notebooks.find((n) => n.id === get().activeNotebookId);
+      const page = nb?.pages.find((p) => p.id === get().activePageId) ?? nb?.pages[0];
+      set((s) => ({
+        ruler: {
+          ...s.ruler,
+          visible: nextVisible,
+          x: nextVisible && page ? page.width / 2 : s.ruler.x,
+          y: nextVisible && page ? Math.min(page.height - 80, Math.max(120, s.ruler.y)) : s.ruler.y,
+        },
+      }));
+    },
+
+    updateRuler: (patch) =>
+      set((s) => ({
+        ruler: { ...s.ruler, ...patch },
       })),
 
     setEraserMode: (mode) => set({ eraserMode: mode }),
@@ -468,7 +570,7 @@ export const useAppStore = create<AppState>((set, get) => {
       void setMeta('holdToShapeEnabled', next);
     },
 
-    setZoom: (zoom) => set({ zoom: Math.max(0.5, Math.min(2.5, Number(zoom.toFixed(2)))) }),
+    setZoom: (zoom) => set({ zoom: Math.max(0.5, Math.min(2.5, Math.round(zoom * 1000) / 1000)) }),
 
     setTheme: (themeId) => {
       const isDark = applyThemeDom(themeId);
@@ -496,6 +598,7 @@ export const useAppStore = create<AppState>((set, get) => {
     setSearchOpen: (open) => set({ searchOpen: open }),
     setExportOpen: (open) => set({ exportOpen: open }),
     setNewNotebookOpen: (open) => set({ newNotebookOpen: open }),
+    setPageOverviewOpen: (open) => set({ pageOverviewOpen: open }),
 
     selectNotebook: (notebookId, pageId) => {
       const nb = get().notebooks.find((n) => n.id === notebookId);
@@ -716,13 +819,45 @@ export const useAppStore = create<AppState>((set, get) => {
     },
 
     deletePage: (pageId) => {
+      let nextActive: string | null = get().activePageId;
       mutateActiveNotebookPages((pages) => {
         if (pages.length <= 1) return null;
-        return pages.filter((p) => p.id !== pageId);
+        const idx = pages.findIndex((p) => p.id === pageId);
+        const filtered = pages.filter((p) => p.id !== pageId);
+        if (nextActive === pageId) {
+          nextActive = filtered[Math.min(idx, filtered.length - 1)]?.id ?? filtered[0]?.id ?? null;
+        }
+        return filtered;
       });
-      if (get().selection?.pageId === pageId) {
-        set({ selection: null });
-      }
+      set((s) => ({
+        activePageId: nextActive,
+        selection: s.selection?.pageId === pageId ? null : s.selection,
+      }));
+    },
+
+    togglePageBookmark: (pageId) => {
+      let marked = false;
+      mutateActiveNotebookPages((pages) =>
+        pages.map((p) => {
+          if (p.id !== pageId) return p;
+          marked = !p.bookmarked;
+          return { ...p, bookmarked: marked };
+        })
+      );
+      get().showToast(marked ? 'Đã đánh dấu trang quan trọng' : 'Đã bỏ đánh dấu trang');
+    },
+
+    reorderPage: (pageId, toIndex) => {
+      mutateActiveNotebookPages((pages) => {
+        const fromIndex = pages.findIndex((p) => p.id === pageId);
+        if (fromIndex === -1 || toIndex < 0 || toIndex >= pages.length || fromIndex === toIndex) {
+          return null;
+        }
+        const next = [...pages];
+        const [moved] = next.splice(fromIndex, 1);
+        next.splice(toIndex, 0, moved);
+        return next;
+      });
     },
 
     setPageTemplate: (pageId, template) => {
@@ -751,6 +886,23 @@ export const useAppStore = create<AppState>((set, get) => {
       );
     },
 
+    insertStamp: (pageId, kind, cx, cy) => {
+      const nb = get().notebooks.find((n) => n.id === get().activeNotebookId);
+      const page = nb?.pages.find((p) => p.id === pageId);
+      if (!page) return;
+      const color = get().toolConfigs.ballpoint.color;
+      const strokes = createStampStrokes(
+        kind,
+        cx ?? page.width / 2,
+        cy ?? page.height / 2,
+        color
+      );
+      mutateActiveNotebookPages((pages) =>
+        pages.map((p) => (p.id === pageId ? { ...p, strokes: [...p.strokes, ...strokes] } : p))
+      );
+      get().showToast('Đã chèn mẫu trục / hình học');
+    },
+
     eraseStrokesByIds: (pageId, strokeIds) => {
       if (strokeIds.length === 0) return;
       const idSet = new Set(strokeIds);
@@ -763,12 +915,12 @@ export const useAppStore = create<AppState>((set, get) => {
       );
     },
 
-    eraseStrokesAtPoint: (pageId, x, y, radius = 12) => {
+    eraseStrokesAtPoint: (pageId, x, y, radius = 12, onlyHighlighter = false) => {
       const nb = get().notebooks.find((n) => n.id === get().activeNotebookId);
       const page = nb?.pages.find((p) => p.id === pageId);
       if (!page) return false;
       const hitIds = page.strokes
-        .filter((s) => hitTestStroke(s, x, y, radius))
+        .filter((s) => (!onlyHighlighter || s.tool === 'highlighter') && hitTestStroke(s, x, y, radius))
         .map((s) => s.id);
       if (hitIds.length === 0) return false;
       get().eraseStrokesByIds(pageId, hitIds);

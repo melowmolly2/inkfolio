@@ -14,6 +14,7 @@ import {
   PenNib,
   Plus,
   SidebarSimple,
+  SquaresFour,
   Tag,
   X,
 } from '@phosphor-icons/react';
@@ -35,6 +36,7 @@ export function TopBar({
     setSidebarOpen,
     setSearchOpen,
     setExportOpen,
+    setPageOverviewOpen,
     zoom,
     setZoom,
     themeId,
@@ -189,8 +191,19 @@ export function TopBar({
         )}
       </div>
 
-      {/* Right: Search, Undo/Redo, Zoom, Dark Mode, Sync, Export */}
+      {/* Right: Search, Overview, Undo/Redo, Zoom, Dark Mode, Sync, Export */}
       <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+        <button
+          type="button"
+          onClick={() => setPageOverviewOpen(true)}
+          disabled={!activeNb}
+          title="Tổng quan trang (Ctrl+G)"
+          className="flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-2 text-xs font-medium text-zinc-600 hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-300 dark:hover:bg-zinc-800"
+        >
+          <SquaresFour size={15} />
+          <span className="hidden xl:inline">Trang</span>
+        </button>
+
         <button
           type="button"
           onClick={() => setSearchOpen(true)}

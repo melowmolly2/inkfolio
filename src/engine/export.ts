@@ -58,11 +58,18 @@ function drawWrappedTextFallback(
   y: number,
   maxWidth: number,
   fontSize: number,
-  color: string
+  color: string,
+  fontFamily: 'sans' | 'mono' | 'serif' = 'sans'
 ): void {
   ctx.save();
   ctx.fillStyle = color;
-  ctx.font = `${fontSize}px 'Segoe UI', system-ui, sans-serif`;
+  const familyCss =
+    fontFamily === 'mono'
+      ? "'JetBrains Mono', Consolas, 'Courier New', monospace"
+      : fontFamily === 'serif'
+        ? "Georgia, 'Times New Roman', serif"
+        : "'Segoe UI', system-ui, sans-serif";
+  ctx.font = `${fontSize}px ${familyCss}`;
   ctx.textBaseline = 'top';
   const lineHeight = fontSize * 1.45;
   let cy = y + 8;
@@ -154,7 +161,16 @@ export async function renderPageCompositeCanvas(
       ctx.restore();
     }
     const textColor = adaptInkColor(tb.color, darkMode);
-    drawWrappedTextFallback(ctx, tb.content, tb.x, tb.y, tb.width, tb.fontSize, textColor);
+    drawWrappedTextFallback(
+      ctx,
+      tb.content,
+      tb.x,
+      tb.y,
+      tb.width,
+      tb.fontSize,
+      textColor,
+      tb.fontFamily ?? 'sans'
+    );
   }
 
   ctx.restore();
@@ -263,8 +279,14 @@ export async function exportPageToSVG(
     );
     lines.forEach((ln, idx) => {
       const y = tb.y + 18 + idx * tb.fontSize * 1.4;
+      const svgFont =
+        tb.fontFamily === 'mono'
+          ? 'Consolas, monospace'
+          : tb.fontFamily === 'serif'
+            ? 'Georgia, serif'
+            : 'Segoe UI, sans-serif';
       elements.push(
-        `<text x="${tb.x + 8}" y="${y}" font-family="Segoe UI, sans-serif" font-size="${tb.fontSize}" fill="${col}">${escapeXml(ln)}</text>`
+        `<text x="${tb.x + 8}" y="${y}" font-family="${svgFont}" font-size="${tb.fontSize}" fill="${col}">${escapeXml(ln)}</text>`
       );
     });
   }

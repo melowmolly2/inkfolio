@@ -9,6 +9,7 @@ import { ExportModal } from './components/ExportModal';
 import { FloatingToolbar } from './components/FloatingToolbar';
 import { NewNotebookModal } from './components/NewNotebookModal';
 import { PageCanvas } from './components/PageCanvas';
+import { PageOverviewModal } from './components/PageOverviewModal';
 import { SearchModal } from './components/SearchModal';
 import { Sidebar } from './components/Sidebar';
 import { ToastHost } from './components/ToastHost';
@@ -45,6 +46,8 @@ export function App() {
     addImageFromFile,
     addPage,
     setNewNotebookOpen,
+    toggleRuler,
+    setPageOverviewOpen,
   } = useAppStore();
 
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -145,6 +148,12 @@ export function App() {
         return;
       }
 
+      if (mod && e.key.toLowerCase() === 'g') {
+        e.preventDefault();
+        setPageOverviewOpen(!useAppStore.getState().pageOverviewOpen);
+        return;
+      }
+
       if (mod && e.key === '\\') {
         e.preventDefault();
         setSidebarOpen(!sidebarOpen);
@@ -223,6 +232,12 @@ export function App() {
         case 't':
           setActiveTool('text');
           break;
+        case 'k':
+          setActiveTool('laser');
+          break;
+        case 'r':
+          toggleRuler();
+          break;
       }
     };
 
@@ -247,22 +262,40 @@ export function App() {
     redo,
     selection,
     setActiveTool,
+    setNewNotebookOpen,
+    setPageOverviewOpen,
     setSearchOpen,
     setSidebarOpen,
     sidebarOpen,
     toggleFocusMode,
+    toggleRuler,
     undo,
   ]);
 
-  // Ctrl+Wheel Zoom
+  // Smooth cursor-centered Ctrl+Wheel & Trackpad 2-finger pinch Zoom
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
       if (!e.ctrlKey && !e.metaKey) return;
       e.preventDefault();
-      const delta = e.deltaY < 0 ? 0.08 : -0.08;
-      setZoom(useAppStore.getState().zoom + delta);
+      const prevZoom = useAppStore.getState().zoom;
+      const factor = Math.exp(-e.deltaY * 0.0025);
+      const nextZoom = Math.max(0.5, Math.min(2.5, Math.round(prevZoom * factor * 1000) / 1000));
+      if (nextZoom === prevZoom) return;
+
+      const rect = el.getBoundingClientRect();
+      const cursorX = e.clientX - rect.left;
+      const cursorY = e.clientY - rect.top;
+      const contentX = el.scrollLeft + cursorX;
+      const contentY = el.scrollTop + cursorY;
+      const ratio = nextZoom / prevZoom;
+
+      setZoom(nextZoom);
+      requestAnimationFrame(() => {
+        el.scrollLeft = contentX * ratio - cursorX;
+        el.scrollTop = contentY * ratio - cursorY;
+      });
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
@@ -393,6 +426,7 @@ export function App() {
 
       <FloatingToolbar />
       <SearchModal />
+      <PageOverviewModal />
       <NewNotebookModal />
       <ExportModal />
       <ToastHost />

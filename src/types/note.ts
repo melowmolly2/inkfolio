@@ -8,8 +8,9 @@ export interface StrokePoint {
 }
 
 export type PenTool = 'ballpoint' | 'fountain' | 'pencil' | 'highlighter';
-export type ActiveTool = PenTool | 'eraser' | 'lasso' | 'text' | 'pan';
-export type EraserMode = 'stroke' | 'partial';
+export type ActiveTool = PenTool | 'eraser' | 'lasso' | 'text' | 'pan' | 'laser';
+export type EraserMode = 'stroke' | 'partial' | 'highlighter';
+export type TextFontFamily = 'sans' | 'mono' | 'serif';
 
 export type PaperTemplate = 'blank' | 'ruled' | 'grid' | 'dot' | 'cornell';
 export type PageSize = 'a4' | 'letter' | 'wide';
@@ -57,6 +58,7 @@ export interface TextBlock {
   height: number;
   content: string;
   fontSize: number;
+  fontFamily?: TextFontFamily;
   color: string;
   bgColor: string;
 }
@@ -76,6 +78,7 @@ export interface Page {
   height: number;
   template: PaperTemplate;
   lineSpacing: number;
+  bookmarked?: boolean;
   pdfAssetId?: string;
   pdfPageIndex?: number;
   strokes: Stroke[];
@@ -116,6 +119,23 @@ export interface ToolConfig {
   color: string;
   size: number;
   opacity: number;
+}
+
+export interface PenPreset {
+  id: string;
+  name: string;
+  tool: PenTool;
+  color: string;
+  size: number;
+  opacity: number;
+}
+
+export interface RulerState {
+  visible: boolean;
+  x: number;
+  y: number;
+  angle: number;
+  length: number;
 }
 
 export interface SelectionState {

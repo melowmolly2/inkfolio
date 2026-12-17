@@ -2,8 +2,15 @@ import { describe, expect, it } from 'vitest';
 import { isScratchOutGesture, selectByLasso } from '../gestures';
 import { renderMarkdownWithMath } from '../markdownMath';
 import { detectSpacingPreset, getSpacingForTemplate } from '../paperRenderer';
+import {
+  RULER_HEIGHT,
+  detectRulerEdgeLock,
+  projectPointOntoRulerEdge,
+  snapRulerAngle,
+} from '../ruler';
 import { recognizeShape } from '../shapeRecognition';
 import { adaptInkColor } from '../smartColor';
+import { createStampStrokes } from '../stamps';
 import { buildStrokeOutline, computeBBox } from '../strokeRenderer';
 import { getTheme } from '../themes';
 import type { Page, Stroke, StrokePoint } from '../../types/note';
@@ -300,6 +307,35 @@ describe('InkFolio engine', () => {
       expect(withPressure.length).toBeGreaterThan(4);
       expect(withoutPressure.length).toBeGreaterThan(4);
       expect(withPressure).not.toEqual(withoutPressure);
+    });
+  });
+
+  describe('ruler geometry and quick stamps', () => {
+    it('snaps ruler angles near common benchmarks like 0, 45, and 90', () => {
+      expect(snapRulerAngle(1.8)).toEqual({ angle: 0, snapped: true });
+      expect(snapRulerAngle(43.9)).toEqual({ angle: 45, snapped: true });
+      expect(snapRulerAngle(12.4)).toEqual({ angle: 12.4, snapped: false });
+    });
+
+    it('detects top/bottom ruler edge locks and projects points cleanly onto the edge', () => {
+      const ruler = { visible: true, x: 400, y: 300, angle: 0, length: 400 };
+      const topY = 300 - RULER_HEIGHT / 2;
+      expect(detectRulerEdgeLock({ x: 350, y: topY - 4 }, ruler)).toBe('top');
+      expect(detectRulerEdgeLock({ x: 350, y: 300 + RULER_HEIGHT / 2 + 5 }, ruler)).toBe('bottom');
+      expect(detectRulerEdgeLock({ x: 350, y: 120 }, ruler)).toBeNull();
+
+      const projected = projectPointOntoRulerEdge({ x: 450, y: topY - 8 }, ruler, 'top', 2);
+      expect(projected.x).toBeCloseTo(450, 5);
+      expect(projected.y).toBeCloseTo(topY - 2, 5);
+    });
+
+    it('creates valid geometry strokes for Oxy and unit-circle stamps', () => {
+      const oxy = createStampStrokes('oxy', 400, 500, '#2563eb');
+      expect(oxy.length).toBeGreaterThan(6);
+      expect(oxy[0].shape?.kind).toBe('arrow');
+
+      const unitCircle = createStampStrokes('unit-circle', 400, 500, '#18181b');
+      expect(unitCircle.some((s) => s.shape?.kind === 'circle')).toBe(true);
     });
   });
 });

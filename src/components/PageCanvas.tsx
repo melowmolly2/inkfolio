@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Copy, Plus, Trash } from '@phosphor-icons/react';
+import { BookmarkSimple, Copy, Plus, Trash } from '@phosphor-icons/react';
 import { isScratchOutGesture, selectByLasso } from '../engine/gestures';
 import {
   PAPER_TEMPLATES,
@@ -9,6 +9,7 @@ import {
   renderPaperBackground,
 } from '../engine/paperRenderer';
 import { renderPdfPageToCanvas } from '../engine/pdfImport';
+import { detectRulerEdgeLock, projectPointOntoRulerEdge } from '../engine/ruler';
 import { recognizeShape } from '../engine/shapeRecognition';
 import { INK_SWATCHES } from '../engine/smartColor';
 import {
@@ -21,6 +22,7 @@ import { getTheme } from '../engine/themes';
 import { getAsset } from '../storage/db';
 import { useAppStore } from '../store/useAppStore';
 import type { ImageBlock, Page, PaperTemplate, PenTool, ShapeData, Stroke, StrokePoint } from '../types/note';
+import { RulerOverlay } from './RulerOverlay';
 import { TextBlockItem } from './TextBlockItem';
 
 interface Props {
@@ -153,8 +155,10 @@ export function PageCanvas({
   scrollContainerRef,
 }: Props) {
   const {
+    activePageId,
     activeTool,
     toolConfigs,
+    ruler,
     eraserMode,
     palmRejection,
     pressureEnabled,
@@ -183,6 +187,7 @@ export function PageCanvas({
     addPage,
     duplicatePage,
     deletePage,
+    togglePageBookmark,
     setPageTemplate,
     setPageLineSpacing,
     markStylusDetected,
@@ -201,15 +206,18 @@ export function PageCanvas({
   const lastPenTimeRef = useRef<number>(0);
   const touchPointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchDistRef = useRef<number | null>(null);
+  const laserPointsRef = useRef<{ x: number; y: number; t: number }[]>([]);
+  const laserRafRef = useRef<number | null>(null);
 
   // Mutable live-drawing refs (zero React re-renders during pen strokes)
   const drawingRef = useRef<{
     active: boolean;
     pointerId: number | null;
-    mode: 'draw' | 'erase' | 'lasso' | 'pan' | null;
+    mode: 'draw' | 'erase' | 'lasso' | 'pan' | 'laser' | null;
     tool: PenTool;
     points: StrokePoint[];
     snappedShape: ShapeData | null;
+    lockedRulerEdge: 'top' | 'bottom' | null;
     dwellTimer: number | null;
     dwellAnchor: { x: number; y: number } | null;
     erasedAnything: boolean;
@@ -221,6 +229,7 @@ export function PageCanvas({
     tool: 'ballpoint',
     points: [],
     snappedShape: null,
+    lockedRulerEdge: null,
     dwellTimer: null,
     dwellAnchor: null,
     erasedAnything: false,
@@ -435,8 +444,8 @@ export function PageCanvas({
     }
   };
 
-  const scheduleDwellCheck = (pt: StrokePoint) => {
-    if (!holdToShapeEnabled) return;
+    const scheduleDwellCheck = (pt: StrokePoint) => {
+    if (!holdToShapeEnabled || drawingRef.current.lockedRulerEdge) return;
     const d = drawingRef.current;
     if (d.snappedShape) return;
 
@@ -454,6 +463,73 @@ export function PageCanvas({
       }, 420);
     }
   };
+
+    const renderLaserLoop = useCallback(() => {
+    const canvas = activeCanvasRef.current;
+    if (!canvas) {
+      laserRafRef.current = null;
+      return;
+    }
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      laserRafRef.current = null;
+      return;
+    }
+
+    const now = performance.now();
+    const LIFETIME = 900;
+    laserPointsRef.current = laserPointsRef.current.filter((p) => now - p.t < LIFETIME);
+
+    if (!drawingRef.current.active || drawingRef.current.mode === 'laser') {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+    }
+
+    const pts = laserPointsRef.current;
+    if (pts.length >= 2) {
+      const scale = getPixelScale();
+      ctx.save();
+      ctx.scale(scale, scale);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      for (let i = 1; i < pts.length; i++) {
+        const age = now - pts[i].t;
+        const alpha = Math.max(0, 1 - age / LIFETIME);
+        ctx.strokeStyle = `rgba(239, 68, 68, ${(alpha * 0.45).toFixed(3)})`;
+        ctx.lineWidth = 8 * alpha + 2;
+        ctx.beginPath();
+        ctx.moveTo(pts[i - 1].x, pts[i - 1].y);
+        ctx.lineTo(pts[i].x, pts[i].y);
+        ctx.stroke();
+
+        ctx.strokeStyle = `rgba(255, 255, 255, ${(alpha * 0.9).toFixed(3)})`;
+        ctx.lineWidth = 2.6 * alpha + 0.8;
+        ctx.beginPath();
+        ctx.moveTo(pts[i - 1].x, pts[i - 1].y);
+        ctx.lineTo(pts[i].x, pts[i].y);
+        ctx.stroke();
+      }
+      const head = pts[pts.length - 1];
+      ctx.fillStyle = '#ef4444';
+      ctx.beginPath();
+      ctx.arc(head.x, head.y, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    if (pts.length > 0 || (drawingRef.current.active && drawingRef.current.mode === 'laser')) {
+      laserRafRef.current = window.requestAnimationFrame(renderLaserLoop);
+    } else {
+      laserRafRef.current = null;
+    }
+  }, [getPixelScale]);
+
+  useEffect(() => {
+    return () => {
+      if (laserRafRef.current !== null) {
+        window.cancelAnimationFrame(laserRafRef.current);
+      }
+    };
+  }, []);
 
   const handlePointerEnter = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (e.pointerType === 'pen') {
@@ -523,6 +599,7 @@ export function PageCanvas({
     d.pointerId = e.pointerId;
     d.points = [pt];
     d.snappedShape = null;
+    d.lockedRulerEdge = null;
     d.dwellAnchor = null;
     d.erasedAnything = false;
 
@@ -532,9 +609,26 @@ export function PageCanvas({
       return;
     }
 
+    if (activeTool === 'laser') {
+      d.mode = 'laser';
+      laserPointsRef.current.push({ x: pt.x, y: pt.y, t: performance.now() });
+      if (laserRafRef.current === null) {
+        laserRafRef.current = window.requestAnimationFrame(renderLaserLoop);
+      }
+      return;
+    }
+
     if (activeTool === 'eraser' || isStylusEraser) {
       d.mode = 'erase';
-      if (eraseStrokesAtPoint(page.id, pt.x, pt.y, eraserMode === 'partial' ? 6 : 14)) {
+      if (
+        eraseStrokesAtPoint(
+          page.id,
+          pt.x,
+          pt.y,
+          eraserMode === 'partial' ? 6 : 14,
+          eraserMode === 'highlighter'
+        )
+      ) {
         d.erasedAnything = true;
       }
       return;
@@ -551,7 +645,20 @@ export function PageCanvas({
       if (selection) clearSelection();
       d.mode = 'draw';
       d.tool = activeTool as PenTool;
-      scheduleDwellCheck(pt);
+      if (ruler.visible && page.id === activePageId) {
+        const edge = detectRulerEdgeLock(pt, ruler);
+        if (edge) {
+          d.lockedRulerEdge = edge;
+          const proj = projectPointOntoRulerEdge(
+            pt,
+            ruler,
+            edge,
+            Math.max(1, toolConfigs[d.tool].size * 0.4)
+          );
+          d.points = [{ ...pt, x: proj.x, y: proj.y }];
+        }
+      }
+      scheduleDwellCheck(d.points[0]);
       drawLivePreview();
     }
   };
@@ -613,11 +720,34 @@ export function PageCanvas({
     const events = coalesced.length > 0 ? coalesced : [nativeEv];
 
     for (const ev of events) {
-      const pt = toLogicalPoint(ev, rect, zoom, pressureEnabled);
-      if (d.mode === 'erase') {
-        eraseStrokesAtPoint(page.id, pt.x, pt.y, eraserMode === 'partial' ? 6 : 14);
+      const rawPt = toLogicalPoint(ev, rect, zoom, pressureEnabled);
+      if (d.mode === 'laser') {
+        laserPointsRef.current.push({ x: rawPt.x, y: rawPt.y, t: performance.now() });
         continue;
       }
+      if (d.mode === 'erase') {
+        eraseStrokesAtPoint(
+          page.id,
+          rawPt.x,
+          rawPt.y,
+          eraserMode === 'partial' ? 6 : 14,
+          eraserMode === 'highlighter'
+        );
+        continue;
+      }
+
+      const pt =
+        d.mode === 'draw' && d.lockedRulerEdge && ruler.visible && page.id === activePageId
+          ? {
+              ...rawPt,
+              ...projectPointOntoRulerEdge(
+                rawPt,
+                ruler,
+                d.lockedRulerEdge,
+                Math.max(1, toolConfigs[d.tool].size * 0.4)
+              ),
+            }
+          : rawPt;
 
       if (d.mode === 'draw' && d.snappedShape) {
         // Allow adjusting snapped line/arrow endpoint or circle/rect while holding
@@ -667,6 +797,7 @@ export function PageCanvas({
     const mode = d.mode;
     const points = d.points;
     const snappedShape = d.snappedShape;
+    const lockedRulerEdge = d.lockedRulerEdge;
     const tool = d.tool;
 
     d.active = false;
@@ -674,6 +805,11 @@ export function PageCanvas({
     d.mode = null;
     d.points = [];
     d.snappedShape = null;
+    d.lockedRulerEdge = null;
+
+    if (mode === 'laser') {
+      return;
+    }
 
     // Clear active overlay
     if (canvas) {
@@ -695,7 +831,7 @@ export function PageCanvas({
 
     if (mode === 'draw') {
       // Scratch-out gesture check (MS Journal signature feature)
-      if (scratchOutEnabled && !snappedShape) {
+      if (scratchOutEnabled && !snappedShape && !lockedRulerEdge) {
         const scratch = isScratchOutGesture(points, page.strokes);
         if (scratch.triggered) {
           eraseStrokesByIds(page.id, scratch.erasedIds);
@@ -707,8 +843,19 @@ export function PageCanvas({
       if (points.length === 0) return;
 
       const cfg = toolConfigs[tool];
-      const bbox = snappedShape
-        ? computeShapeBBox(snappedShape, 10)
+      const finalShape: ShapeData | undefined =
+        snappedShape ??
+        (lockedRulerEdge && points.length >= 2
+          ? {
+              kind: 'line',
+              points: [
+                { x: points[0].x, y: points[0].y },
+                { x: points[points.length - 1].x, y: points[points.length - 1].y },
+              ],
+            }
+          : undefined);
+      const bbox = finalShape
+        ? computeShapeBBox(finalShape, 10)
         : computeBBox(points, Math.max(8, cfg.size * 2));
 
       const stroke: Stroke = {
@@ -717,10 +864,10 @@ export function PageCanvas({
         color: cfg.color,
         size: cfg.size,
         opacity: cfg.opacity,
-        points,
+        points: finalShape ? [points[0], points[points.length - 1]] : points,
         bbox,
-        shape: snappedShape ?? undefined,
-        usePressure: pressureEnabled,
+        shape: finalShape,
+        usePressure: lockedRulerEdge ? false : pressureEnabled,
       };
 
       addStroke(page.id, stroke);
@@ -864,6 +1011,16 @@ export function PageCanvas({
         <div className="flex items-center gap-1 opacity-75 group-hover/page:opacity-100 transition-opacity">
           <button
             type="button"
+            onClick={() => togglePageBookmark(page.id)}
+            title="Đánh dấu trang quan trọng"
+            className={`rounded p-1 hover:bg-zinc-200/70 dark:hover:bg-zinc-800 ${
+              page.bookmarked ? 'text-amber-500 opacity-100' : ''
+            }`}
+          >
+            <BookmarkSimple size={13} weight={page.bookmarked ? 'fill' : 'regular'} />
+          </button>
+          <button
+            type="button"
             onClick={() => addPage(page.id)}
             title="Chèn trang mới bên dưới"
             className="flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-zinc-200/70 dark:hover:bg-zinc-800"
@@ -948,6 +1105,10 @@ export function PageCanvas({
                 initialEditing={tb.id === newlyCreatedTextId}
               />
             ))}
+
+            {ruler.visible && page.id === activePageId && (
+              <RulerOverlay zoom={zoom} pageWidth={page.width} pageHeight={page.height} />
+            )}
 
             {/* Lasso Selection Box & Floating Action Pill */}
             {activeSelection && (

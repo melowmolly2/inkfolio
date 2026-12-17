@@ -1,7 +1,121 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
-  <rect width="64" height="64" rx="16" fill="#18181b" />
-  <path d="M18 14h20l10 10v26a4 4 0 0 1-4 4H18a4 4 0 0 1-4-4V18a4 4 0 0 1 4-4z" fill="#ffffff" />
-  <path d="M38 14v10h10" fill="#dbeafe" />
-  <path d="M23 39l13-13 4 4-13 13-5 1 1-5z" fill="#2563eb" />
-  <path d="M22 45h19" stroke="#2563eb" stroke-width="2.5" stroke-linecap="round" />
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="bgGrad" x1="64" y1="32" x2="448" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#222736" />
+      <stop offset="52%" stop-color="#131620" />
+      <stop offset="100%" stop-color="#090b10" />
+    </linearGradient>
+
+    <radialGradient id="ambientGlow" cx="0.65" cy="0.32" r="0.65">
+      <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#3b82f6" stop-opacity="0" />
+    </radialGradient>
+
+    <linearGradient id="rimGrad" x1="256" y1="24" x2="256" y2="488" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.20" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.03" />
+    </linearGradient>
+
+    <linearGradient id="paperGrad" x1="110" y1="90" x2="365" y2="420" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#eef2f6" />
+    </linearGradient>
+
+    <linearGradient id="foldGrad" x1="286" y1="92" x2="356" y2="162" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#dbeafe" />
+      <stop offset="100%" stop-color="#93c5fd" />
+    </linearGradient>
+
+    <linearGradient id="flourishGrad" x1="138" y1="354" x2="306" y2="310" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1d4ed8" />
+      <stop offset="55%" stop-color="#2563eb" />
+      <stop offset="100%" stop-color="#38bdf8" />
+    </linearGradient>
+
+    <linearGradient id="nibLight" x1="265" y1="185" x2="392" y2="312" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#60a5fa" />
+      <stop offset="100%" stop-color="#2563eb" />
+    </linearGradient>
+
+    <linearGradient id="nibDark" x1="282" y1="205" x2="410" y2="332" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2563eb" />
+      <stop offset="100%" stop-color="#1e40af" />
+    </linearGradient>
+
+    <linearGradient id="collarGrad" x1="355" y1="160" x2="418" y2="222" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f8fafc" />
+      <stop offset="100%" stop-color="#cbd5e1" />
+    </linearGradient>
+
+    <filter id="paperShadow" x="70" y="68" width="335" height="385" filterUnits="userSpaceOnUse">
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#000000" flood-opacity="0.45" />
+    </filter>
+
+    <filter id="nibShadow" x="220" y="135" width="245" height="245" filterUnits="userSpaceOnUse">
+      <feDropShadow dx="-4" dy="10" stdDeviation="10" flood-color="#0f172a" flood-opacity="0.32" />
+    </filter>
+  </defs>
+
+  <!-- Squircle App Base -->
+  <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#bgGrad)" />
+  <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#ambientGlow)" />
+  <rect x="25" y="25" width="462" height="462" rx="111" stroke="url(#rimGrad)" stroke-width="2" />
+
+  <!-- Sculpted White Paper Folio -->
+  <g filter="url(#paperShadow)">
+    <path
+      d="M128 92 H286 L362 168 V392 C362 409.67 347.67 424 330 424 H128 C110.33 424 96 409.67 96 392 V124 C96 106.33 110.33 92 128 92 Z"
+      fill="url(#paperGrad)"
+    />
+    <!-- Folded corner shadow -->
+    <path d="M286 168 L362 168 L362 180 L294 176 Z" fill="#0f172a" fill-opacity="0.07" />
+    <!-- Folded top-right dog-ear -->
+    <path
+      d="M286 92 V150 C286 159.94 294.06 168 304 168 H362 L286 92 Z"
+      fill="url(#foldGrad)"
+    />
+  </g>
+
+  <!-- Subtle notebook ruling hints -->
+  <g stroke="#94a3b8" stroke-opacity="0.28" stroke-width="4" stroke-linecap="round">
+    <line x1="138" y1="186" x2="256" y2="186" />
+    <line x1="138" y1="226" x2="232" y2="226" />
+    <line x1="138" y1="266" x2="210" y2="266" />
+  </g>
+
+  <!-- Graceful Cobalt-to-Sky Ink Flourish -->
+  <path
+    d="M142 356 C166 324, 198 370, 228 342 C248 323, 256 312, 268 306"
+    stroke="url(#flourishGrad)"
+    stroke-width="15"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <circle cx="142" cy="356" r="7.5" fill="#1d4ed8" />
+
+  <!-- Faceted Fountain Pen Nib (45-deg studio angle) -->
+  <g filter="url(#nibShadow)">
+    <!-- Metallic Barrel Collar -->
+    <path
+      d="M366 154 L416 204 C422 210 422 220 416 226 L396 246 L324 174 L344 154 C350 148 360 148 366 154 Z"
+      fill="url(#collarGrad)"
+    />
+    <!-- Left-Upper Facet (lighter Cobalt-Sky) -->
+    <path
+      d="M258 314 L324 174 L360 210 Z"
+      fill="url(#nibLight)"
+    />
+    <!-- Right-Lower Facet (deeper Cobalt) -->
+    <path
+      d="M258 314 L396 246 L360 210 Z"
+      fill="url(#nibDark)"
+    />
+    <!-- Nib Slit -->
+    <line x1="258" y1="314" x2="328" y2="244" stroke="#ffffff" stroke-width="4.5" stroke-linecap="round" />
+    <!-- Breather Hole -->
+    <circle cx="332" cy="240" r="10.5" fill="#ffffff" />
+    <circle cx="332" cy="240" r="5" fill="#1d4ed8" />
+    <!-- Collar accent ring -->
+    <line x1="327" y1="171" x2="399" y2="243" stroke="#1e3a8a" stroke-opacity="0.28" stroke-width="3" />
+  </g>
 </svg>
