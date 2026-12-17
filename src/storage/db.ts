@@ -100,6 +100,43 @@ export async function deleteAsset(id: string): Promise<void> {
   await txPromise('assets', 'readwrite', (s) => s.delete(id));
 }
 
+export async function deleteAssetsBatch(ids: string[]): Promise<void> {
+  if (ids.length === 0) return;
+  const db = await openDB();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction('assets', 'readwrite');
+    const store = tx.objectStore('assets');
+    for (const id of ids) {
+      store.delete(id);
+    }
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
+  });
+}
+
+export async function pruneOrphanAssets(referencedIds: Set<string>): Promise<number> {
+  const db = await openDB();
+  return new Promise<number>((resolve, reject) => {
+    const tx = db.transaction('assets', 'readwrite');
+    const store = tx.objectStore('assets');
+    const keysReq = store.getAllKeys();
+    let deleted = 0;
+    keysReq.onsuccess = () => {
+      for (const rawKey of keysReq.result) {
+        const key = String(rawKey);
+        if (!referencedIds.has(key)) {
+          store.delete(rawKey);
+          deleted++;
+        }
+      }
+    };
+    tx.oncomplete = () => resolve(deleted);
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
+  });
+}
+
 export async function getMeta<T>(key: string): Promise<T | undefined> {
   const res = await txPromise<{ key: string; value: T } | undefined>('meta', 'readonly', (s) =>
     s.get(key)

@@ -16,7 +16,7 @@ import { ToastHost } from './components/ToastHost';
 import { TopBar } from './components/TopBar';
 import { getTheme } from './engine/themes';
 import { isTauriRuntime } from './storage/localSync';
-import { useAppStore } from './store/useAppStore';
+import { flushPendingNotebookSaves, useAppStore } from './store/useAppStore';
 
 export function App() {
   const {
@@ -358,6 +358,23 @@ export function App() {
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
   }, [activeNb, activePageId, addImageFromFile, pasteClipboard]);
+
+  // Flush debounced notebook writes before tab hide / window close
+  useEffect(() => {
+    const onHideOrUnload = () => {
+      if (document.visibilityState === 'hidden') {
+        flushPendingNotebookSaves();
+      }
+    };
+    window.addEventListener('beforeunload', flushPendingNotebookSaves);
+    window.addEventListener('pagehide', flushPendingNotebookSaves);
+    document.addEventListener('visibilitychange', onHideOrUnload);
+    return () => {
+      window.removeEventListener('beforeunload', flushPendingNotebookSaves);
+      window.removeEventListener('pagehide', flushPendingNotebookSaves);
+      document.removeEventListener('visibilitychange', onHideOrUnload);
+    };
+  }, []);
 
   if (!initialized) {
     return (

@@ -225,3 +225,18 @@ To publish a new multi-platform release:
 git tag v1.0.1
 git push origin v1.0.1
 ```
+
+#### Persistent Android APK Signing (Recommended for In-Place Upgrades)
+If you want Android users to update directly over an existing install without uninstalling first, generate a keystore once and add 4 repository secrets (**Settings &rarr; Secrets and variables &rarr; Actions**):
+
+```bash
+keytool -genkeypair -v -keystore inkfolio.keystore -alias inkfolio -keyalg RSA -keysize 2048 -validity 10000
+base64 -w 0 inkfolio.keystore
+```
+
+| Secret | Value |
+| :--- | :--- |
+| `ANDROID_KEYSTORE_BASE64` | Base64 output of `inkfolio.keystore` |
+| `ANDROID_KEYSTORE_PASSWORD` | Your keystore password |
+| `ANDROID_KEY_ALIAS` | `inkfolio` |
+| `ANDROID_KEY_PASSWORD` | Your key password |

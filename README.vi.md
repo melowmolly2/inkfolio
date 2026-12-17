@@ -225,3 +225,18 @@ npm run tauri:build
 git tag v1.0.1
 git push origin v1.0.1
 ```
+
+#### Ký APK cố định trên Android (Khuyên dùng để cài đè nâng cấp)
+Để cập nhật trực tiếp bản `.apk` mới đè lên bản cũ mà không mất sổ tay trên máy, bạn chỉ cần tạo keystore 1 lần rồi thêm 4 biến vào **Settings &rarr; Secrets and variables &rarr; Actions**:
+
+```bash
+keytool -genkeypair -v -keystore inkfolio.keystore -alias inkfolio -keyalg RSA -keysize 2048 -validity 10000
+base64 -w 0 inkfolio.keystore
+```
+
+| Secret | Giá trị |
+| :--- | :--- |
+| `ANDROID_KEYSTORE_BASE64` | Chuỗi Base64 của file `inkfolio.keystore` |
+| `ANDROID_KEYSTORE_PASSWORD` | Mật khẩu keystore |
+| `ANDROID_KEY_ALIAS` | `inkfolio` |
+| `ANDROID_KEY_PASSWORD` | Mật khẩu key |

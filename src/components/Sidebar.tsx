@@ -9,6 +9,7 @@ import {
   Trash,
   UploadSimple,
 } from '@phosphor-icons/react';
+import { isTauriRuntime } from '../storage/localSync';
 import { useAppStore } from '../store/useAppStore';
 
 function formatRelativeTime(ts: number): string {
@@ -34,7 +35,32 @@ export function Sidebar() {
     deleteFolder,
     importPdfIntoNewNotebook,
     importExternalFiles,
+    importExternalPaths,
   } = useAppStore();
+
+  const handleImportExternalClick = async () => {
+    const isAndroid = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
+    if (isTauriRuntime() && !isAndroid) {
+      const { open } = await import('@tauri-apps/plugin-dialog');
+      const selected = await open({
+        multiple: true,
+        title: 'Nhập sổ tay (.ink, .xopp, .excalidraw, .inkml, .json, .pdf)',
+        filters: [
+          {
+            name: 'Tài liệu & Sổ viết tay',
+            extensions: ['ink', 'xopp', 'xoj', 'excalidraw', 'inkml', 'json', 'pdf'],
+          },
+        ],
+      });
+      if (!selected) return;
+      const paths = Array.isArray(selected) ? selected : [selected];
+      if (paths.length > 0) {
+        void importExternalPaths(paths);
+      }
+      return;
+    }
+    jsonInputRef.current?.click();
+  };
 
   const [filterMode, setFilterMode] = useState<'all' | 'starred' | string>('all');
   const [tagFilter, setTagFilter] = useState<string | null>(null);
@@ -89,7 +115,7 @@ export function Sidebar() {
           </button>
           <button
             type="button"
-            onClick={() => jsonInputRef.current?.click()}
+            onClick={() => void handleImportExternalClick()}
             title="Nhập .ink (MS Journal), .xopp (Xournal++), .excalidraw, .inkml, .inkfolio.json"
             className="flex items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2 py-1.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700/70"
           >

@@ -122,6 +122,7 @@ jobs:
             KEY_ALIAS="$KEY_ALIAS_SECRET"
             KEY_PASS="$KEY_PASS_SECRET"
           else
+            echo "::notice::Using ephemeral Android keystore — configure ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD secrets to enable in-place APK upgrades."
             KS_PASS="inkfolio-release"
             KEY_ALIAS="inkfolio"
             KEY_PASS="inkfolio-release"

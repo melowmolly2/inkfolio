@@ -3,6 +3,22 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tauri::Manager;
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod ink_import;
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod ink_import {
+    #[tauri::command]
+    pub fn import_ms_journal_ink_path(_path: String) -> Result<serde_json::Value, String> {
+        Err("Native SQLite .ink reader chỉ chạy trên Desktop; trên di động dùng trình nhập chuẩn.".to_string())
+    }
+
+    #[tauri::command]
+    pub fn read_local_file_bytes(_path: String) -> Result<Vec<u8>, String> {
+        Err("Không hỗ trợ đọc đường dẫn trực tiếp trên nền tảng di động.".to_string())
+    }
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SyncConfig {
@@ -136,7 +152,9 @@ pub fn run() {
             get_sync_dir,
             set_sync_dir,
             sync_notebook_files,
-            list_synced_notebooks
+            list_synced_notebooks,
+            ink_import::import_ms_journal_ink_path,
+            ink_import::read_local_file_bytes
         ])
         .run(tauri::generate_context!())
         .expect("error while running InkFolio Tauri application");

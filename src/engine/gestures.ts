@@ -1,4 +1,4 @@
-import type { BBox, Page, SelectionState, Stroke, StrokePoint } from '../types/note';
+import type { BBox, Page, PenTool, SelectionState, Stroke, StrokePoint } from '../types/note';
 import { hitTestStroke } from './strokeRenderer';
 
 function resampleMinDist(points: StrokePoint[], minDist = 6): { x: number; y: number }[] {
@@ -73,10 +73,27 @@ function countAxisReversals(values: number[]): number {
  */
 export function isScratchOutGesture(
   candidatePoints: StrokePoint[],
-  existingStrokes: Stroke[]
+  existingStrokes: Stroke[],
+  tool: PenTool = 'ballpoint'
 ): ScratchOutResult {
+  // Never erase existing notes when scrubbing back and forth with a highlighter
+  if (tool === 'highlighter') {
+    return { triggered: false, erasedIds: [] };
+  }
+
   if (candidatePoints.length < 6 || existingStrokes.length === 0) {
     return { triggered: false, erasedIds: [] };
+  }
+
+  // Tilted pencil strokes (> 18 deg) are typically shading rather than scratch-out erasures
+  if (tool === 'pencil') {
+    let tiltSum = 0;
+    for (const p of candidatePoints) {
+      tiltSum += Math.hypot(p.tiltX, p.tiltY);
+    }
+    if (tiltSum / candidatePoints.length > 18) {
+      return { triggered: false, erasedIds: [] };
+    }
   }
 
   let pathLen = 0;

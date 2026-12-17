@@ -1,0 +1,566 @@
+use base64::{engine::general_purpose::STANDARD as BASE64_STD, Engine};
+use rusqlite::{params, Connection, OpenFlags};
+use serde::Serialize;
+use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const MAX_RASTER_BUDGET_BYTES: usize = 180 * 1024 * 1024;
+const MAX_READ_BYTES: u64 = 150 * 1024 * 1024;
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeInkPoint {
+    pub x: f64,
+    pub y: f64,
+    pub pressure: f64,
+    pub tilt_x: f64,
+    pub tilt_y: f64,
+    pub t: i64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeInkBBox {
+    pub min_x: f64,
+    pub min_y: f64,
+    pub max_x: f64,
+    pub max_y: f64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeInkStroke {
+    pub id: String,
+    pub tool: String,
+    pub color: String,
+    pub size: f64,
+    pub opacity: f64,
+    pub points: Vec<NativeInkPoint>,
+    pub bbox: NativeInkBBox,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeInkImageBlock {
+    pub id: String,
+    pub asset_id: String,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeInkAsset {
+    pub id: String,
+    pub mime_type: String,
+    pub name: String,
+    pub data_base64: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeInkPage {
+    pub width: f64,
+    pub height: f64,
+    pub template: String,
+    pub line_spacing: f64,
+    pub strokes: Vec<NativeInkStroke>,
+    pub image_blocks: Vec<NativeInkImageBlock>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeInkPayload {
+    pub title: String,
+    pub cover_color: String,
+    pub default_template: String,
+    pub pages: Vec<NativeInkPage>,
+    pub assets: Vec<NativeInkAsset>,
+    pub omitted_rasters: usize,
+}
+
+struct ParsedStyle {
+    color: String,
+    size: f64,
+    opacity: f64,
+    tool: &'static str,
+}
+
+type Affine2D = [f64; 6];
+
+fn read_varint(buf: &[u8], start_pos: usize) -> (usize, usize) {
+    let mut val: u64 = 0;
+    let mut shift: u32 = 0;
+    let mut pos = start_pos;
+    while pos < buf.len() && shift < 63 {
+        let byte = buf[pos];
+        pos += 1;
+        val |= u64::from(byte & 0x7f) << shift;
+        if (byte & 0x80) == 0 {
+            break;
+        }
+        shift += 7;
+    }
+    (val as usize, pos)
+}
+
+fn read_f32_le(buf: &[u8], pos: usize) -> f64 {
+    if pos + 4 > buf.len() {
+        return 0.0;
+    }
+    f32::from_le_bytes([buf[pos], buf[pos + 1], buf[pos + 2], buf[pos + 3]]) as f64
+}
+
+fn is_png(bytes: &[u8]) -> bool {
+    bytes.len() > 8 && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4e && bytes[3] == 0x47
+}
+
+fn is_jpeg(bytes: &[u8]) -> bool {
+    bytes.len() > 3 && bytes[0] == 0xff && bytes[1] == 0xd8 && bytes[2] == 0xff
+}
+
+fn map_journal_template(page_type_id: i64, style_id: &str) -> &'static str {
+    if page_type_id == 2 {
+        return "blank";
+    }
+    let upper = style_id.to_ascii_uppercase();
+    if upper.starts_with("C07") {
+        "dot"
+    } else {
+        "ruled"
+    }
+}
+
+fn parse_ms_journal_ink_blob(raw: &[u8], page_idx: usize) -> Vec<NativeInkStroke> {
+    if raw.len() < 24 {
+        return Vec::new();
+    }
+
+    // Strip 2-byte framing markers inserted every 255 bytes (253 payload + 2 framing)
+    let mut clean = Vec::with_capacity(raw.len());
+    for chunk in raw.chunks(255) {
+        let payload_len = chunk.len().min(253);
+        clean.extend_from_slice(&chunk[..payload_len]);
+    }
+
+    if clean.len() < 24 {
+        return Vec::new();
+    }
+
+    let mut pos = 18;
+    let (style_count_raw, next_pos) = read_varint(&clean, pos);
+    pos = next_pos;
+    let style_count = style_count_raw.min(256);
+
+    let mut styles = Vec::with_capacity(style_count);
+    for _ in 0..style_count {
+        if pos + 46 > clean.len() {
+            break;
+        }
+        let flags = clean[pos];
+        let a = clean[pos + 1];
+        let r = clean[pos + 2];
+        let g = clean[pos + 3];
+        let b = clean[pos + 4];
+        let w = read_f32_le(&clean, pos + 5);
+        let hex = format!("#{r:02x}{g:02x}{b:02x}");
+        let is_highlighter = (flags & 0x02) != 0;
+
+        styles.push(ParsedStyle {
+            color: hex,
+            size: if is_highlighter {
+                (if w > 0.0 { w } else { 18.0 } * 0.45).clamp(4.0, 18.0)
+            } else {
+                (if w > 0.0 { w } else { 2.0 } * 1.35).clamp(1.8, 12.0)
+            },
+            opacity: if is_highlighter {
+                0.42
+            } else if a > 0 {
+                (f64::from(a) / 255.0).max(0.25)
+            } else {
+                1.0
+            },
+            tool: if is_highlighter {
+                "highlighter"
+            } else {
+                "ballpoint"
+            },
+        });
+        pos += 46;
+    }
+
+    let (xform_count_raw, next_pos) = read_varint(&clean, pos);
+    pos = next_pos;
+    let xform_count = xform_count_raw.min(256);
+
+    let mut xforms: Vec<Affine2D> = Vec::with_capacity(xform_count);
+    for _ in 0..xform_count {
+        if pos + 24 > clean.len() {
+            break;
+        }
+        xforms.push([
+            read_f32_le(&clean, pos),
+            read_f32_le(&clean, pos + 4),
+            read_f32_le(&clean, pos + 8),
+            read_f32_le(&clean, pos + 12),
+            read_f32_le(&clean, pos + 16),
+            read_f32_le(&clean, pos + 20),
+        ]);
+        pos += 24;
+    }
+
+    let (stroke_count_raw, next_pos) = read_varint(&clean, pos);
+    pos = next_pos;
+    let stroke_count = stroke_count_raw.min(50_000);
+
+    let t_base = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+
+    let mut strokes = Vec::with_capacity(stroke_count.min(4096));
+
+    for s in 0..stroke_count {
+        if pos + 8 >= clean.len() {
+            break;
+        }
+        let (id_val, p1) = read_varint(&clean, pos);
+        let (style_idx, p2) = read_varint(&clean, p1);
+        let (xform_idx, p3) = read_varint(&clean, p2);
+        pos = p3;
+
+        if pos >= clean.len() {
+            break;
+        }
+        let _point_format = clean[pos];
+        pos += 1;
+        let (_dur, p4) = read_varint(&clean, pos);
+        let (_ts, p5) = read_varint(&clean, p4);
+        let (pt_count, p6) = read_varint(&clean, p5);
+        pos = p6;
+
+        let stride = 28usize;
+        let needed = pt_count.saturating_mul(stride);
+        if pt_count == 0 || pt_count > 50_000 || pos + needed > clean.len() {
+            break;
+        }
+
+        let style = styles.get(style_idx);
+        let color = style.map(|st| st.color.clone()).unwrap_or_else(|| "#18181b".to_string());
+        let size = style.map(|st| st.size).unwrap_or(2.8);
+        let opacity = style.map(|st| st.opacity).unwrap_or(1.0);
+        let tool = style.map(|st| st.tool).unwrap_or("ballpoint");
+        let xf = xforms.get(xform_idx);
+
+        let mut points: Vec<NativeInkPoint> = Vec::with_capacity(pt_count.min(256));
+        let mut last_x = 0.0f64;
+        let mut last_y = 0.0f64;
+        let mut last_p = 0.5f64;
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+
+        for k in 0..pt_count {
+            let p_off = pos + k * stride;
+            let rx = read_f32_le(&clean, p_off);
+            let ry = read_f32_le(&clean, p_off + 4);
+            let rp = read_f32_le(&clean, p_off + 8);
+            let tx = read_f32_le(&clean, p_off + 12);
+            let ty = read_f32_le(&clean, p_off + 16);
+
+            let (x, y) = if let Some(m) = xf {
+                (rx * m[0] + ry * m[2] + m[4], rx * m[1] + ry * m[3] + m[5])
+            } else {
+                (rx, ry)
+            };
+
+            if !x.is_finite() || !y.is_finite() {
+                continue;
+            }
+
+            let pressure = if rp.is_finite() {
+                rp.clamp(0.05, 1.0)
+            } else {
+                0.5
+            };
+
+            if !points.is_empty() && k + 1 < pt_count {
+                let dx = x - last_x;
+                let dy = y - last_y;
+                if dx * dx + dy * dy < 0.64 && (pressure - last_p).abs() <= 0.12 {
+                    continue;
+                }
+            }
+
+            last_x = x;
+            last_y = y;
+            last_p = pressure;
+            if x < min_x {
+                min_x = x;
+            }
+            if y < min_y {
+                min_y = y;
+            }
+            if x > max_x {
+                max_x = x;
+            }
+            if y > max_y {
+                max_y = y;
+            }
+
+            points.push(NativeInkPoint {
+                x,
+                y,
+                pressure,
+                tilt_x: if tx.is_finite() { tx } else { 0.0 },
+                tilt_y: if ty.is_finite() { ty } else { 0.0 },
+                t: t_base + (k as i64) * 12,
+            });
+        }
+        pos += needed;
+
+        if !points.is_empty() {
+            let pad = (size * 2.0).max(8.0);
+            strokes.push(NativeInkStroke {
+                id: format!("ink-{page_idx}-{id_val}-{s}"),
+                tool: tool.to_string(),
+                color,
+                size,
+                opacity,
+                points,
+                bbox: NativeInkBBox {
+                    min_x: min_x - pad,
+                    min_y: min_y - pad,
+                    max_x: max_x + pad,
+                    max_y: max_y + pad,
+                },
+            });
+        }
+    }
+
+    strokes
+}
+
+struct EmbeddedRect {
+    owner_id: String,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+#[tauri::command]
+pub fn import_ms_journal_ink_path(path: String) -> Result<NativeInkPayload, String> {
+    let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| format!("Không thể mở file .ink: {e}"))?;
+
+    let mut cover_color = "#2563eb".to_string();
+    if let Ok(raw_color) = conn.query_row::<String, _, _>("SELECT color FROM metadata LIMIT 1", [], |r| r.get(0)) {
+        if raw_color.len() == 9 {
+            cover_color = format!("#{}", &raw_color[3..]);
+        } else if raw_color.len() >= 7 {
+            cover_color = raw_color;
+        }
+    }
+
+    let mut pages_stmt = conn
+        .prepare("SELECT hex(id), page_order, page_type_id, style_id FROM pages ORDER BY page_order ASC")
+        .map_err(|e| format!("File .ink thiếu bảng pages: {e}"))?;
+    let page_rows = pages_stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(2).unwrap_or(0),
+                row.get::<_, String>(3).unwrap_or_default(),
+            ))
+        })
+        .map_err(|e| e.to_string())?
+        .filter_map(Result::ok)
+        .collect::<Vec<_>>();
+
+    let mut pdf_by_page: HashMap<String, Vec<EmbeddedRect>> = HashMap::new();
+    if let Ok(mut stmt) = conn.prepare("SELECT hex(page_id), hex(pdf_page_id), x, y, width, height FROM pdf_pages") {
+        if let Ok(rows) = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                EmbeddedRect {
+                    owner_id: row.get::<_, String>(1)?,
+                    x: row.get::<_, f64>(2).unwrap_or(0.0),
+                    y: row.get::<_, f64>(3).unwrap_or(0.0),
+                    width: row.get::<_, f64>(4).unwrap_or(644.0),
+                    height: row.get::<_, f64>(5).unwrap_or(912.0),
+                },
+            ))
+        }) {
+            for (page_id, rect) in rows.flatten() {
+                pdf_by_page.entry(page_id).or_default().push(rect);
+            }
+        }
+    }
+
+    let mut objects_by_page: HashMap<String, Vec<EmbeddedRect>> = HashMap::new();
+    if let Ok(mut stmt) = conn.prepare("SELECT hex(page_id), hex(id), x, y, width, height FROM content_objects") {
+        if let Ok(rows) = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                EmbeddedRect {
+                    owner_id: row.get::<_, String>(1)?,
+                    x: row.get::<_, f64>(2).unwrap_or(40.0),
+                    y: row.get::<_, f64>(3).unwrap_or(40.0),
+                    width: row.get::<_, f64>(4).unwrap_or(300.0),
+                    height: row.get::<_, f64>(5).unwrap_or(200.0),
+                },
+            ))
+        }) {
+            for (page_id, rect) in rows.flatten() {
+                objects_by_page.entry(page_id).or_default().push(rect);
+            }
+        }
+    }
+
+    let mut ink_stmt = conn
+        .prepare("SELECT bytes FROM blobs WHERE hex(owner_id) = ?1 AND ordinal = 2 LIMIT 1")
+        .map_err(|e| e.to_string())?;
+    let mut raster_stmt = conn
+        .prepare("SELECT bytes FROM blobs WHERE hex(owner_id) = ?1 AND ordinal IN (0, 1) ORDER BY ordinal ASC LIMIT 1")
+        .map_err(|e| e.to_string())?;
+
+    let mut run_id = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    if run_id == 0 {
+        run_id = 1;
+    }
+    let mut pages = Vec::with_capacity(page_rows.len());
+    let mut assets = Vec::new();
+    let mut total_raster_bytes = 0usize;
+    let mut omitted_rasters = 0usize;
+    let mut asset_seq = 0usize;
+
+    for (idx, (page_hex, page_type_id, style_id)) in page_rows.iter().enumerate() {
+        let strokes = match ink_stmt.query_row(params![page_hex], |r| r.get::<_, Vec<u8>>(0)) {
+            Ok(bytes) => parse_ms_journal_ink_blob(&bytes, idx),
+            Err(_) => Vec::new(),
+        };
+
+        let mut image_blocks = Vec::new();
+        let mut try_attach =
+            |owner_id: &str, x: f64, y: f64, width: f64, height: f64| -> Option<NativeInkImageBlock> {
+                let bytes = raster_stmt
+                    .query_row(params![owner_id], |r| r.get::<_, Vec<u8>>(0))
+                    .ok()?;
+                let mime = if is_png(&bytes) {
+                    "image/png"
+                } else if is_jpeg(&bytes) {
+                    "image/jpeg"
+                } else {
+                    return None;
+                };
+                if total_raster_bytes + bytes.len() > MAX_RASTER_BUDGET_BYTES {
+                    omitted_rasters += 1;
+                    return None;
+                }
+                total_raster_bytes += bytes.len();
+                asset_seq += 1;
+                let asset_id = format!("ink-native-{run_id}-{idx}-{asset_seq}");
+                assets.push(NativeInkAsset {
+                    id: asset_id.clone(),
+                    mime_type: mime.to_string(),
+                    name: format!("{owner_id}.png"),
+                    data_base64: BASE64_STD.encode(&bytes),
+                });
+                Some(NativeInkImageBlock {
+                    id: format!("ib-native-{run_id}-{idx}-{asset_seq}"),
+                    asset_id,
+                    x,
+                    y,
+                    width,
+                    height,
+                })
+            };
+
+        if let Some(pdfs) = pdf_by_page.get(page_hex) {
+            for rect in pdfs {
+                if let Some(ib) = try_attach(&rect.owner_id, rect.x, rect.y, rect.width, rect.height) {
+                    image_blocks.push(ib);
+                }
+            }
+        }
+        if let Some(objs) = objects_by_page.get(page_hex) {
+            for rect in objs {
+                if let Some(ib) = try_attach(&rect.owner_id, rect.x, rect.y, rect.width, rect.height) {
+                    image_blocks.push(ib);
+                }
+            }
+        }
+
+        if strokes.is_empty() && image_blocks.is_empty() {
+            if let Some(ib) = try_attach(page_hex, 0.0, 0.0, 816.0, 1056.0) {
+                image_blocks.push(ib);
+            }
+        }
+
+        let mut max_x = 816.0f64;
+        let mut max_y = 1056.0f64;
+        for s in &strokes {
+            if s.bbox.max_x + 32.0 > max_x {
+                max_x = (s.bbox.max_x + 32.0).ceil();
+            }
+            if s.bbox.max_y + 48.0 > max_y {
+                max_y = (s.bbox.max_y + 48.0).ceil();
+            }
+        }
+
+        pages.push(NativeInkPage {
+            width: max_x.min(1400.0),
+            height: max_y.min(2600.0),
+            template: map_journal_template(*page_type_id, style_id).to_string(),
+            line_spacing: 32.0,
+            strokes,
+            image_blocks,
+        });
+    }
+
+    if pages.is_empty() {
+        pages.push(NativeInkPage {
+            width: 816.0,
+            height: 1056.0,
+            template: "ruled".to_string(),
+            line_spacing: 32.0,
+            strokes: Vec::new(),
+            image_blocks: Vec::new(),
+        });
+    }
+
+    let title = Path::new(&path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Sổ MS Journal")
+        .to_string();
+    let default_template = pages[0].template.clone();
+
+    Ok(NativeInkPayload {
+        title,
+        cover_color,
+        default_template,
+        pages,
+        assets,
+        omitted_rasters,
+    })
+}
+
+#[tauri::command]
+pub fn read_local_file_bytes(path: String) -> Result<Vec<u8>, String> {
+    let meta = fs::metadata(&path).map_err(|e| format!("Không thể đọc thông tin tệp: {e}"))?;
+    if meta.len() > MAX_READ_BYTES {
+        return Err("Tệp vượt quá giới hạn 150 MB cho định dạng này".to_string());
+    }
+    fs::read(&path).map_err(|e| format!("Không thể đọc tệp: {e}"))
+}

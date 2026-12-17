@@ -2,18 +2,28 @@ import { create } from 'zustand';
 import { detectSpacingPreset, getSpacingForTemplate } from '../engine/paperRenderer';
 import { importExcalidrawJson } from '../engine/formats/excalidraw';
 import { importInkMLString } from '../engine/formats/inkml';
-import { importMsJournalInkBuffer } from '../engine/formats/msJournalInk';
+import {
+  importMsJournalInkBuffer,
+  importMsJournalInkFromTauriPath,
+} from '../engine/formats/msJournalInk';
 import { importXoppBuffer } from '../engine/formats/xournalpp';
 import { createStampStrokes, type StampKind } from '../engine/stamps';
-import { computeBBox, computeShapeBBox, hitTestStroke } from '../engine/strokeRenderer';
+import {
+  computeBBox,
+  computeShapeBBox,
+  hitTestStroke,
+  splitStrokeByEraser,
+} from '../engine/strokeRenderer';
 import { getTheme, type ThemeId } from '../engine/themes';
 import { importPdfFile } from '../engine/pdfImport';
 import {
+  deleteAssetsBatch,
   deleteFolderFromDB,
   deleteNotebookFromDB,
   getAllFolders,
   getAllNotebooks,
   getMeta,
+  pruneOrphanAssets,
   saveAsset,
   saveFolder,
   saveNotebook,
@@ -168,14 +178,14 @@ interface AppState {
     x: number,
     y: number,
     radius?: number,
-    onlyHighlighter?: boolean,
+    mode?: EraserMode,
     recordHistory?: boolean
   ) => boolean;
   eraseStrokesAtPoints: (
     pageId: string,
     points: { x: number; y: number }[],
     radius?: number,
-    onlyHighlighter?: boolean,
+    mode?: EraserMode,
     recordHistory?: boolean
   ) => boolean;
 
@@ -203,6 +213,8 @@ interface AppState {
   importJsonBackup: (file: File) => Promise<void>;
   importExternalFile: (file: File) => Promise<void>;
   importExternalFiles: (files: File[]) => Promise<void>;
+  importExternalPath: (filePath: string) => Promise<void>;
+  importExternalPaths: (paths: string[]) => Promise<void>;
   connectLocalSyncFolder: () => Promise<void>;
 
   undo: () => void;
@@ -234,8 +246,43 @@ const DEFAULT_RULER_STATE: RulerState = {
 
 const MAX_HISTORY = 60;
 const saveTimers = new Map<string, number>();
+let getStoreRef: (() => AppState) | null = null;
 let toastTimer: number | null = null;
 let toastSeq = 1;
+
+function collectNotebookAssetIds(nb: Notebook): string[] {
+  const ids: string[] = [];
+  for (const p of nb.pages) {
+    if (p.pdfAssetId) ids.push(p.pdfAssetId);
+    for (const ib of p.imageBlocks) {
+      ids.push(ib.assetId);
+    }
+  }
+  return ids;
+}
+
+function collectReferencedAssetIds(notebooks: Notebook[]): Set<string> {
+  const refs = new Set<string>();
+  for (const nb of notebooks) {
+    for (const id of collectNotebookAssetIds(nb)) {
+      refs.add(id);
+    }
+  }
+  return refs;
+}
+
+export function flushPendingNotebookSaves(): void {
+  if (!getStoreRef || saveTimers.size === 0) return;
+  const notebooks = getStoreRef().notebooks;
+  for (const [nbId, timer] of Array.from(saveTimers.entries())) {
+    window.clearTimeout(timer);
+    saveTimers.delete(nbId);
+    const latest = notebooks.find((n) => n.id === nbId);
+    if (latest) {
+      void saveNotebook(latest);
+    }
+  }
+}
 
 function clonePages(pages: Page[]): Page[] {
   return structuredClone(pages);
@@ -302,6 +349,7 @@ function computeUnionBBox(page: Page, strokeIds: string[], textIds: string[], im
 }
 
 export const useAppStore = create<AppState>((set, get) => {
+  getStoreRef = get;
   const applyThemeDom = (themeId: ThemeId) => {
     const theme = getTheme(themeId);
     if (typeof document !== 'undefined') {
@@ -476,6 +524,10 @@ export const useAppStore = create<AppState>((set, get) => {
         syncDirPath: serverSync.syncDir,
         syncStatus: serverSync.syncDir ? 'synced' : 'idle',
       });
+
+      if (typeof indexedDB !== 'undefined') {
+        void pruneOrphanAssets(collectReferencedAssetIds(notebooks));
+      }
     },
 
     setActiveTool: (tool) => set({ activeTool: tool, selection: tool === 'lasso' ? get().selection : null }),
@@ -696,6 +748,7 @@ export const useAppStore = create<AppState>((set, get) => {
     },
 
     deleteNotebook: (notebookId) => {
+      const targetNb = get().notebooks.find((n) => n.id === notebookId);
       const remaining = get().notebooks.filter((n) => n.id !== notebookId);
       const activeId =
         get().activeNotebookId === notebookId ? (remaining[0]?.id ?? null) : get().activeNotebookId;
@@ -707,6 +760,13 @@ export const useAppStore = create<AppState>((set, get) => {
         selection: null,
       });
       void deleteNotebookFromDB(notebookId);
+      if (targetNb) {
+        const stillUsed = collectReferencedAssetIds(remaining);
+        const orphaned = collectNotebookAssetIds(targetNb).filter((id) => !stillUsed.has(id));
+        if (orphaned.length > 0) {
+          void deleteAssetsBatch(orphaned);
+        }
+      }
       if (activeId) void setMeta('activeNotebookId', activeId);
     },
 
@@ -935,13 +995,34 @@ export const useAppStore = create<AppState>((set, get) => {
       pageId,
       points,
       radius = 12,
-      onlyHighlighter = false,
+      mode = 'stroke',
       recordHistory = true
     ) => {
       if (points.length === 0) return false;
       const nb = get().notebooks.find((n) => n.id === get().activeNotebookId);
       const page = nb?.pages.find((p) => p.id === pageId);
       if (!page) return false;
+
+      if (mode === 'partial') {
+        let didSplitOrErase = false;
+        const nextStrokes: Stroke[] = [];
+        for (const s of page.strokes) {
+          const split = splitStrokeByEraser(s, points, radius);
+          if (split === null) {
+            nextStrokes.push(s);
+          } else {
+            didSplitOrErase = true;
+            nextStrokes.push(...split);
+          }
+        }
+        if (!didSplitOrErase) return false;
+        mutateActiveNotebookPages(
+          (pages) =>
+            pages.map((p) => (p.id === pageId ? { ...p, strokes: nextStrokes } : p)),
+          recordHistory
+        );
+        return true;
+      }
 
       let pMinX = Infinity;
       let pMinY = Infinity;
@@ -954,6 +1035,7 @@ export const useAppStore = create<AppState>((set, get) => {
         if (pt.y > pMaxY) pMaxY = pt.y;
       }
 
+      const onlyHighlighter = mode === 'highlighter';
       const hitIds: string[] = [];
       for (const s of page.strokes) {
         if (onlyHighlighter && s.tool !== 'highlighter') continue;
@@ -984,9 +1066,9 @@ export const useAppStore = create<AppState>((set, get) => {
       x,
       y,
       radius = 12,
-      onlyHighlighter = false,
+      mode = 'stroke',
       recordHistory = true
-    ) => get().eraseStrokesAtPoints(pageId, [{ x, y }], radius, onlyHighlighter, recordHistory),
+    ) => get().eraseStrokesAtPoints(pageId, [{ x, y }], radius, mode, recordHistory),
 
     setSelection: (selection) => set({ selection }),
     clearSelection: () => set({ selection: null }),
@@ -1518,6 +1600,11 @@ export const useAppStore = create<AppState>((set, get) => {
       };
 
       if (lower.endsWith('.ink')) {
+        if (file.size > 150 * 1024 * 1024) {
+          throw new Error(
+            'Tệp .ink vượt quá 150 MB trên trình duyệt — vui lòng mở bằng bản Desktop InkFolio (.exe) để đọc SQLite native.'
+          );
+        }
         get().showToast(`Đang đọc sổ MS Journal "${file.name}"...`);
         const buf = new Uint8Array(await file.arrayBuffer());
         const nb = await importMsJournalInkBuffer(buf, file.name);
@@ -1590,6 +1677,60 @@ export const useAppStore = create<AppState>((set, get) => {
         }
       }
       get().showToast(`Đã nhập ${success}/${files.length} tệp sổ tay`);
+    },
+
+    importExternalPath: async (filePath) => {
+      const name = filePath.split(/[/\\]/).pop() || 'so-tay';
+      const lower = name.toLowerCase();
+      if (lower.endsWith('.ink')) {
+        get().showToast(`Đang đọc native SQLite "${name}"...`);
+        const { notebook, omittedRasters } = await importMsJournalInkFromTauriPath(filePath);
+        set((s) => ({
+          notebooks: [notebook, ...s.notebooks],
+          activeNotebookId: notebook.id,
+          activePageId: notebook.pages[0]?.id ?? null,
+          selection: null,
+        }));
+        await saveNotebook(notebook);
+        await setMeta('activeNotebookId', notebook.id);
+        const totalStrokes = notebook.pages.reduce((acc, p) => acc + p.strokes.length, 0);
+        const warn =
+          omittedRasters > 0
+            ? ` (bỏ qua ${omittedRasters} ảnh nền để tiết kiệm RAM)`
+            : '';
+        get().showToast(
+          `Đã nhập "${notebook.title}" (${notebook.pages.length} trang, ${totalStrokes} nét)${warn}`
+        );
+        return;
+      }
+
+      const { invoke } = await import('@tauri-apps/api/core');
+      const rawBytes = await invoke<number[]>('read_local_file_bytes', { path: filePath });
+      const file = new File([new Uint8Array(rawBytes)], name);
+      await get().importExternalFile(file);
+    },
+
+    importExternalPaths: async (paths) => {
+      if (paths.length === 0) return;
+      if (paths.length === 1) {
+        try {
+          await get().importExternalPath(paths[0]);
+        } catch (err) {
+          const name = paths[0].split(/[/\\]/).pop() || paths[0];
+          get().showToast(`Lỗi khi nhập "${name}": ${(err as Error).message}`);
+        }
+        return;
+      }
+      let success = 0;
+      for (const p of paths) {
+        try {
+          await get().importExternalPath(p);
+          success++;
+        } catch {
+          // Continue remaining paths
+        }
+      }
+      get().showToast(`Đã nhập ${success}/${paths.length} tệp sổ tay`);
     },
 
     connectLocalSyncFolder: async () => {

@@ -376,3 +376,133 @@ export function hitTestStroke(stroke: Stroke, x: number, y: number, radius = 10)
   }
   return false;
 }
+
+/**
+ * Splits a freehand stroke (or straight ruler line shape) around eraser contact points,
+ * returning surviving sub-strokes, `[]` if erased completely, or `null` if untouched.
+ */
+export function splitStrokeByEraser(
+  stroke: Stroke,
+  eraserPoints: { x: number; y: number }[],
+  radius = 10
+): Stroke[] | null {
+  if (eraserPoints.length === 0) return null;
+
+  const pad = radius + stroke.size * 0.5;
+  let eMinX = Infinity;
+  let eMinY = Infinity;
+  let eMaxX = -Infinity;
+  let eMaxY = -Infinity;
+  for (const ep of eraserPoints) {
+    if (ep.x < eMinX) eMinX = ep.x;
+    if (ep.y < eMinY) eMinY = ep.y;
+    if (ep.x > eMaxX) eMaxX = ep.x;
+    if (ep.y > eMaxY) eMaxY = ep.y;
+  }
+
+  const b = stroke.bbox;
+  if (
+    b.maxX < eMinX - pad ||
+    b.minX > eMaxX + pad ||
+    b.maxY < eMinY - pad ||
+    b.minY > eMaxY + pad
+  ) {
+    return null;
+  }
+
+  if (stroke.shape) {
+    if (stroke.shape.kind === 'line' && stroke.shape.points.length >= 2) {
+      const p1 = stroke.shape.points[0];
+      const p2 = stroke.shape.points[stroke.shape.points.length - 1];
+      const len = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+      const steps = Math.max(2, Math.ceil(len / 6));
+      const densePts: StrokePoint[] = [];
+      for (let i = 0; i <= steps; i++) {
+        const t = i / steps;
+        densePts.push({
+          x: p1.x + (p2.x - p1.x) * t,
+          y: p1.y + (p2.y - p1.y) * t,
+          pressure: 0.5,
+          tiltX: 0,
+          tiltY: 0,
+          t: i * 8,
+        });
+      }
+      return splitStrokeByEraser(
+        { ...stroke, points: densePts, shape: undefined, usePressure: false },
+        eraserPoints,
+        radius
+      );
+    }
+
+    for (const ep of eraserPoints) {
+      if (hitTestStroke(stroke, ep.x, ep.y, radius)) {
+        return [];
+      }
+    }
+    return null;
+  }
+
+  const pts = stroke.points;
+  if (pts.length === 0) return null;
+
+  const padSq = pad * pad;
+  const hitMask = new Array<boolean>(pts.length).fill(false);
+  let anyHit = false;
+
+  if (pts.length === 1) {
+    for (const ep of eraserPoints) {
+      const dx = pts[0].x - ep.x;
+      const dy = pts[0].y - ep.y;
+      if (dx * dx + dy * dy <= padSq) {
+        hitMask[0] = true;
+        anyHit = true;
+        break;
+      }
+    }
+    return anyHit ? [] : null;
+  }
+
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i];
+    const bPt = pts[i + 1];
+    for (const ep of eraserPoints) {
+      if (pointToSegmentDistSq(ep.x, ep.y, a.x, a.y, bPt.x, bPt.y) <= padSq) {
+        hitMask[i] = true;
+        hitMask[i + 1] = true;
+        anyHit = true;
+        break;
+      }
+    }
+  }
+
+  if (!anyHit) return null;
+
+  const surviving: Stroke[] = [];
+  let runStart = -1;
+  const margin = Math.max(8, stroke.size * 2);
+
+  for (let i = 0; i <= pts.length; i++) {
+    const alive = i < pts.length && !hitMask[i];
+    if (alive && runStart === -1) {
+      runStart = i;
+    } else if (!alive && runStart !== -1) {
+      const runPts = pts.slice(runStart, i);
+      if (runPts.length >= 2) {
+        surviving.push({
+          id: `stroke-${crypto.randomUUID()}`,
+          tool: stroke.tool,
+          color: stroke.color,
+          size: stroke.size,
+          opacity: stroke.opacity,
+          points: runPts,
+          bbox: computeBBox(runPts, margin),
+          usePressure: stroke.usePressure,
+        });
+      }
+      runStart = -1;
+    }
+  }
+
+  return surviving;
+}

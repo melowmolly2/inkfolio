@@ -285,16 +285,31 @@ export async function importMsJournalInkBuffer(
     );
     const pageRows = pagesRes[0]?.values ?? [];
 
-    const blobMap = new Map<string, Uint8Array>();
-    const blobsRes = db.exec('SELECT hex(owner_id) as owner, ordinal, bytes FROM blobs');
-    for (const row of blobsRes[0]?.values ?? []) {
+    const inkMap = new Map<string, Uint8Array>();
+    const inkRes = db.exec('SELECT hex(owner_id) as owner, bytes FROM blobs WHERE ordinal = 2');
+    for (const row of inkRes[0]?.values ?? []) {
       const owner = String(row[0]);
-      const ordinal = Number(row[1]);
-      const bytes = row[2] as Uint8Array | null;
+      const bytes = row[1] as Uint8Array | null;
       if (bytes) {
-        blobMap.set(`${owner}:${ordinal}`, bytes);
+        inkMap.set(owner, bytes);
       }
     }
+
+    const rasterStmt = db.prepare(
+      'SELECT bytes FROM blobs WHERE hex(owner_id) = ? AND ordinal IN (0, 1) ORDER BY ordinal ASC LIMIT 1'
+    );
+    const readRasterBytes = (ownerId: string): Uint8Array | null => {
+      try {
+        rasterStmt.bind([ownerId]);
+        if (rasterStmt.step()) {
+          const row = rasterStmt.get();
+          return (row[0] as Uint8Array | null) ?? null;
+        }
+        return null;
+      } finally {
+        rasterStmt.reset();
+      }
+    };
 
     // Embedded PDF raster pages per page_id
     const pdfImagesByPage = new Map<
@@ -349,84 +364,88 @@ export async function importMsJournalInkBuffer(
     const pages: Page[] = [];
     const pendingAssets: AssetRecord[] = [];
 
-    for (const row of pageRows) {
-      const pageHex = String(row[0]);
-      const pageTypeId = Number(row[2]) || 0;
-      const styleId = String(row[3] ?? '');
+    try {
+      for (const row of pageRows) {
+        const pageHex = String(row[0]);
+        const pageTypeId = Number(row[2]) || 0;
+        const styleId = String(row[3] ?? '');
 
-      const inkBytes = blobMap.get(`${pageHex}:2`);
-      const strokes = inkBytes ? parseMsJournalInkBlob(inkBytes) : [];
+        const inkBytes = inkMap.get(pageHex);
+        const strokes = inkBytes ? parseMsJournalInkBlob(inkBytes) : [];
 
-      const imageBlocks: ImageBlock[] = [];
-      const attachRaster = (
-        ownerId: string,
-        x: number,
-        y: number,
-        width: number,
-        height: number
-      ) => {
-        const imgBytes = blobMap.get(`${ownerId}:0`) ?? blobMap.get(`${ownerId}:1`);
-        if (!imgBytes || (!isPngBytes(imgBytes) && !isJpegBytes(imgBytes))) return;
-        const mime = isPngBytes(imgBytes) ? 'image/png' : 'image/jpeg';
-        const assetId = `ink-img-${crypto.randomUUID()}`;
-        pendingAssets.push(makeAssetRecord(assetId, mime, `${ownerId}.png`, imgBytes));
-        imageBlocks.push({
-          id: `ib-${crypto.randomUUID()}`,
-          assetId,
-          x,
-          y,
-          width,
-          height,
-        });
-      };
-
-      for (const pImg of pdfImagesByPage.get(pageHex) ?? []) {
-        attachRaster(pImg.ownerId, pImg.x, pImg.y, pImg.width, pImg.height);
-      }
-      for (const obj of objectsByPage.get(pageHex) ?? []) {
-        attachRaster(obj.ownerId, obj.x, obj.y, obj.width, obj.height);
-      }
-
-      // Fallback: if page had no vector strokes and no embedded PDF/photo, attach ordinal 0 PNG snapshot
-      if (strokes.length === 0 && imageBlocks.length === 0) {
-        const previewPng = blobMap.get(`${pageHex}:0`);
-        if (previewPng && isPngBytes(previewPng)) {
-          const assetId = `ink-snap-${crypto.randomUUID()}`;
-          pendingAssets.push(
-            makeAssetRecord(assetId, 'image/png', `page-${pages.length + 1}.png`, previewPng)
-          );
+        const imageBlocks: ImageBlock[] = [];
+        const attachRaster = (
+          ownerId: string,
+          x: number,
+          y: number,
+          width: number,
+          height: number
+        ) => {
+          const imgBytes = readRasterBytes(ownerId);
+          if (!imgBytes || (!isPngBytes(imgBytes) && !isJpegBytes(imgBytes))) return;
+          const mime = isPngBytes(imgBytes) ? 'image/png' : 'image/jpeg';
+          const assetId = `ink-img-${crypto.randomUUID()}`;
+          pendingAssets.push(makeAssetRecord(assetId, mime, `${ownerId}.png`, imgBytes));
           imageBlocks.push({
             id: `ib-${crypto.randomUUID()}`,
             assetId,
-            x: 0,
-            y: 0,
-            width: 816,
-            height: 1056,
+            x,
+            y,
+            width,
+            height,
           });
+        };
+
+        for (const pImg of pdfImagesByPage.get(pageHex) ?? []) {
+          attachRaster(pImg.ownerId, pImg.x, pImg.y, pImg.width, pImg.height);
+        }
+        for (const obj of objectsByPage.get(pageHex) ?? []) {
+          attachRaster(obj.ownerId, obj.x, obj.y, obj.width, obj.height);
+        }
+
+        // Fallback: if page had no vector strokes and no embedded PDF/photo, attach ordinal 0 PNG snapshot
+        if (strokes.length === 0 && imageBlocks.length === 0) {
+          const previewPng = readRasterBytes(pageHex);
+          if (previewPng && isPngBytes(previewPng)) {
+            const assetId = `ink-snap-${crypto.randomUUID()}`;
+            pendingAssets.push(
+              makeAssetRecord(assetId, 'image/png', `page-${pages.length + 1}.png`, previewPng)
+            );
+            imageBlocks.push({
+              id: `ib-${crypto.randomUUID()}`,
+              assetId,
+              x: 0,
+              y: 0,
+              width: 816,
+              height: 1056,
+            });
+          }
+        }
+
+        let maxX = 816;
+        let maxY = 1056;
+        for (const s of strokes) {
+          if (s.bbox.maxX + 32 > maxX) maxX = Math.ceil(s.bbox.maxX + 32);
+          if (s.bbox.maxY + 48 > maxY) maxY = Math.ceil(s.bbox.maxY + 48);
+        }
+
+        pages.push({
+          id: `page-${crypto.randomUUID()}`,
+          width: Math.min(1400, maxX),
+          height: Math.min(2600, maxY),
+          template: mapJournalTemplate(pageTypeId, styleId),
+          lineSpacing: 32,
+          strokes,
+          textBlocks: [],
+          imageBlocks,
+        });
+
+        if (pages.length % 3 === 0) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
         }
       }
-
-      let maxX = 816;
-      let maxY = 1056;
-      for (const s of strokes) {
-        if (s.bbox.maxX + 32 > maxX) maxX = Math.ceil(s.bbox.maxX + 32);
-        if (s.bbox.maxY + 48 > maxY) maxY = Math.ceil(s.bbox.maxY + 48);
-      }
-
-      pages.push({
-        id: `page-${crypto.randomUUID()}`,
-        width: Math.min(1400, maxX),
-        height: Math.min(2600, maxY),
-        template: mapJournalTemplate(pageTypeId, styleId),
-        lineSpacing: 32,
-        strokes,
-        textBlocks: [],
-        imageBlocks,
-      });
-
-      if (pages.length % 3 === 0) {
-        await new Promise<void>((resolve) => setTimeout(resolve, 0));
-      }
+    } finally {
+      rasterStmt.free();
     }
 
     if (pages.length === 0) {
@@ -464,4 +483,83 @@ export async function importMsJournalInkBuffer(
   } finally {
     db.close();
   }
+}
+
+interface NativeInkPayload {
+  title: string;
+  coverColor: string;
+  defaultTemplate: PaperTemplate;
+  pages: {
+    width: number;
+    height: number;
+    template: PaperTemplate;
+    lineSpacing: number;
+    strokes: Stroke[];
+    imageBlocks: ImageBlock[];
+  }[];
+  assets: {
+    id: string;
+    mimeType: string;
+    name: string;
+    dataBase64: string;
+  }[];
+  omittedRasters: number;
+}
+
+function base64ToUint8Array(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+export async function importMsJournalInkFromTauriPath(
+  filePath: string
+): Promise<{ notebook: Notebook; omittedRasters: number }> {
+  const { invoke } = await import('@tauri-apps/api/core');
+  const payload = await invoke<NativeInkPayload>('import_ms_journal_ink_path', { path: filePath });
+
+  if (typeof indexedDB !== 'undefined' && payload.assets.length > 0) {
+    const records: AssetRecord[] = payload.assets.map((a) => ({
+      id: a.id,
+      mimeType: a.mimeType,
+      name: a.name,
+      blob: new Blob([base64ToUint8Array(a.dataBase64) as BlobPart], { type: a.mimeType }),
+      createdAt: Date.now(),
+    }));
+    await saveAssetsBatch(records);
+  }
+
+  const pages: Page[] = payload.pages.map((p) => ({
+    id: `page-${crypto.randomUUID()}`,
+    width: p.width,
+    height: p.height,
+    template: p.template,
+    lineSpacing: p.lineSpacing,
+    strokes: p.strokes,
+    textBlocks: [],
+    imageBlocks: p.imageBlocks,
+  }));
+
+  const now = Date.now();
+  const notebook: Notebook = {
+    id: `nb-${crypto.randomUUID()}`,
+    title: payload.title,
+    folderId: null,
+    tags: ['ms-journal'],
+    coverColor: payload.coverColor,
+    defaultTemplate: payload.defaultTemplate,
+    defaultPageSize: 'letter',
+    starred: false,
+    createdAt: now,
+    updatedAt: now,
+    pages,
+  };
+
+  return {
+    notebook,
+    omittedRasters: payload.omittedRasters,
+  };
 }

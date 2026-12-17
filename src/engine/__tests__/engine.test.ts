@@ -11,7 +11,7 @@ import {
 import { recognizeShape } from '../shapeRecognition';
 import { adaptInkColor } from '../smartColor';
 import { createStampStrokes } from '../stamps';
-import { buildStrokeOutline, computeBBox } from '../strokeRenderer';
+import { buildStrokeOutline, computeBBox, splitStrokeByEraser } from '../strokeRenderer';
 import { getTheme } from '../themes';
 import type { Page, Stroke, StrokePoint } from '../../types/note';
 
@@ -222,6 +222,89 @@ describe('InkFolio engine', () => {
         cursive.push([95 + i * 4, 100 + Math.sin(i * 0.7) * 7]);
       }
       expect(isScratchOutGesture(pts(cursive), [existing]).triggered).toBe(false);
+    });
+
+    it('ignores scribbling from highlighters or steeply tilted pencil shading', () => {
+      const scribble = pts([
+        [105, 85],
+        [130, 115],
+        [110, 88],
+        [140, 118],
+        [115, 90],
+        [150, 116],
+        [120, 88],
+        [155, 114],
+      ]);
+      expect(isScratchOutGesture(scribble, [existing], 'highlighter').triggered).toBe(false);
+
+      const tiltedPencil: StrokePoint[] = scribble.map((p) => ({ ...p, tiltX: 28, tiltY: 10 }));
+      expect(isScratchOutGesture(tiltedPencil, [existing], 'pencil').triggered).toBe(false);
+    });
+  });
+
+  describe('splitStrokeByEraser', () => {
+    it('splits a horizontal freehand stroke into two surviving segments when erased in the middle', () => {
+      const p = pts(Array.from({ length: 11 }, (_, i) => [100 + i * 20, 100]));
+      const stroke: Stroke = {
+        id: 'split-1',
+        tool: 'ballpoint',
+        color: '#18181b',
+        size: 3,
+        opacity: 1,
+        points: p,
+        bbox: computeBBox(p),
+      };
+
+      const split = splitStrokeByEraser(stroke, [{ x: 200, y: 100 }], 12);
+      expect(split).not.toBeNull();
+      expect(split?.length).toBe(2);
+      expect(split![0].bbox.maxX).toBeLessThan(200);
+      expect(split![1].bbox.minX).toBeGreaterThan(200);
+    });
+
+    it('shortens end or deletes completely when all points are erased, and splits ruler lines', () => {
+      const p = pts(Array.from({ length: 6 }, (_, i) => [100 + i * 15, 100]));
+      const stroke: Stroke = {
+        id: 'split-2',
+        tool: 'ballpoint',
+        color: '#18181b',
+        size: 3,
+        opacity: 1,
+        points: p,
+        bbox: computeBBox(p),
+      };
+      const shortened = splitStrokeByEraser(stroke, [{ x: 175, y: 100 }], 12);
+      expect(shortened).toHaveLength(1);
+
+      const erasedAll = splitStrokeByEraser(
+        stroke,
+        p.map((pt) => ({ x: pt.x, y: pt.y })),
+        12
+      );
+      expect(erasedAll).toEqual([]);
+
+      const rulerLine: Stroke = {
+        id: 'ruler-1',
+        tool: 'ballpoint',
+        color: '#18181b',
+        size: 3,
+        opacity: 1,
+        points: pts([
+          [100, 200],
+          [300, 200],
+        ]),
+        bbox: { minX: 90, minY: 190, maxX: 310, maxY: 210 },
+        shape: {
+          kind: 'line',
+          points: [
+            { x: 100, y: 200 },
+            { x: 300, y: 200 },
+          ],
+        },
+      };
+      const splitLine = splitStrokeByEraser(rulerLine, [{ x: 200, y: 200 }], 10);
+      expect(splitLine).not.toBeNull();
+      expect(splitLine?.length).toBe(2);
     });
   });
 

@@ -715,12 +715,12 @@ export const PageCanvas = memo(function PageCanvas({
     const pts = pendingErasePtsRef.current;
     if (pts.length === 0) return;
     pendingErasePtsRef.current = [];
-    const radius = eraserMode === 'partial' ? 6 : 14;
+    const radius = eraserMode === 'partial' ? 10 : 14;
     const erased = eraseStrokesAtPoints(
       page.id,
       pts,
       radius,
-      eraserMode === 'highlighter',
+      eraserMode,
       !drawingRef.current.erasedAnything
     );
     if (erased) {
@@ -1140,7 +1140,7 @@ export const PageCanvas = memo(function PageCanvas({
     if (mode === 'draw') {
       // Scratch-out gesture check (MS Journal signature feature)
       if (scratchOutEnabled && !snappedShape && !lockedRulerEdge) {
-        const scratch = isScratchOutGesture(points, page.strokes);
+        const scratch = isScratchOutGesture(points, page.strokes, tool);
         if (scratch.triggered) {
           eraseStrokesByIds(page.id, scratch.erasedIds);
           showToast(`Đã gạch xóa ${scratch.erasedIds.length} nét`);
