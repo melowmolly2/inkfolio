@@ -103,7 +103,7 @@ export function LandingPage() {
                   className="inline-flex h-11 items-center gap-2 rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white shadow-sm hover:bg-blue-700 active:scale-[0.98] transition-all whitespace-nowrap"
                 >
                   <DownloadSimple size={18} weight="bold" />
-                  <span>Tải cho Windows</span>
+                  <span>Tải bản Desktop</span>
                 </a>
                 <a
                   href={appUrl}
@@ -313,8 +313,8 @@ export function LandingPage() {
                 Sẵn sàng trải nghiệm InkFolio ngay hôm nay
               </h2>
               <p className="text-base text-zinc-300 leading-relaxed">
-                Cài đặt bản Windows Tauri v2 siêu nhẹ hoặc mở trực tiếp phiên bản Web ngay trên
-                trình duyệt của bạn.
+                Cài đặt bản Desktop siêu nhẹ cho Windows, macOS và Linux (Tauri v2) hoặc mở trực
+                tiếp phiên bản Web ngay trên trình duyệt của bạn.
               </p>
               <div className="flex flex-wrap items-center gap-3 pt-2">
                 <a
@@ -324,7 +324,7 @@ export function LandingPage() {
                   className="inline-flex h-11 items-center gap-2 rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white hover:bg-blue-500 active:scale-[0.98] transition-all whitespace-nowrap"
                 >
                   <DownloadSimple size={18} weight="bold" />
-                  <span>Tải cho Windows</span>
+                  <span>Tải bản Desktop</span>
                 </a>
                 <a
                   href={appUrl}

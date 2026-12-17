@@ -1,11 +1,13 @@
-const CACHE_NAME = 'inkfolio-static-v3';
+const CACHE_NAME = 'inkfolio-static-v4';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then((cache) => cache.addAll(['./', './manifest.webmanifest', './icon.svg', './icon.png']))
+      .then((cache) =>
+        cache.addAll(['./', './app/', './manifest.webmanifest', './icon.svg', './icon.png'])
+      )
       .catch(() => {})
   );
 });

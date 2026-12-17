@@ -464,7 +464,7 @@ export function PageCanvas({
     }
   };
 
-    const renderLaserLoop = useCallback(() => {
+  const renderLaserLoop = useCallback(function tick() {
     const canvas = activeCanvasRef.current;
     if (!canvas) {
       laserRafRef.current = null;
@@ -517,7 +517,7 @@ export function PageCanvas({
     }
 
     if (pts.length > 0 || (drawingRef.current.active && drawingRef.current.mode === 'laser')) {
-      laserRafRef.current = window.requestAnimationFrame(renderLaserLoop);
+      laserRafRef.current = window.requestAnimationFrame(tick);
     } else {
       laserRafRef.current = null;
     }

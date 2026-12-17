@@ -41,7 +41,7 @@ export function renderMarkdownWithMath(raw: string): string {
       throwOnError: false,
       strict: false,
     });
-    sanitized = sanitized.replaceAll(item.token, rendered);
+    sanitized = sanitized.replaceAll(item.token, () => rendered);
   }
 
   return sanitized;

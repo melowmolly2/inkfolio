@@ -267,6 +267,13 @@ describe('InkFolio engine', () => {
       expect(html).toContain('katex');
       expect(html).toContain('katex-display');
     });
+
+    it('does not corrupt KaTeX output containing special replacement patterns like $$', () => {
+      const html = renderMarkdownWithMath('$$\\text{\\$\\$}$$');
+      expect(html).toContain('katex-display');
+      expect(html).toContain('>$$<');
+      expect(html).not.toContain('INKFOLIOMATHBLOCK');
+    });
   });
 
   describe('themes, spacing presets, and pressure toggle', () => {

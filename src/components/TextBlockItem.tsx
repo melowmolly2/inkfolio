@@ -34,9 +34,10 @@ export function TextBlockItem({
   const [draft, setDraft] = useState(block.content);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
-  useEffect(() => {
+  const startEditing = () => {
     setDraft(block.content);
-  }, [block.content]);
+    setEditing(true);
+  };
 
   useEffect(() => {
     if (editing) {
@@ -144,7 +145,7 @@ export function TextBlockItem({
       onPointerDown={(e) => e.stopPropagation()}
       onDoubleClick={(e) => {
         e.stopPropagation();
-        setEditing(true);
+        startEditing();
       }}
       style={{
         left: block.x * zoom,
@@ -265,7 +266,7 @@ export function TextBlockItem({
         ) : (
           <button
             type="button"
-            onClick={() => setEditing(true)}
+            onClick={startEditing}
             title="Chỉnh sửa Markdown / Toán"
             className="p-0.5 text-zinc-500 hover:text-blue-600 dark:text-zinc-300"
           >

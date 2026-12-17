@@ -12,6 +12,8 @@ const HOST = '127.0.0.1';
 const PORT = 41735;
 const APP_URL = `http://${HOST}:${PORT}/app/`;
 const HEALTH_URL = `http://${HOST}:${PORT}/manifest.webmanifest`;
+const ALLOWED_HOSTS = new Set([`${HOST}:${PORT}`, `localhost:${PORT}`]);
+const ALLOWED_ORIGINS = new Set([`http://${HOST}:${PORT}`, `http://localhost:${PORT}`]);
 const NO_OPEN = process.argv.includes('--no-open');
 const MAX_JSON_BODY_BYTES = 50 * 1024 * 1024; // 50MB
 
@@ -25,6 +27,7 @@ const MIME_TYPES = {
   '.ico': 'image/x-icon',
   '.json': 'application/json; charset=utf-8',
   '.webmanifest': 'application/manifest+json; charset=utf-8',
+  '.wasm': 'application/wasm',
   '.woff': 'font/woff',
   '.woff2': 'font/woff2',
   '.ttf': 'font/ttf',
@@ -130,10 +133,49 @@ if ($result -eq [System.Windows.Forms.DialogResult]::OK -and $dlg.SelectedPath) 
   });
 }
 
-async function handleApiRequest(req, res, urlPath) {
-  // Only allow requests from localhost
+function isAllowedLocalRequest(req) {
   const remote = req.socket.remoteAddress || '';
   if (remote && remote !== '127.0.0.1' && remote !== '::1' && remote !== '::ffff:127.0.0.1') {
+    return false;
+  }
+
+  const host = String(req.headers.host || '').toLowerCase();
+  if (host && !ALLOWED_HOSTS.has(host)) {
+    return false;
+  }
+
+  const origin = req.headers.origin;
+  if (origin && !ALLOWED_ORIGINS.has(String(origin).toLowerCase())) {
+    return false;
+  }
+
+  const fetchSite = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+  if (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none') {
+    return false;
+  }
+
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    const hasValidOrigin = Boolean(origin && ALLOWED_ORIGINS.has(String(origin).toLowerCase()));
+    const referer = String(req.headers.referer || '').toLowerCase();
+    const hasValidReferer = Array.from(ALLOWED_ORIGINS).some((allowed) =>
+      referer.startsWith(`${allowed}/`)
+    );
+    if (!hasValidOrigin && !hasValidReferer) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+function isJsonContentType(req) {
+  return String(req.headers['content-type'] || '')
+    .toLowerCase()
+    .includes('application/json');
+}
+
+async function handleApiRequest(req, res, urlPath) {
+  if (!isAllowedLocalRequest(req)) {
     sendJson(res, 403, { ok: false, error: 'Forbidden' });
     return true;
   }
@@ -165,6 +207,10 @@ async function handleApiRequest(req, res, urlPath) {
   }
 
   if (req.method === 'POST' && urlPath === '/api/local-sync/set-folder') {
+    if (!isJsonContentType(req)) {
+      sendJson(res, 415, { ok: false, error: 'Content-Type must be application/json' });
+      return true;
+    }
     try {
       const body = await readJsonBody(req);
       const syncDir = typeof body?.syncDir === 'string' ? body.syncDir.trim() : '';
@@ -187,6 +233,10 @@ async function handleApiRequest(req, res, urlPath) {
   }
 
   if (req.method === 'POST' && urlPath === '/api/local-sync/sync-notebook') {
+    if (!isJsonContentType(req)) {
+      sendJson(res, 415, { ok: false, error: 'Content-Type must be application/json' });
+      return true;
+    }
     try {
       const cfg = readSyncConfig();
       if (!cfg.syncDir) {
@@ -310,19 +360,32 @@ function startStaticServer() {
       return;
     }
 
-    let relPath = decodeURIComponent(urlPath === '/' ? '/index.html' : urlPath);
+    let relPath;
+    try {
+      relPath = decodeURIComponent(urlPath === '/' ? '/index.html' : urlPath);
+    } catch {
+      res.writeHead(400);
+      res.end('Bad Request');
+      return;
+    }
     relPath = relPath.replace(/^\/+/, '');
     let filePath = path.resolve(DIST_DIR, relPath);
 
     // Prevent path traversal outside DIST_DIR
-    if (!filePath.startsWith(DIST_DIR)) {
+    if (filePath !== DIST_DIR && !filePath.startsWith(DIST_DIR + path.sep)) {
       res.writeHead(403);
       res.end('Forbidden');
       return;
     }
 
-    if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
-      filePath = path.join(DIST_DIR, 'index.html');
+    if (fs.existsSync(filePath) && fs.statSync(filePath).isDirectory()) {
+      const dirIndex = path.join(filePath, 'index.html');
+      filePath = fs.existsSync(dirIndex) ? dirIndex : path.join(DIST_DIR, 'index.html');
+    } else if (!fs.existsSync(filePath)) {
+      filePath =
+        urlPath === '/app' || urlPath.startsWith('/app/')
+          ? path.join(DIST_DIR, 'app', 'index.html')
+          : path.join(DIST_DIR, 'index.html');
     }
 
     const ext = path.extname(filePath).toLowerCase();

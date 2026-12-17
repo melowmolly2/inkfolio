@@ -486,7 +486,10 @@ export function FloatingToolbar() {
           <button
             type="button"
             disabled={!activePage}
-            onClick={() => setStampsOpen((v) => !v)}
+            onClick={() => {
+              setSettingsOpen(false);
+              setStampsOpen((v) => !v);
+            }}
             title="Chèn hệ trục & hình học nhanh"
             className={`flex h-9 w-9 items-center justify-center rounded-xl transition-colors disabled:opacity-40 ${
               stampsOpen
@@ -515,7 +518,10 @@ export function FloatingToolbar() {
           </button>
           <button
             type="button"
-            onClick={() => setSettingsOpen((v) => !v)}
+            onClick={() => {
+              setStampsOpen(false);
+              setSettingsOpen((v) => !v);
+            }}
             title="Cài đặt cử chỉ & Mẫu giấy"
             className={`flex h-9 w-9 items-center justify-center rounded-xl transition-colors ${
               settingsOpen

@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import { ArrowsClockwise, X } from '@phosphor-icons/react';
 import { RULER_HEIGHT, snapRulerAngle } from '../engine/ruler';
 import { useAppStore } from '../store/useAppStore';
@@ -11,6 +11,7 @@ interface Props {
 
 export function RulerOverlay({ zoom, pageWidth, pageHeight }: Props) {
   const { ruler, updateRuler, toggleRuler, darkMode } = useAppStore();
+  const rulerRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{
     type: 'move' | 'rotate';
     startX: number;
@@ -20,6 +21,22 @@ export function RulerOverlay({ zoom, pageWidth, pageHeight }: Props) {
     origAngle: number;
     startPtrAngle: number;
   } | null>(null);
+
+  useEffect(() => {
+    const el = rulerRef.current;
+    if (!el || !ruler.visible) return;
+    const handleWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const step = e.deltaY > 0 ? 1 : -1;
+      const curAngle = useAppStore.getState().ruler.angle;
+      const { angle } = snapRulerAngle(curAngle + step * 2, 1.5);
+      updateRuler({ angle });
+    };
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    return () => el.removeEventListener('wheel', handleWheel);
+  }, [ruler.visible, updateRuler]);
 
   if (!ruler.visible) return null;
 
@@ -97,23 +114,15 @@ export function RulerOverlay({ zoom, pageWidth, pageHeight }: Props) {
     }
   };
 
-  const onWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    if (e.ctrlKey || e.metaKey) return;
-    e.stopPropagation();
-    const step = e.deltaY > 0 ? 1 : -1;
-    const { angle } = snapRulerAngle(ruler.angle + step * 2, 1.5);
-    updateRuler({ angle });
-  };
-
   const ticks = Math.floor(ruler.length / 10);
 
   return (
     <div
+      ref={rulerRef}
       onPointerDown={onMovePointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerUp}
-      onWheel={onWheel}
       style={{
         left: leftPx,
         top: topPx,

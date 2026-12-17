@@ -261,6 +261,21 @@ export async function exportPageToSVG(
         elements.push(
           `<polyline points="${ptsAttr}" fill="none" stroke="${color}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" opacity="${opacity}" />`
         );
+        if (s.kind === 'arrow') {
+          const p1 = s.points[s.points.length - 2];
+          const p2 = s.points[s.points.length - 1];
+          const angle = Math.atan2(p2.y - p1.y, p2.x - p1.x);
+          const headLen = Math.max(11, sw * 4.2);
+          const spread = Math.PI / 6.5;
+          const ax = p2.x - headLen * Math.cos(angle - spread);
+          const ay = p2.y - headLen * Math.sin(angle - spread);
+          const bx = p2.x - headLen * Math.cos(angle + spread);
+          const by = p2.y - headLen * Math.sin(angle + spread);
+          const headPts = `${ax.toFixed(1)},${ay.toFixed(1)} ${p2.x.toFixed(1)},${p2.y.toFixed(1)} ${bx.toFixed(1)},${by.toFixed(1)}`;
+          elements.push(
+            `<polyline points="${headPts}" fill="none" stroke="${color}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" opacity="${opacity}" />`
+          );
+        }
       }
       continue;
     }

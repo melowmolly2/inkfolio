@@ -11,18 +11,45 @@ permissions:
 
 jobs:
   publish-tauri:
-    name: Build & Publish Windows Installer
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-latest
+            rust_target: x86_64-pc-windows-msvc
+            args: '--bundles nsis'
+          - platform: macos-latest
+            rust_target: aarch64-apple-darwin
+            args: '--target aarch64-apple-darwin --bundles dmg'
+          - platform: macos-latest
+            rust_target: x86_64-apple-darwin
+            args: '--target x86_64-apple-darwin --bundles dmg'
+          - platform: ubuntu-22.04
+            rust_target: x86_64-unknown-linux-gnu
+            args: '--bundles appimage,deb'
+
+    name: Build & Publish (${{ matrix.rust_target }})
+    runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
+
+      - name: Install Linux system dependencies
+        if: startsWith(matrix.platform, 'ubuntu')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libxdo-dev
+
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+
       - run: npm ci
       - uses: tauri-apps/tauri-action@v0
         env:
@@ -30,6 +57,11 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: 'InkFolio v__VERSION__'
-          releaseBody: 'Bản phát hành chính thức InkFolio cho Windows (Tauri v2 + WebView2).'
+          releaseBody: |
+            Bản phát hành đa nền tảng chính thức của **InkFolio** (Tauri v2):
+            - **Windows**: `InkFolio_*_x64-setup.exe` (NSIS installer) — nếu SmartScreen hiện cảnh báo, chọn **More info → Run anyway**.
+            - **macOS (Apple Silicon & Intel)**: `InkFolio_*_aarch64.dmg` / `InkFolio_*_x64.dmg` — mở lần đầu bằng chuột phải → **Open** (hoặc `xattr -cr /Applications/InkFolio.app`).
+            - **Linux**: `InkFolio_*_amd64.AppImage` và `.deb`.
           releaseDraft: false
           prerelease: false
+          args: ${{ matrix.args }}
