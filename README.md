@@ -4,157 +4,164 @@
 
 # InkFolio
 
-**Ứng dụng ghi chú viết tay nhẹ, mượt và thông minh — chạy offline trên Windows, macOS, Linux và Trình duyệt**
+**A lightweight, ultra-responsive, offline-first handwriting notebook for Windows, macOS, Linux, and the Web**
 
-Lấy cảm hứng từ **Microsoft Journal**, kết hợp sức mạnh của **GoodNotes**, **OneNote** và **Obsidian**
+Inspired by **Microsoft Journal**, enriched with modern workflows from **GoodNotes**, **OneNote**, and **Obsidian**
 
-[![Release](https://img.shields.io/github/v/release/melowmolly2/inkfolio?color=2563eb&label=Release&style=flat-square)](https://github.com/melowmolly2/inkfolio/releases)
-[![CI](https://img.shields.io/github/actions/workflow/status/melowmolly2/inkfolio/ci.yml?branch=main&label=CI&style=flat-square)](https://github.com/melowmolly2/inkfolio/actions/workflows/ci.yml)
-[![Pages](https://img.shields.io/github/actions/workflow/status/melowmolly2/inkfolio/pages.yml?branch=main&label=Web%20Deploy&style=flat-square)](https://github.com/melowmolly2/inkfolio/actions/workflows/pages.yml)
-[![Platforms](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Web-0f172a?style=flat-square)](#-t%E1%BA%A3i-v%E1%BB%81--c%C3%A0i-%C4%91%E1%BA%B7t)
+<p>
+  <b>English</b>
+  &nbsp;·&nbsp;
+  <a href="./README.vi.md">Tiếng Việt</a>
+</p>
+
+[![CI](https://github.com/melowmolly2/inkfolio/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/melowmolly2/inkfolio/actions/workflows/ci.yml)
+[![Release Desktop App](https://github.com/melowmolly2/inkfolio/actions/workflows/release.yml/badge.svg)](https://github.com/melowmolly2/inkfolio/actions/workflows/release.yml)
+[![Deploy Website](https://github.com/melowmolly2/inkfolio/actions/workflows/pages.yml/badge.svg?branch=main)](https://github.com/melowmolly2/inkfolio/actions/workflows/pages.yml)
+[![Version](https://img.shields.io/badge/Version-v1.0.0-2563eb?style=flat-square)](https://github.com/melowmolly2/inkfolio/releases/latest)
+[![Platforms](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Web-0f172a?style=flat-square)](#-download--installation)
 [![Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8DB?style=flat-square&logo=tauri&logoColor=white)](https://v2.tauri.app/)
 [![React 19](https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-Strict-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 
 <p>
-  <a href="https://melowmolly2.github.io/inkfolio/app/"><b>Mở bản Web</b></a>
+  <a href="https://melowmolly2.github.io/inkfolio/app/"><b>Launch Web App</b></a>
   &nbsp;·&nbsp;
-  <a href="https://melowmolly2.github.io/inkfolio/">Trang giới thiệu</a>
+  <a href="https://melowmolly2.github.io/inkfolio/">Product Website</a>
   &nbsp;·&nbsp;
-  <a href="https://github.com/melowmolly2/inkfolio/releases/latest"><b>Tải bản Desktop</b></a>
+  <a href="https://github.com/melowmolly2/inkfolio/releases/latest"><b>Download Desktop</b></a>
   &nbsp;·&nbsp;
-  <a href="https://github.com/melowmolly2/inkfolio/issues">Báo lỗi &amp; Đề xuất</a>
+  <a href="https://github.com/melowmolly2/inkfolio/issues">Issues &amp; Feedback</a>
 </p>
 
 <br />
 
-<img src="./public/images/hero-stylus.png" alt="Không gian viết tay trên máy tính bảng với bút stylus của InkFolio" width="100%" />
+<img src="./public/images/hero-stylus.png" alt="InkFolio handwriting workspace with a stylus on tablet" width="100%" />
 
 </div>
 
 ---
 
-## Tại sao chọn InkFolio?
+## Why InkFolio?
 
-> **Nhanh như mở sổ giấy, thông minh như không gian học tập số.**  
-> InkFolio không yêu cầu tài khoản, không đẩy ghi chú lên đám mây lạ, khởi động tức thì với bộ cài Tauri v2 siêu nhẹ (~5.7 MB trên Windows) và render nét mực 60+ FPS qua HTML5 Canvas.
+> **As immediate as opening a paper notebook, as capable as a digital study desk.**  
+> No mandatory sign-in, no third-party cloud lock-in, instant startup in a tiny Tauri v2 desktop shell (~5.7 MB Windows installer), and 60+ FPS `Path2D`-cached HTML5 Canvas rendering built to stay fast even on dense multi-page `.ink` notebooks.
 
-| Trải nghiệm cốt lõi | InkFolio mang lại |
+| Core Experience | What InkFolio Delivers |
 | :--- | :--- |
-| **Cảm giác viết tự nhiên** | `getCoalescedEvents()`, lực nhấn & độ nghiêng stylus, bật/tắt lực nhấn tức thì, nút tẩy đuôi bút |
-| **Cử chỉ không chạm nút** | **Gạch xóa (Scratch-out)**, **Giữ tay nắn hình (Hold-to-Shape)**, **Chống tỳ tay (Palm Rejection)** |
-| **Học tập & Giảng dạy** | **Thước kẻ thẳng (`R`)**, **Bút Laser (`K`)**, **Tem trục `Oxy` / `Oxyz` / Lượng giác**, **Khung Toán KaTeX & Code Monospace** |
-| **Dữ liệu là của bạn** | 100% Offline-first qua IndexedDB + tự động đồng bộ thư mục local (OneDrive, Obsidian vault) |
+| **Natural Pen Physics** | Coalesced 240Hz pointer input (`getCoalescedEvents`), stylus pressure &amp; tilt, instant pressure toggle, tail-eraser button support |
+| **Zero-Friction Gestures** | **Scratch-out** to erase, **Hold-to-Shape** geometry snapping, and **Smart Palm Rejection** (pen draws, touch scrolls &amp; pinches) |
+| **Study &amp; Presentation** | **Interactive Ruler (`R`)** with edge-locking, **Laser Pointer (`K`)**, **1-click Math/Geometry Stamps**, **KaTeX Math &amp; Monospace Code blocks** |
+| **Local-First Ownership** | Offline IndexedDB persistence + automatic dual sync (`.inkfolio.json` + `.md`) to any local folder (OneDrive, Obsidian vault) |
 
 ---
 
-## Tính năng nổi bật
+## Key Features
 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h3>1. Viết tay Stylus &amp; Cử chỉ thông minh</h3>
+      <h3>1. Stylus Ink &amp; Smart Gestures</h3>
       <ul>
-        <li><b>4 loại ngòi bút:</b> Bút bi, Bút máy, Bút chì, Dạ quang với đường nét mượt qua <code>perfect-freehand</code>.</li>
-        <li><b>Gạch xóa (Scratch-out):</b> Quệt qua lại &ge; 3 nhịp trên nét cũ để xóa ngay không cần đổi công cụ.</li>
-        <li><b>Giữ tay nắn hình:</b> Vẽ đường thẳng, mũi tên, tròn, elip, tam giác, chữ nhật rồi giữ nhẹ ~0.42s để tự nắn chuẩn hình học.</li>
-        <li><b>Chống tỳ tay thông minh:</b> Bút tự động vẽ, ngón tay chỉ cuộn và chụm 2 ngón phóng to/thu nhỏ; tùy chọn bật/tắt lực nhấn bút.</li>
+        <li><b>4 Expressive Pen Tools:</b> Ballpoint, Fountain, Pencil, and Highlighter powered by <code>perfect-freehand</code> outlines and <code>Path2D</code> caching.</li>
+        <li><b>Scratch-out Gesture:</b> Scribble back and forth (&ge; 3 passes) over existing ink to erase it without switching tools.</li>
+        <li><b>Hold-to-Shape:</b> Draw a line, arrow, circle, ellipse, triangle, or rectangle and pause ~0.42s to snap it into clean geometry.</li>
+        <li><b>Smart Palm Rejection:</b> Stylus draws immediately with <code>touch-action: none</code> while fingers smoothly pan or pinch-zoom; pressure sensitivity can be toggled anytime.</li>
       </ul>
     </td>
     <td width="50%" valign="top">
-      <h3>2. Công cụ Học thuật &amp; Trình chiếu</h3>
+      <h3>2. Academic &amp; Teaching Toolkit</h3>
       <ul>
-        <li><b>Thước kẻ thẳng tương tác (<code>R</code>):</b> Kéo, cuộn chuột xoay góc (snap <code>0°</code>, <code>±30°</code>, <code>±45°</code>, <code>±60°</code>, <code>±90°</code>), đưa bút sát mép để kẻ thẳng tắp.</li>
-        <li><b>Bút Laser trình chiếu (<code>K</code>):</b> Vệt sáng đỏ tự mờ dần sau ~0.9s, lý tưởng khi giảng bài hoặc chia sẻ màn hình.</li>
-        <li><b>Tem hình học 1 chạm:</b> Chèn tức thì <b>Hệ trục Oxy</b>, <b>Trục số</b>, <b>Không gian Oxyz</b>, <b>Đường tròn lượng giác</b>.</li>
-        <li><b>Dải Pen Presets &amp; Tẩy dạ quang:</b> Chuyển nhanh cấu hình bút yêu thích chỉ 1 chạm; tẩy chế độ <b>Chỉ dạ quang</b> giữ nguyên chữ bên dưới.</li>
+        <li><b>Interactive Ruler (<code>R</code>):</b> Drag anywhere, scroll to rotate cleanly with angle snapping (<code>0°</code>, <code>±30°</code>, <code>±45°</code>, <code>±60°</code>, <code>±90°</code>), and snap pen strokes straight along either edge.</li>
+        <li><b>Laser Pointer (<code>K</code>):</b> Glowing presentation trail that fades away smoothly after ~0.9s without cluttering your notes.</li>
+        <li><b>1-Click Geometry Stamps:</b> Drop instant <b>Oxy axes</b>, <b>Number Line</b>, <b>3D Oxyz</b> axes, or a <b>Unit Circle</b> onto any page.</li>
+        <li><b>1-Tap Pen Presets &amp; Highlighter Eraser:</b> Save custom pen/color/size favorites above the dock, plus a dedicated <b>Highlighter-only</b> eraser mode.</li>
       </ul>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>3. Giấy · PDF · Markdown, KaTeX &amp; Code</h3>
+      <h3>3. Paper · PDF · Markdown, KaTeX &amp; Code</h3>
       <ul>
-        <li><b>5 mẫu giấy tùy chỉnh:</b> Trắng trơn, Kẻ ngang, Ô vuông, Chấm bi, Cornell Notes với 3 cỡ dòng <b>Nhỏ / Vừa / To</b> và tự thêm trang khi viết xuống cuối.</li>
-        <li><b>Ghi chú trực tiếp lên PDF:</b> Nhập file PDF nhiều trang để viết tay, tô sáng và xuất ngược thành PDF mới.</li>
-        <li><b>Khung văn bản đa năng:</b> Hỗ trợ Markdown, công thức Toán <b>KaTeX</b> (<code>$...$</code>, <code>$$...$$</code>), khối code và chuyển nhanh phông <b>Sans / Mono / Serif</b>.</li>
+        <li><b>5 Custom Paper Templates:</b> Blank, Ruled, Grid, Dot Grid, and Cornell Notes with <b>Small / Medium / Large</b> line spacing and auto-append at page bottom.</li>
+        <li><b>PDF Annotation:</b> Import multi-page PDFs, handwrite or highlight directly on pages, and export back to PDF.</li>
+        <li><b>Rich Text Blocks:</b> Full Markdown, inline &amp; block <b>KaTeX</b> formulas (<code>$...$</code>, <code>$$...$$</code>), fenced code snippets, and <b>Sans / Mono / Serif</b> font switching.</li>
       </ul>
     </td>
     <td width="50%" valign="top">
-      <h3>4. Quản lý trang, Theme &amp; Tương thích chéo</h3>
+      <h3>4. Page Overview, Themes &amp; Fluid Zoom</h3>
       <ul>
-        <li><b>Tổng quan trang (<code>Ctrl+G</code>):</b> Xem lưới thu nhỏ vector toàn bộ trang, đánh dấu sao (Bookmark), sắp xếp thứ tự, nhân đôi hoặc nhảy trang nhanh.</li>
-        <li><b>Zoom mượt theo con trỏ:</b> Giữ <code>Ctrl + Scroll</code> hoặc chụm 2 ngón trên trackpad, hỗ trợ toàn màn hình (<code>F11</code>).</li>
-        <li><b>Giao diện thông minh:</b> <b>Light</b>, <b>Sepia</b>, <b>Dark</b>, <b>Dracula</b>, <b>Monokai</b>, <b>Nord</b> với mực tự thích ứng độ tương phản.</li>
+        <li><b>Page Overview (<code>Ctrl+G</code>):</b> Miniature vector thumbnail grid to jump between pages, filter bookmarked pages, reorder, duplicate, or delete.</li>
+        <li><b>Cursor-Centered Smooth Zoom:</b> <code>Ctrl + Scroll</code> or two-finger trackpad pinch zooms smoothly around the pointer; distraction-free fullscreen via <code>F11</code>.</li>
+        <li><b>Smart Themes:</b> <b>Light</b>, <b>Sepia</b>, <b>Dark</b>, <b>Dracula</b>, <b>Monokai</b>, and <b>Nord</b> with automatic ink contrast adaptation.</li>
       </ul>
     </td>
   </tr>
 </table>
 
 <div align="center">
-  <img src="./public/images/pdf-math-showcase.png" alt="InkFolio chú thích PDF, công thức toán học và sơ đồ" width="100%" />
+  <img src="./public/images/pdf-math-showcase.png" alt="InkFolio PDF annotation, KaTeX math formulas, and diagrams" width="100%" />
 </div>
 
 ---
 
-## Định dạng Nhập &amp; Xuất hỗ trợ
+## Import &amp; Export Formats
 
-| Định dạng | Phần mở rộng | Nhập (Import) | Xuất (Export) | Ghi chú |
+| Format | Extension | Import | Export | Notes |
 | :--- | :---: | :---: | :---: | :--- |
-| **InkFolio Native** | `.inkfolio.json` | ✅ | ✅ | Bảo toàn toàn bộ nét, hình khối, văn bản, ảnh, bookmark |
-| **Microsoft Journal** | `.ink` | ✅ | — | Giải mã SQLite vector gốc, lực nhấn, màu bút, dạ quang, trang PDF/ảnh đính kèm |
-| **Xournal++** | `.xopp` / `.xoj` | ✅ | ✅ | Đọc/ghi XML nén GZip gồm nét mực, chữ và nền trang |
-| **Excalidraw** | `.excalidraw` | ✅ | ✅ | Chuyển đổi nét tự do &amp; hình học cơ bản hai chiều |
-| **W3C InkML** | `.inkml` | ✅ | ✅ | Chuẩn mực số XML đa nền tảng (`pressure`, tọa độ chuẩn hóa) |
-| **PDF tài liệu** | `.pdf` | ✅ | ✅ | Nhập để chú thích hoặc xuất toàn bộ sổ thành PDF nhiều trang |
-| **Hình ảnh &amp; Vector** | `.png` / `.svg` | Ảnh chèn vào trang | ✅ | Hỗ trợ SVG giữ nguyên font `Sans` / `Mono` / `Serif` và mũi tên |
-| **Markdown Sync** | `.md` | — | Tự động | Xuất song song sang thư mục local (Obsidian / OneDrive) |
+| **InkFolio Native** | `.inkfolio.json` | ✅ | ✅ | Lossless backup of strokes, shapes, text blocks, images, bookmarks |
+| **Microsoft Journal** | `.ink` | ✅ | — | Decodes raw SQLite ink payloads (`pressure`, colors, highlighter) &amp; embedded PDF/image pages with point thinning |
+| **Xournal++** | `.xopp` / `.xoj` | ✅ | ✅ | Reads and writes GZip-compressed XML strokes, text, and paper templates |
+| **Excalidraw** | `.excalidraw` | ✅ | ✅ | Bidirectional freehand strokes and basic geometric primitives |
+| **W3C InkML** | `.inkml` | ✅ | ✅ | Cross-platform XML digital ink interchange (`X`, `Y`, `F` pressure channels) |
+| **PDF Documents** | `.pdf` | ✅ | ✅ | Import as annotatable pages or export notebooks as multi-page PDFs |
+| **Raster &amp; Vector** | `.png` / `.svg` | Image insert | ✅ | High-DPI PNG &amp; clean SVG preserving `Sans` / `Mono` / `Serif` fonts and arrowheads |
+| **Markdown Folder Sync** | `.md` | — | Auto-sync | Continuous export to a chosen local folder (Obsidian / OneDrive) |
 
 ---
 
 <details>
-<summary><b>Bảng phím tắt nhanh (Nhấp để mở rộng)</b></summary>
+<summary><b>Keyboard Shortcuts Reference (Click to expand)</b></summary>
 
 <br />
 
-| Phím tắt | Chức năng | Phím tắt | Chức năng |
+| Shortcut | Action | Shortcut | Action |
 | :---: | :--- | :---: | :--- |
-| `P` | Bút bi | `R` | Bật / Ẩn Thước kẻ thẳng |
-| `H` | Bút Dạ quang | `K` | Bút Laser trình chiếu |
-| `E` | Tẩy (Nét / Vùng / Chỉ dạ quang) | `F11` | Chế độ Toàn màn hình |
-| `L` | Khoanh vùng Lasso | `Ctrl + G` | Mở Tổng quan trang |
-| `T` | Tạo khung Văn bản / Toán / Code | `Ctrl + K` | Tìm kiếm toàn sổ |
-| `Space + Kéo` | Kéo di chuyển trang | `Ctrl + Scroll` | Zoom tại vị trí con trỏ |
-| `Ctrl + Z / Y` | Hoàn tác / Làm lại | `Ctrl + \` | Ẩn / Hiện thanh bên |
+| `P` | Ballpoint Pen | `R` | Toggle Interactive Ruler |
+| `H` | Highlighter | `K` | Laser Pointer |
+| `E` | Eraser (Stroke / Partial / Highlighter-only) | `F11` | Toggle Fullscreen Focus Mode |
+| `L` | Lasso Selection | `Ctrl + G` | Open Page Overview Grid |
+| `T` | Insert Text / Math / Code Block | `Ctrl + K` | Search Across Notebooks |
+| `Space + Drag` | Pan Canvas | `Ctrl + Scroll` | Zoom at Cursor Position |
+| `Ctrl + Z / Y` | Undo / Redo | `Ctrl + \` | Toggle Sidebar |
 
 </details>
 
 ---
 
-## Tải về &amp; Cài đặt
+## Download &amp; Installation
 
-Tải bản cài đặt mới nhất tại [**GitHub Releases**](https://github.com/melowmolly2/inkfolio/releases/latest) hoặc dùng trực tiếp trên trình duyệt tại [**InkFolio Web App**](https://melowmolly2.github.io/inkfolio/app/):
+Download the latest installer from [**GitHub Releases**](https://github.com/melowmolly2/inkfolio/releases/latest) or run InkFolio directly in your browser via [**InkFolio Web App**](https://melowmolly2.github.io/inkfolio/app/):
 
-| Nền tảng | Tệp phát hành | Cách sử dụng |
+| Platform | Release Asset | Install Notes |
 | :--- | :--- | :--- |
-| **Windows (x64)** | `InkFolio_*_x64-setup.exe` | Chạy file cài đặt NSIS để thêm shortcut Start Menu &amp; Desktop |
-| **macOS (Apple Silicon / Intel)** | `InkFolio_*_aarch64.dmg` / `_x64.dmg` | Mở `.dmg` và kéo **InkFolio** vào thư mục `Applications` |
-| **Linux (x64)** | `.AppImage` / `.deb` | Cấp quyền chạy (`chmod +x *.AppImage`) hoặc cài qua `sudo apt install ./InkFolio*.deb` |
-| **Web / PWA** | Trình duyệt hiện đại | Truy cập `/app/` và chọn **Install App** trên Chrome/Edge để dùng offline |
+| **Windows (x64)** | `InkFolio_*_x64-setup.exe` | Standard NSIS installer adding Desktop &amp; Start Menu shortcuts |
+| **macOS (Apple Silicon &amp; Intel)** | `InkFolio_*_aarch64.dmg` / `_x64.dmg` | Open the `.dmg` and drag **InkFolio** into `Applications` |
+| **Linux (x64)** | `.AppImage` / `.deb` | `chmod +x *.AppImage` to run portable, or `sudo apt install ./InkFolio*.deb` |
+| **Web / PWA** | Modern browsers | Open `/app/` and click **Install App** in Chrome or Edge for offline use |
 
 > [!NOTE]
-> Vì đây là dự án mã nguồn mở chưa mua chứng chỉ ký số thương mại:
-> - **Windows SmartScreen:** Nếu thấy cảnh báo *"Windows protected your PC"*, chọn **More info &rarr; Run anyway**.
-> - **macOS Gatekeeper:** Lần mở đầu tiên bấm **chuột phải &rarr; Open** (hoặc chạy `xattr -cr /Applications/InkFolio.app`).
+> As an unsigned open-source desktop build:
+> - **Windows SmartScreen:** If prompted with *"Windows protected your PC"*, click **More info &rarr; Run anyway**.
+> - **macOS Gatekeeper:** On first launch, **Right-click &rarr; Open** (or run `xattr -cr /Applications/InkFolio.app`).
 
 ---
 
-## Kiến trúc &amp; Cấu trúc mã nguồn
+## Architecture &amp; Project Structure
 
 ```mermaid
 flowchart LR
-  UI["React 19 UI + HTML5 Canvas (3 Layers)"] --> Store["Zustand Store (History, Themes, Presets)"]
-  Store --> Engine["Canvas Engines (Paper, Stroke, Geometry, Ruler, Stamps, KaTeX)"]
+  UI["React 19 UI + 3-Layer HTML5 Canvas"] --> Store["Zustand Store (Structural Sharing, History, Themes, Presets)"]
+  Store --> Engine["Canvas Engines (Path2D Cache, Paper, Geometry, Ruler, Stamps, KaTeX)"]
   Store --> LocalDB["IndexedDB (Offline Notebooks & Assets)"]
   Store --> Formats["Import / Export (.ink, .xopp, .excalidraw, .inkml, PDF, SVG, PNG)"]
   Store --> Sync["Local Folder Sync (File System Access API / Tauri v2 Bridge)"]
@@ -162,57 +169,57 @@ flowchart LR
 
 ```text
 inkfolio/
-├── .github/workflows/       # CI check, deploy GitHub Pages & Release đa nền tảng
-├── app/                     # Entrypoint cho bản Web App (/app/)
-├── launch/                  # Icon launcher & local sync helper cho bản Web standalone
-├── public/                  # Logo vector/PNG, manifest PWA, Service Worker & ảnh showcase
+├── .github/workflows/       # CI checks, GitHub Pages deploy, and multi-platform Tauri releases
+├── app/                     # Standalone Web App (/app/) entrypoint
+├── launch/                  # Desktop shortcut icon & local sync helper server for Web mode
+├── public/                  # Vector/PNG icons, PWA manifest, Service Worker, and showcase images
 ├── src/
-│   ├── components/          # TopBar, Sidebar, PageCanvas, RulerOverlay, FloatingToolbar, Modals...
-│   ├── engine/              # Render nét bút, giấy, nhận diện hình học, thước, tem, xuất file
-│   │   ├── formats/         # Bộ chuyển đổi .ink (MS Journal), .xopp, .excalidraw, .inkml
-│   │   └── __tests__/       # Unit tests Vitest cho engine & bộ chuyển đổi định dạng
-│   ├── landing/             # Trang Landing Page giới thiệu sản phẩm (/)
-│   ├── storage/             # Lưu trữ IndexedDB & đồng bộ thư mục local / Tauri
-│   └── store/               # Zustand state management & undo/redo history
-└── src-tauri/               # Vỏ Desktop Rust (Tauri v2), cấu hình bundle Windows/macOS/Linux
+│   ├── components/          # TopBar, Sidebar, PageCanvas, RulerOverlay, FloatingToolbar, Modals
+│   ├── engine/              # Stroke/Path2D & paper renderers, shape snap, ruler, stamps, export
+│   │   ├── formats/         # Importers & exporters (.ink MS Journal, .xopp, .excalidraw, .inkml)
+│   │   └── __tests__/       # Vitest unit tests for core engine & format roundtrips
+│   ├── landing/             # Product landing page (/)
+│   ├── storage/             # IndexedDB persistence & local directory / Tauri sync bridges
+│   └── store/               # Zustand state management with structural-sharing undo/redo history
+└── src-tauri/               # Tauri v2 Rust backend & bundle configs for Windows, macOS, and Linux
 ```
 
 ---
 
-## Phát triển cục bộ &amp; CI/CD
+## Local Development &amp; CI/CD
 
-### Yêu cầu môi trường
-- **Node.js &ge; 20** (bắt buộc cho frontend &amp; test)
-- **Rust (`rustup`)** và WebView2 / GTK tương ứng hệ điều hành (chỉ cần khi build bản Desktop Tauri)
+### Prerequisites
+- **Node.js &ge; 20** (for frontend development and unit tests)
+- **Rust (`rustup`)** and platform WebView dependencies (only required to build the Tauri desktop app)
 
 ```bash
-# 1. Cài đặt thư viện
+# 1. Install dependencies
 npm install
 
-# 2. Chạy bản Web dev (Landing tại / và App tại /app/)
+# 2. Run the Web dev server (Landing at / and App at /app/)
 npm run dev
 
-# 3. Chạy bản Desktop Tauri v2 dev
+# 3. Run the Tauri v2 Desktop app in dev mode
 npm run tauri:dev
 
-# 4. Kiểm tra chất lượng mã nguồn (Lint + Typecheck + Unit tests)
+# 4. Run lint, unit tests, and production build
 npm run lint
 npx vitest run
 npm run build
 
-# 5. Đóng gói bản Desktop cho máy hiện tại
+# 5. Build the Desktop bundle for your OS
 npm run tauri:build
 ```
 
-### Quy trình GitHub Actions tự động
+### Automated GitHub Actions
 
-| Workflow | Trigger | Nhiệm vụ |
+| Workflow | Trigger | Purpose |
 | :--- | :--- | :--- |
-| [`ci.yml`](.github/workflows/ci.yml) | Push / PR vào `main` | Chạy `npm run lint`, `npx vitest run`, `npm run build` và `cargo check` |
-| [`pages.yml`](.github/workflows/pages.yml) | Push vào `main` | Build &amp; deploy Landing Page + Web App lên **GitHub Pages** |
-| [`release.yml`](.github/workflows/release.yml) | Push tag `v*` hoặc chạy tay | Build song song **Windows (`.exe`)**, **macOS (`.dmg`)**, **Linux (`.AppImage` / `.deb`)** và đăng lên **Releases** |
+| [`ci.yml`](.github/workflows/ci.yml) | Push / PR to `main` | Runs `npm run lint`, `npx vitest run`, `npm run build`, and `cargo check` |
+| [`pages.yml`](.github/workflows/pages.yml) | Push to `main` | Builds and deploys the landing page &amp; `/app/` to **GitHub Pages** |
+| [`release.yml`](.github/workflows/release.yml) | Tag `v*` or manual dispatch | Builds **Windows (`.exe`)**, **macOS (`.dmg`)**, and **Linux (`.AppImage` / `.deb`)** in parallel and publishes **GitHub Releases** |
 
-Để tạo bản phát hành mới:
+To publish a new multi-platform release:
 ```bash
 git tag v1.0.1
 git push origin v1.0.1
