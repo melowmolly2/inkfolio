@@ -191,6 +191,38 @@ describe('InkFolio engine', () => {
       const res = isScratchOutGesture(curve, [existing]);
       expect(res.triggered).toBe(false);
     });
+
+    it('detects smooth rounded U-loop and 45-degree diagonal scratch-out scribbles', () => {
+      // Smooth rounded back-and-forth loops without sharp V corners
+      const uLoops: [number, number][] = [];
+      for (let i = 0; i <= 48; i++) {
+        const t = (i / 48) * Math.PI * 3.5;
+        uLoops.push([140 + Math.sin(t) * 32, 92 + (i / 48) * 18]);
+      }
+      expect(isScratchOutGesture(pts(uLoops), [existing]).triggered).toBe(true);
+
+      // Diagonal 45-degree back-and-forth scribble
+      const diag: [number, number][] = [
+        [110, 82],
+        [152, 124],
+        [114, 86],
+        [156, 122],
+        [118, 84],
+        [158, 126],
+        [120, 88],
+      ];
+      const diagRes = isScratchOutGesture(pts(diag), [existing]);
+      expect(diagRes.triggered).toBe(true);
+      expect(diagRes.erasedIds).toContain('stroke-1');
+    });
+
+    it('does not trigger on cursive left-to-right wavy writing over an existing stroke', () => {
+      const cursive: [number, number][] = [];
+      for (let i = 0; i <= 30; i++) {
+        cursive.push([95 + i * 4, 100 + Math.sin(i * 0.7) * 7]);
+      }
+      expect(isScratchOutGesture(pts(cursive), [existing]).triggered).toBe(false);
+    });
   });
 
   describe('selectByLasso', () => {

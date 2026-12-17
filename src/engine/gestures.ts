@@ -20,16 +20,62 @@ export interface ScratchOutResult {
   erasedIds: string[];
 }
 
+function countAxisReversals(values: number[]): number {
+  if (values.length < 3) return 0;
+  let minVal = Infinity;
+  let maxVal = -Infinity;
+  for (const v of values) {
+    if (v < minVal) minVal = v;
+    if (v > maxVal) maxVal = v;
+  }
+  const span = maxVal - minVal;
+  if (span < 6) return 0;
+  const minSwing = Math.max(5, span * 0.14);
+
+  let dir = 0;
+  let extreme = values[0];
+  let reversals = 0;
+
+  for (let i = 1; i < values.length; i++) {
+    const v = values[i];
+    if (dir === 0) {
+      if (v - extreme >= minSwing) {
+        dir = 1;
+        extreme = v;
+      } else if (extreme - v >= minSwing) {
+        dir = -1;
+        extreme = v;
+      }
+    } else if (dir === 1) {
+      if (v > extreme) {
+        extreme = v;
+      } else if (extreme - v >= minSwing) {
+        reversals++;
+        dir = -1;
+        extreme = v;
+      }
+    } else if (v < extreme) {
+      extreme = v;
+    } else if (v - extreme >= minSwing) {
+      reversals++;
+      dir = 1;
+      extreme = v;
+    }
+  }
+
+  return reversals;
+}
+
 /**
  * Detects MS Journal-style scratch-out gestures:
- * rapid back-and-forth scribbling (>= 3 sharp direction reversals, compact overlap)
- * directly over at least 1 existing stroke.
+ * back-and-forth scribbling (sharp zig-zags, smooth U-loops, or diagonal scribbles)
+ * with compact overlap directly over at least 1 existing stroke.
  */
 export function isScratchOutGesture(
   candidatePoints: StrokePoint[],
   existingStrokes: Stroke[]
 ): ScratchOutResult {
-  if (candidatePoints.length < 10 || existingStrokes.length === 0) {
+  if (candidatePoints.length < 6 || existingStrokes.length === 0) {
     return { triggered: false, erasedIds: [] };
   }
 
@@ -54,21 +100,22 @@ export function isScratchOutGesture(
   const h = maxY - minY;
   const diag = Math.hypot(w, h);
 
-  if (pathLen < 55 || w < 14 || h < 8 || diag < 14) {
+  if (pathLen < 40 || diag < 10) {
     return { triggered: false, erasedIds: [] };
   }
 
-  // Must overlap itself significantly (path length much longer than bounding diagonal)
-  if (pathLen / diag < 2.2) {
+  // Must fold back over itself rather than progressing monotonically forward
+  const foldRatio = pathLen / diag;
+  if (foldRatio < 1.85) {
     return { triggered: false, erasedIds: [] };
   }
 
-  const simplified = resampleMinDist(candidatePoints, 6);
+  const simplified = resampleMinDist(candidatePoints, 5);
   if (simplified.length < 5) {
     return { triggered: false, erasedIds: [] };
   }
 
-  let reversals = 0;
+  let sharpReversals = 0;
   for (let i = 1; i < simplified.length - 1; i++) {
     const v1x = simplified[i].x - simplified[i - 1].x;
     const v1y = simplified[i].y - simplified[i - 1].y;
@@ -79,12 +126,48 @@ export function isScratchOutGesture(
     if (m1 < 1e-3 || m2 < 1e-3) continue;
     const cosTheta = Math.max(-1, Math.min(1, (v1x * v2x + v1y * v2y) / (m1 * m2)));
     const angleDeg = (Math.acos(cosTheta) * 180) / Math.PI;
-    if (angleDeg >= 115) {
-      reversals++;
+    if (angleDeg >= 110) {
+      sharpReversals++;
     }
   }
 
-  if (reversals < 3) {
+  // Principal axis projection counts smooth U-turn and diagonal scribbles cleanly
+  let meanX = 0;
+  let meanY = 0;
+  for (const p of simplified) {
+    meanX += p.x;
+    meanY += p.y;
+  }
+  meanX /= simplified.length;
+  meanY /= simplified.length;
+
+  let cxx = 0;
+  let cyy = 0;
+  let cxy = 0;
+  for (const p of simplified) {
+    const dx = p.x - meanX;
+    const dy = p.y - meanY;
+    cxx += dx * dx;
+    cyy += dy * dy;
+    cxy += dx * dy;
+  }
+  const theta = 0.5 * Math.atan2(2 * cxy, cxx - cyy);
+  const ux = Math.cos(theta);
+  const uy = Math.sin(theta);
+
+  const majorProj = simplified.map((p) => (p.x - meanX) * ux + (p.y - meanY) * uy);
+  const minorProj = simplified.map((p) => -(p.x - meanX) * uy + (p.y - meanY) * ux);
+  const bestAxisReversals = Math.max(
+    countAxisReversals(majorProj),
+    countAxisReversals(minorProj)
+  );
+
+  const triggeredGesture =
+    bestAxisReversals >= 3 ||
+    (bestAxisReversals >= 2 && foldRatio >= 2.15) ||
+    (sharpReversals >= 3 && foldRatio >= 2.0);
+
+  if (!triggeredGesture) {
     return { triggered: false, erasedIds: [] };
   }
 
@@ -99,16 +182,16 @@ export function isScratchOutGesture(
   for (const stroke of existingStrokes) {
     // Fast bbox overlap check
     if (
-      stroke.bbox.maxX < minX - 8 ||
-      stroke.bbox.minX > maxX + 8 ||
-      stroke.bbox.maxY < minY - 8 ||
-      stroke.bbox.minY > maxY + 8
+      stroke.bbox.maxX < minX - 10 ||
+      stroke.bbox.minX > maxX + 10 ||
+      stroke.bbox.maxY < minY - 10 ||
+      stroke.bbox.minY > maxY + 10
     ) {
       continue;
     }
 
     for (const pt of hitSamples) {
-      if (hitTestStroke(stroke, pt.x, pt.y, 10)) {
+      if (hitTestStroke(stroke, pt.x, pt.y, 12)) {
         erasedSet.add(stroke.id);
         break;
       }

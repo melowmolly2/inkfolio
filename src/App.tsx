@@ -214,6 +214,24 @@ export function App() {
         return;
       }
 
+      if (mod && (e.key === '=' || e.key === '+')) {
+        e.preventDefault();
+        setZoom(useAppStore.getState().zoom + 0.1);
+        return;
+      }
+
+      if (mod && e.key === '-') {
+        e.preventDefault();
+        setZoom(useAppStore.getState().zoom - 0.1);
+        return;
+      }
+
+      if (mod && e.key === '0') {
+        e.preventDefault();
+        setZoom(1);
+        return;
+      }
+
       if (mod) return;
 
       switch (e.key.toLowerCase()) {
@@ -266,27 +284,40 @@ export function App() {
     setPageOverviewOpen,
     setSearchOpen,
     setSidebarOpen,
+    setZoom,
     sidebarOpen,
     toggleFocusMode,
     toggleRuler,
     undo,
   ]);
 
-  // Smooth cursor-centered Ctrl+Wheel & Trackpad 2-finger pinch Zoom
+  // Smooth cursor-centered Ctrl+Wheel & Trackpad 2-finger pinch Zoom (bound to window so it works before/after init)
   useEffect(() => {
-    const el = scrollRef.current;
-    if (!el) return;
     const onWheel = (e: WheelEvent) => {
       if (!e.ctrlKey && !e.metaKey) return;
       e.preventDefault();
+
+      const dy = e.deltaMode === 1 ? e.deltaY * 24 : e.deltaY;
+      if (dy === 0) return;
+
       const prevZoom = useAppStore.getState().zoom;
-      const factor = Math.exp(-e.deltaY * 0.0025);
+      const isFineTrackpadPinch = Math.abs(dy) < 40;
+      const clampedDy = Math.max(-120, Math.min(120, dy));
+      const factor = isFineTrackpadPinch
+        ? Math.exp(-clampedDy * 0.008)
+        : Math.exp(-clampedDy * 0.0014);
       const nextZoom = Math.max(0.5, Math.min(2.5, Math.round(prevZoom * factor * 1000) / 1000));
       if (nextZoom === prevZoom) return;
 
+      const el = scrollRef.current;
+      if (!el) {
+        setZoom(nextZoom);
+        return;
+      }
+
       const rect = el.getBoundingClientRect();
-      const cursorX = e.clientX - rect.left;
-      const cursorY = e.clientY - rect.top;
+      const cursorX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+      const cursorY = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
       const contentX = el.scrollLeft + cursorX;
       const contentY = el.scrollTop + cursorY;
       const ratio = nextZoom / prevZoom;
@@ -297,8 +328,8 @@ export function App() {
         el.scrollTop = contentY * ratio - cursorY;
       });
     };
-    el.addEventListener('wheel', onWheel, { passive: false });
-    return () => el.removeEventListener('wheel', onWheel);
+    window.addEventListener('wheel', onWheel, { passive: false });
+    return () => window.removeEventListener('wheel', onWheel);
   }, [setZoom]);
 
   // Clipboard paste (images or InkFolio selection)
