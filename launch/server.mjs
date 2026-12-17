@@ -10,7 +10,8 @@ const DIST_DIR = path.resolve(__dirname, '../dist');
 const SYNC_CONFIG_PATH = path.join(__dirname, 'sync-config.json');
 const HOST = '127.0.0.1';
 const PORT = 41735;
-const APP_URL = `http://${HOST}:${PORT}`;
+const APP_URL = `http://${HOST}:${PORT}/app/`;
+const HEALTH_URL = `http://${HOST}:${PORT}/manifest.webmanifest`;
 const NO_OPEN = process.argv.includes('--no-open');
 const MAX_JSON_BODY_BYTES = 50 * 1024 * 1024; // 50MB
 
@@ -246,7 +247,7 @@ async function handleApiRequest(req, res, urlPath) {
 
 function isServerAlreadyRunning() {
   return new Promise((resolve) => {
-    const req = http.get(`${APP_URL}/manifest.webmanifest`, { timeout: 800 }, (res) => {
+    const req = http.get(HEALTH_URL, { timeout: 800 }, (res) => {
       res.resume();
       resolve(res.statusCode === 200);
     });

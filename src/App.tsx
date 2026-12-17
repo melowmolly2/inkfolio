@@ -217,14 +217,14 @@ export function App() {
 
   if (!initialized) {
     return (
-      <div className="flex h-full w-full items-center justify-center bg-zinc-100 text-sm text-zinc-500 dark:bg-zinc-950 dark:text-zinc-400">
+      <div className="flex h-dvh w-full items-center justify-center overflow-hidden bg-zinc-100 text-sm text-zinc-500 dark:bg-zinc-950 dark:text-zinc-400">
         Đang tải sổ tay InkFolio...
       </div>
     );
   }
 
   return (
-    <div className="flex h-full w-full flex-col bg-zinc-100 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
+    <div className="flex h-dvh w-full flex-col overflow-hidden bg-zinc-100 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
       <TopBar onFitWidth={handleFitWidth} />
 
       <div className="flex flex-1 min-h-0 overflow-hidden">

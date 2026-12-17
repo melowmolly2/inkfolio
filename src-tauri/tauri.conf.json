@@ -5,7 +5,7 @@
   "identifier": "com.inkfolio.app",
   "build": {
     "beforeDevCommand": "npm run dev",
-    "devUrl": "http://localhost:5173",
+    "devUrl": "http://localhost:5173/app/",
     "beforeBuildCommand": "npm run build",
     "frontendDist": "../dist"
   },
@@ -13,6 +13,7 @@
     "windows": [
       {
         "label": "main",
+        "url": "app/index.html",
         "title": "InkFolio — Sổ viết tay thông minh",
         "width": 1280,
         "height": 820,

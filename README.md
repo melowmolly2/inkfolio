@@ -15,11 +15,23 @@
 - **Smart Dark Mode:** Đảo màu nền giấy tối và tự động điều chỉnh độ sáng mực để luôn rõ nét.
 - **Lưu trữ & Đồng bộ:** Lưu offline trong IndexedDB; liên kết thư mục local (OneDrive / Obsidian vault) để tự động xuất song song `.inkfolio.json` + `.md`; xuất **PDF**, **PNG**, **SVG Vector**.
 
-## Công nghệ sử dụng
+## Cấu trúc Website & Ứng dụng
 
-- **Frontend:** React 19, TypeScript, Tailwind CSS v4, Zustand, Phosphor Icons
-- **Ink & Documents:** `perfect-freehand`, `pdfjs-dist`, `pdf-lib`, `katex`, `marked`, `dompurify`
-- **Desktop:** Tauri v2 (Rust + WebView2, `tauri-plugin-dialog`)
+- `/` (`index.html`): Trang giới thiệu sản phẩm **InkFolio** (Landing Page).
+- `/app/` (`app/index.html`): Ứng dụng viết tay InkFolio bản Web / PWA chạy trực tiếp trên trình duyệt.
+
+## CI/CD & GitHub Pages
+
+Dự án đi kèm sẵn 3 workflow GitHub Actions trong `.github/workflows/`:
+
+1. **`ci.yml`**: Tự động chạy `npx vitest run`, `npm run build` và `cargo check` mỗi khi push lên `main` hoặc mở Pull Request.
+2. **`pages.yml`**: Tự động build và deploy Website Landing Page + bản Web App (`/app/`) lên **GitHub Pages** khi push lên `main`.
+   - Sau khi push repo lên GitHub, vào **Settings → Pages → Build and deployment → Source** và chọn **GitHub Actions**.
+3. **`release.yml`**: Tự động biên dịch Tauri v2 trên Windows và đăng file cài đặt `InkFolio_*_x64-setup.exe` lên **GitHub Releases** khi tạo tag phiên bản:
+   ```bash
+   git tag v1.0.0
+   git push --tags
+   ```
 
 ## Cài đặt & Phát triển
 
@@ -29,7 +41,7 @@ Yêu cầu: **Node.js ≥ 20** và **Rust (`stable-x86_64-pc-windows-msvc`)** n�
 # Cài dependencies
 npm install
 
-# Chạy bản Web / PWA (dev)
+# Chạy bản Web / PWA (dev) — Landing tại / và App tại /app/
 npm run dev
 
 # Chạy bản Desktop Tauri v2 (dev)
