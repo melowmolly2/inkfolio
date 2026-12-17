@@ -102,7 +102,10 @@ export function FloatingToolbar() {
   ];
 
   return (
-    <div className="pointer-events-none fixed bottom-4 left-1/2 z-30 -translate-x-1/2 flex flex-col items-center gap-2 max-w-[96vw]">
+    <div
+      style={{ bottom: 'max(1rem, env(safe-area-inset-bottom))' }}
+      className="pointer-events-none fixed left-1/2 z-30 -translate-x-1/2 flex flex-col items-center gap-2 max-w-[96vw]"
+    >
       {/* Settings Popover */}
       {settingsOpen && (
         <div className="pointer-events-auto w-80 rounded-2xl border border-zinc-200/90 bg-white/95 p-3.5 shadow-xl backdrop-blur-md dark:border-zinc-700/80 dark:bg-zinc-900/95 text-xs space-y-3">
@@ -268,7 +271,7 @@ export function FloatingToolbar() {
       )}
 
       {/* Quick 1-tap Pen Presets Strip */}
-      <div className="pointer-events-auto flex items-center gap-1 rounded-full border border-zinc-200/85 bg-white/85 px-2.5 py-1 shadow-md backdrop-blur-md dark:border-zinc-700/80 dark:bg-zinc-900/85">
+      <div className="pointer-events-auto flex max-w-[96vw] overflow-x-auto items-center gap-1 rounded-full border border-zinc-200/85 bg-white/85 px-2.5 py-1 shadow-md backdrop-blur-md dark:border-zinc-700/80 dark:bg-zinc-900/85">
         {penPresets.map((preset) => {
           const isMatched =
             activeTool === preset.tool &&

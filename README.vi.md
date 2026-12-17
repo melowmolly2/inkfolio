@@ -18,7 +18,7 @@ Lấy cảm hứng từ **Microsoft Journal**, kết hợp sức mạnh của **
 [![Release Desktop App](https://github.com/melowmolly2/inkfolio/actions/workflows/release.yml/badge.svg)](https://github.com/melowmolly2/inkfolio/actions/workflows/release.yml)
 [![Deploy Website](https://github.com/melowmolly2/inkfolio/actions/workflows/pages.yml/badge.svg?branch=main)](https://github.com/melowmolly2/inkfolio/actions/workflows/pages.yml)
 [![Version](https://img.shields.io/badge/Version-v1.0.0-2563eb?style=flat-square)](https://github.com/melowmolly2/inkfolio/releases/latest)
-[![Platforms](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Web-0f172a?style=flat-square)](#-t%E1%BA%A3i-v%E1%BB%81--c%C3%A0i-%C4%91%E1%BA%B7t)
+[![Platforms](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20Web-0f172a?style=flat-square)](#-t%E1%BA%A3i-v%E1%BB%81--c%C3%A0i-%C4%91%E1%BA%B7t)
 [![Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8DB?style=flat-square&logo=tauri&logoColor=white)](https://v2.tauri.app/)
 [![React 19](https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-Strict-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
@@ -147,6 +147,7 @@ Tải bản cài đặt mới nhất tại [**GitHub Releases**](https://github.
 | **Windows (x64)** | `InkFolio_*_x64-setup.exe` | Chạy file cài đặt NSIS để thêm shortcut Start Menu &amp; Desktop |
 | **macOS (Apple Silicon / Intel)** | `InkFolio_*_aarch64.dmg` / `_x64.dmg` | Mở `.dmg` và kéo **InkFolio** vào thư mục `Applications` |
 | **Linux (x64)** | `.AppImage` / `.deb` | Cấp quyền chạy (`chmod +x *.AppImage`) hoặc cài qua `sudo apt install ./InkFolio*.deb` |
+| **Android (arm64)** | `InkFolio_*_android-arm64.apk` | Tải APK đã ký và cài trực tiếp trên điện thoại / máy tính bảng Android |
 | **Web / PWA** | Trình duyệt hiện đại | Truy cập `/app/` và chọn **Install App** trên Chrome/Edge để dùng offline |
 
 > [!NOTE]
@@ -217,7 +218,7 @@ npm run tauri:build
 | :--- | :--- | :--- |
 | [`ci.yml`](.github/workflows/ci.yml) | Push / PR vào `main` | Chạy `npm run lint`, `npx vitest run`, `npm run build` và `cargo check` |
 | [`pages.yml`](.github/workflows/pages.yml) | Push vào `main` | Build &amp; deploy Landing Page + Web App lên **GitHub Pages** |
-| [`release.yml`](.github/workflows/release.yml) | Push tag `v*` hoặc chạy tay | Build song song **Windows (`.exe`)**, **macOS (`.dmg`)**, **Linux (`.AppImage` / `.deb`)** và đăng lên **Releases** |
+| [`release.yml`](.github/workflows/release.yml) | Push tag `v*` hoặc chạy tay | Build song song **Windows (`.exe`)**, **macOS (`.dmg`)**, **Linux (`.AppImage` / `.deb`)**, **Android (`.apk`)** và đăng lên **Releases** |
 
 Để tạo bản phát hành mới:
 ```bash

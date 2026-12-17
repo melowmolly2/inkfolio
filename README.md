@@ -18,7 +18,7 @@ Inspired by **Microsoft Journal**, enriched with modern workflows from **GoodNot
 [![Release Desktop App](https://github.com/melowmolly2/inkfolio/actions/workflows/release.yml/badge.svg)](https://github.com/melowmolly2/inkfolio/actions/workflows/release.yml)
 [![Deploy Website](https://github.com/melowmolly2/inkfolio/actions/workflows/pages.yml/badge.svg?branch=main)](https://github.com/melowmolly2/inkfolio/actions/workflows/pages.yml)
 [![Version](https://img.shields.io/badge/Version-v1.0.0-2563eb?style=flat-square)](https://github.com/melowmolly2/inkfolio/releases/latest)
-[![Platforms](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Web-0f172a?style=flat-square)](#-download--installation)
+[![Platforms](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20Web-0f172a?style=flat-square)](#-download--installation)
 [![Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8DB?style=flat-square&logo=tauri&logoColor=white)](https://v2.tauri.app/)
 [![React 19](https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-Strict-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
@@ -147,6 +147,7 @@ Download the latest installer from [**GitHub Releases**](https://github.com/melo
 | **Windows (x64)** | `InkFolio_*_x64-setup.exe` | Standard NSIS installer adding Desktop &amp; Start Menu shortcuts |
 | **macOS (Apple Silicon &amp; Intel)** | `InkFolio_*_aarch64.dmg` / `_x64.dmg` | Open the `.dmg` and drag **InkFolio** into `Applications` |
 | **Linux (x64)** | `.AppImage` / `.deb` | `chmod +x *.AppImage` to run portable, or `sudo apt install ./InkFolio*.deb` |
+| **Android (arm64)** | `InkFolio_*_android-arm64.apk` | Download and install the signed APK on Android phones or tablets (enable *Install unknown apps* if prompted) |
 | **Web / PWA** | Modern browsers | Open `/app/` and click **Install App** in Chrome or Edge for offline use |
 
 > [!NOTE]
@@ -217,7 +218,7 @@ npm run tauri:build
 | :--- | :--- | :--- |
 | [`ci.yml`](.github/workflows/ci.yml) | Push / PR to `main` | Runs `npm run lint`, `npx vitest run`, `npm run build`, and `cargo check` |
 | [`pages.yml`](.github/workflows/pages.yml) | Push to `main` | Builds and deploys the landing page &amp; `/app/` to **GitHub Pages** |
-| [`release.yml`](.github/workflows/release.yml) | Tag `v*` or manual dispatch | Builds **Windows (`.exe`)**, **macOS (`.dmg`)**, and **Linux (`.AppImage` / `.deb`)** in parallel and publishes **GitHub Releases** |
+| [`release.yml`](.github/workflows/release.yml) | Tag `v*` or manual dispatch | Builds **Windows (`.exe`)**, **macOS (`.dmg`)**, **Linux (`.AppImage` / `.deb`)**, and **Android (`.apk`)** in parallel and publishes **GitHub Releases** |
 
 To publish a new multi-platform release:
 ```bash

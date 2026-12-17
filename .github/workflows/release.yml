@@ -1,4 +1,4 @@
-name: Release Desktop App
+name: Release Desktop & Android App
 
 on:
   push:
@@ -62,6 +62,95 @@ jobs:
             - **Windows**: `InkFolio_*_x64-setup.exe` (NSIS installer) — nếu SmartScreen hiện cảnh báo, chọn **More info → Run anyway**.
             - **macOS (Apple Silicon & Intel)**: `InkFolio_*_aarch64.dmg` / `InkFolio_*_x64.dmg` — mở lần đầu bằng chuột phải → **Open** (hoặc `xattr -cr /Applications/InkFolio.app`).
             - **Linux**: `InkFolio_*_amd64.AppImage` và `.deb`.
+            - **Android (arm64)**: `InkFolio_*_android-arm64.apk` — tải về cài đặt trực tiếp trên điện thoại / máy tính bảng Android.
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
+
+  build-android:
+    name: Build & Sign Android APK (aarch64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Configure Android SDK & NDK paths
+        shell: bash
+        run: |
+          ANDROID_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$ANDROID_ROOT" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=$ANDROID_ROOT" >> $GITHUB_ENV
+          if [ -z "${NDK_HOME:-}" ] || [ ! -d "${NDK_HOME}" ]; then
+            NDK_DIR=$(ls -d "$ANDROID_ROOT/ndk/"* 2>/dev/null | sort -V | tail -n1)
+            echo "NDK_HOME=$NDK_DIR" >> $GITHUB_ENV
+          fi
+
+      - run: npm ci
+      - run: npx tauri android init --ci --skip-targets-install
+      - run: npx tauri android build --apk --target aarch64 --ci
+
+      - name: Align & sign Android release APK
+        shell: bash
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS_SECRET: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS_SECRET: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS_SECRET: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          RAW_APK=$(find src-tauri/gen/android/app/build/outputs/apk -type f -name "*.apk" | head -n1)
+          echo "Found built APK: $RAW_APK"
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n1)
+          "$BUILD_TOOLS/zipalign" -f -p 4 "$RAW_APK" "InkFolio_${VERSION}_aligned.apk"
+
+          if [ -n "${KS_B64:-}" ]; then
+            echo "$KS_B64" | base64 -d > release.keystore
+            KS_PASS="$KS_PASS_SECRET"
+            KEY_ALIAS="$KEY_ALIAS_SECRET"
+            KEY_PASS="$KEY_PASS_SECRET"
+          else
+            KS_PASS="inkfolio-release"
+            KEY_ALIAS="inkfolio"
+            KEY_PASS="inkfolio-release"
+            keytool -genkeypair -v -keystore release.keystore -alias "$KEY_ALIAS" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$KS_PASS" -keypass "$KEY_PASS" \
+              -dname "CN=InkFolio, OU=Mobile, O=InkFolio, L=Hanoi, S=HN, C=VN"
+          fi
+
+          OUT_APK="InkFolio_${VERSION}_android-arm64.apk"
+          "$BUILD_TOOLS/apksigner" sign --ks release.keystore \
+            --ks-pass "pass:$KS_PASS" \
+            --ks-key-alias "$KEY_ALIAS" \
+            --key-pass "pass:$KEY_PASS" \
+            --out "$OUT_APK" \
+            "InkFolio_${VERSION}_aligned.apk"
+          "$BUILD_TOOLS/apksigner" verify "$OUT_APK"
+          echo "APK_PATH=$OUT_APK" >> $GITHUB_ENV
+          echo "TAG_NAME=v${VERSION}" >> $GITHUB_ENV
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: InkFolio-android-apk
+          path: ${{ env.APK_PATH }}
+
+      - uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: ${{ env.TAG_NAME }}
+          files: ${{ env.APK_PATH }}
+          fail_on_unmatched_files: true

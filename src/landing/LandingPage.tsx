@@ -313,8 +313,8 @@ export function LandingPage() {
                 Sẵn sàng trải nghiệm InkFolio ngay hôm nay
               </h2>
               <p className="text-base text-zinc-300 leading-relaxed">
-                Cài đặt bản Desktop siêu nhẹ cho Windows, macOS và Linux (Tauri v2) hoặc mở trực
-                tiếp phiên bản Web ngay trên trình duyệt của bạn.
+                Cài đặt bản ứng dụng siêu nhẹ cho Windows, macOS, Linux và Android (Tauri v2) hoặc
+                mở trực tiếp phiên bản Web ngay trên trình duyệt của bạn.
               </p>
               <div className="flex flex-wrap items-center gap-3 pt-2">
                 <a

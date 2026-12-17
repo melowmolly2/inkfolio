@@ -95,7 +95,10 @@ export function TopBar({
   };
 
   return (
-    <header className="relative z-30 h-12 shrink-0 flex items-center justify-between gap-2 border-b border-zinc-200 bg-white/85 px-3 backdrop-blur-md dark:border-zinc-800 dark:bg-zinc-900/85">
+    <header
+      style={{ paddingTop: 'env(safe-area-inset-top)' }}
+      className="relative z-30 min-h-12 shrink-0 flex items-center justify-between gap-2 border-b border-zinc-200 bg-white/85 px-3 py-1 backdrop-blur-md dark:border-zinc-800 dark:bg-zinc-900/85"
+    >
       {/* Left: Sidebar toggle, title & tags */}
       <div className="flex items-center gap-2 min-w-0 flex-1">
         <button
