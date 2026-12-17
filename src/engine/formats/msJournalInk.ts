@@ -161,6 +161,9 @@ export function parseMsJournalInkBlob(raw: Uint8Array): Stroke[] {
     const xf = xforms[xformIdxRes.val];
 
     const points: StrokePoint[] = [];
+    let lastX = 0;
+    let lastY = 0;
+    let lastP = 0.5;
     for (let k = 0; k < ptCount; k++) {
       const pOff = pos + k * stride;
       const rx = readFloat32LE(clean, view, pOff);
@@ -178,10 +181,22 @@ export function parseMsJournalInkBlob(raw: Uint8Array): Stroke[] {
 
       if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
 
+      const pressure = Number.isFinite(rp) ? Math.max(0.05, Math.min(1, rp)) : 0.5;
+      if (points.length > 0 && k < ptCount - 1) {
+        const dx = x - lastX;
+        const dy = y - lastY;
+        if (dx * dx + dy * dy < 0.64 && Math.abs(pressure - lastP) <= 0.12) {
+          continue;
+        }
+      }
+
+      lastX = x;
+      lastY = y;
+      lastP = pressure;
       points.push({
         x,
         y,
-        pressure: Number.isFinite(rp) ? Math.max(0.05, Math.min(1, rp)) : 0.5,
+        pressure,
         tiltX: Number.isFinite(tx) ? tx : 0,
         tiltY: Number.isFinite(ty) ? ty : 0,
         t: tBase + k * 12,
@@ -400,6 +415,10 @@ export async function importMsJournalInkBuffer(
         textBlocks: [],
         imageBlocks,
       });
+
+      if (pages.length % 3 === 0) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      }
     }
 
     if (pages.length === 0) {

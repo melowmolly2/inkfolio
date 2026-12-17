@@ -153,13 +153,21 @@ export function PageOverviewModal() {
                               />
                             );
                           }
-                          const pts = (s.shape?.points && s.shape.points.length >= 2
-                            ? s.shape.points
-                            : s.points
-                          )
-                            .map((p) => `${p.x.toFixed(0)},${p.y.toFixed(0)}`)
-                            .join(' ');
-                          if (!pts) return null;
+                          const rawPts =
+                            s.shape?.points && s.shape.points.length >= 2
+                              ? s.shape.points
+                              : s.points;
+                          if (rawPts.length === 0) return null;
+                          const step = Math.max(1, Math.floor(rawPts.length / 16));
+                          const sampled: string[] = [];
+                          for (let i = 0; i < rawPts.length; i += step) {
+                            sampled.push(`${rawPts[i].x.toFixed(0)},${rawPts[i].y.toFixed(0)}`);
+                          }
+                          const lastPt = rawPts[rawPts.length - 1];
+                          if (step > 1 && (rawPts.length - 1) % step !== 0) {
+                            sampled.push(`${lastPt.x.toFixed(0)},${lastPt.y.toFixed(0)}`);
+                          }
+                          const pts = sampled.join(' ');
                           return (
                             <polyline
                               key={s.id}

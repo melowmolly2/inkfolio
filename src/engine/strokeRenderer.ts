@@ -212,6 +212,48 @@ export function renderShape(
   ctx.restore();
 }
 
+interface CachedStrokeRender {
+  outline: number[][];
+  path: Path2D | null;
+  avgTilt: number;
+}
+
+const strokeRenderCache = new WeakMap<Stroke, CachedStrokeRender>();
+
+function getCachedStrokeRender(stroke: Stroke): CachedStrokeRender {
+  const cached = strokeRenderCache.get(stroke);
+  if (cached) return cached;
+
+  const outline = buildStrokeOutline(stroke);
+  let avgTilt = 0;
+  if (stroke.tool === 'pencil' && stroke.points.length > 0) {
+    for (const p of stroke.points) {
+      avgTilt += Math.hypot(p.tiltX, p.tiltY);
+    }
+    avgTilt = avgTilt / stroke.points.length;
+  }
+
+  let path: Path2D | null = null;
+  if (outline.length > 0 && typeof Path2D !== 'undefined') {
+    const p2d = new Path2D();
+    const [fx, fy] = outline[0];
+    p2d.moveTo(fx, fy);
+    for (let i = 0; i < outline.length; i++) {
+      const [x0, y0] = outline[i];
+      const [x1, y1] = outline[(i + 1) % outline.length];
+      p2d.quadraticCurveTo(x0, y0, (x0 + x1) / 2, (y0 + y1) / 2);
+    }
+    p2d.closePath();
+    path = p2d;
+  }
+
+  const entry: CachedStrokeRender = { outline, path, avgTilt };
+  if (stroke.id !== 'preview') {
+    strokeRenderCache.set(stroke, entry);
+  }
+  return entry;
+}
+
 export function renderStroke(
   ctx: CanvasRenderingContext2D,
   stroke: Stroke,
@@ -224,8 +266,8 @@ export function renderStroke(
 
   if (stroke.points.length === 0) return;
 
-  const outline = buildStrokeOutline(stroke);
-  if (outline.length === 0) return;
+  const cached = getCachedStrokeRender(stroke);
+  if (cached.outline.length === 0) return;
 
   const adapted = stroke.tool === 'highlighter' ? stroke.color : adaptInkColor(stroke.color, darkMode);
   ctx.save();
@@ -234,28 +276,27 @@ export function renderStroke(
     ctx.globalCompositeOperation = getHighlighterComposite(darkMode);
     ctx.globalAlpha = darkMode ? 0.34 : 0.42;
   } else if (stroke.tool === 'pencil') {
-    let avgTilt = 0;
-    for (const p of stroke.points) {
-      avgTilt += Math.hypot(p.tiltX, p.tiltY);
-    }
-    avgTilt = avgTilt / stroke.points.length;
-    const tiltFade = Math.max(0.48, 0.85 - avgTilt / 90);
+    const tiltFade = Math.max(0.48, 0.85 - cached.avgTilt / 90);
     ctx.globalAlpha = stroke.opacity * tiltFade;
   } else {
     ctx.globalAlpha = stroke.opacity;
   }
 
   ctx.fillStyle = adapted;
-  ctx.beginPath();
-  const [fx, fy] = outline[0];
-  ctx.moveTo(fx, fy);
-  for (let i = 0; i < outline.length; i++) {
-    const [x0, y0] = outline[i];
-    const [x1, y1] = outline[(i + 1) % outline.length];
-    ctx.quadraticCurveTo(x0, y0, (x0 + x1) / 2, (y0 + y1) / 2);
+  if (cached.path) {
+    ctx.fill(cached.path);
+  } else {
+    ctx.beginPath();
+    const [fx, fy] = cached.outline[0];
+    ctx.moveTo(fx, fy);
+    for (let i = 0; i < cached.outline.length; i++) {
+      const [x0, y0] = cached.outline[i];
+      const [x1, y1] = cached.outline[(i + 1) % cached.outline.length];
+      ctx.quadraticCurveTo(x0, y0, (x0 + x1) / 2, (y0 + y1) / 2);
+    }
+    ctx.closePath();
+    ctx.fill();
   }
-  ctx.closePath();
-  ctx.fill();
 
   // Subtle graphite grain overlay for pencil strokes
   if (stroke.tool === 'pencil' && stroke.points.length > 3) {

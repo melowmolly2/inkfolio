@@ -256,7 +256,7 @@ function scheduleNotebookSave(notebook: Notebook, getState: () => AppState, setS
         setState({ syncStatus: 'error' });
       }
     }
-  }, 350);
+  }, 800);
 
   saveTimers.set(notebook.id, timer);
 }
@@ -305,8 +305,8 @@ export const useAppStore = create<AppState>((set, get) => {
     const nb = state.notebooks.find((n) => n.id === state.activeNotebookId);
     if (!nb) return;
 
-    const prevSnapshot = recordHistory ? clonePages(nb.pages) : null;
-    const nextPages = mutator(clonePages(nb.pages), nb);
+    const prevSnapshot = recordHistory ? nb.pages : null;
+    const nextPages = mutator(nb.pages, nb);
     if (!nextPages) return;
 
     const updatedNb: Notebook = {
@@ -1599,7 +1599,7 @@ export const useAppStore = create<AppState>((set, get) => {
       const nb = state.notebooks.find((n) => n.id === state.activeNotebookId);
       if (!nb) return;
       const stack = state.historyByNotebook[nb.id] ?? { past: [], future: [] };
-      const past = [...stack.past, clonePages(nb.pages)].slice(-MAX_HISTORY);
+      const past = [...stack.past, nb.pages].slice(-MAX_HISTORY);
       set({
         historyByNotebook: {
           ...state.historyByNotebook,
@@ -1620,7 +1620,7 @@ export const useAppStore = create<AppState>((set, get) => {
 
       const previousPages = stack.past[stack.past.length - 1];
       const nextPast = stack.past.slice(0, -1);
-      const nextFuture = [clonePages(nb.pages), ...stack.future].slice(0, MAX_HISTORY);
+      const nextFuture = [nb.pages, ...stack.future].slice(0, MAX_HISTORY);
 
       const updatedNb: Notebook = {
         ...nb,
@@ -1651,7 +1651,7 @@ export const useAppStore = create<AppState>((set, get) => {
 
       const restoredPages = stack.future[0];
       const nextFuture = stack.future.slice(1);
-      const nextPast = [...stack.past, clonePages(nb.pages)].slice(-MAX_HISTORY);
+      const nextPast = [...stack.past, nb.pages].slice(-MAX_HISTORY);
 
       const updatedNb: Notebook = {
         ...nb,

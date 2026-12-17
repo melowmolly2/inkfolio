@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { BookmarkSimple, Copy, Plus, Trash } from '@phosphor-icons/react';
 import { isScratchOutGesture, selectByLasso } from '../engine/gestures';
 import {
@@ -34,6 +35,40 @@ interface Props {
 }
 
 const PEN_TOOLS = new Set<string>(['ballpoint', 'fountain', 'pencil', 'highlighter']);
+
+const MAX_DECODED_IMAGE_CACHE = 32;
+const decodedImageCache = new Map<string, HTMLImageElement>();
+
+async function loadCachedAssetImage(assetId: string): Promise<HTMLImageElement | null> {
+  const cached = decodedImageCache.get(assetId);
+  if (cached) {
+    decodedImageCache.delete(assetId);
+    decodedImageCache.set(assetId, cached);
+    return cached;
+  }
+
+  const asset = await getAsset(assetId);
+  if (!asset) return null;
+
+  return new Promise<HTMLImageElement | null>((resolve) => {
+    const url = URL.createObjectURL(asset.blob);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      if (decodedImageCache.size >= MAX_DECODED_IMAGE_CACHE) {
+        const oldestKey = decodedImageCache.keys().next().value;
+        if (oldestKey) decodedImageCache.delete(oldestKey);
+      }
+      decodedImageCache.set(assetId, img);
+      resolve(img);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      resolve(null);
+    };
+    img.src = url;
+  });
+}
 
 function toLogicalPoint(
   e: PointerEvent,
@@ -147,7 +182,7 @@ function ImageBlockOverlay({
   );
 }
 
-export function PageCanvas({
+export const PageCanvas = memo(function PageCanvas({
   page,
   pageIndex,
   isLastPage,
@@ -155,20 +190,20 @@ export function PageCanvas({
   scrollContainerRef,
 }: Props) {
   const {
-    activePageId,
     activeTool,
     toolConfigs,
-    ruler,
     eraserMode,
     palmRejection,
     pressureEnabled,
     scratchOutEnabled,
     holdToShapeEnabled,
     zoom,
-    setZoom,
     themeId,
     darkMode,
+    isActivePage,
+    ruler,
     selection,
+    setZoom,
     setSelection,
     clearSelection,
     moveSelection,
@@ -193,7 +228,48 @@ export function PageCanvas({
     markStylusDetected,
     snapshotHistory,
     showToast,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => ({
+      activeTool: s.activeTool,
+      toolConfigs: s.toolConfigs,
+      eraserMode: s.eraserMode,
+      palmRejection: s.palmRejection,
+      pressureEnabled: s.pressureEnabled,
+      scratchOutEnabled: s.scratchOutEnabled,
+      holdToShapeEnabled: s.holdToShapeEnabled,
+      zoom: s.zoom,
+      themeId: s.themeId,
+      darkMode: s.darkMode,
+      isActivePage: s.activePageId === page.id,
+      ruler: s.ruler.visible && s.activePageId === page.id ? s.ruler : null,
+      selection: s.selection && s.selection.pageId === page.id ? s.selection : null,
+      setZoom: s.setZoom,
+      setSelection: s.setSelection,
+      clearSelection: s.clearSelection,
+      moveSelection: s.moveSelection,
+      scaleSelection: s.scaleSelection,
+      recolorSelection: s.recolorSelection,
+      resizeSelectionStrokes: s.resizeSelectionStrokes,
+      duplicateSelection: s.duplicateSelection,
+      deleteSelection: s.deleteSelection,
+      setActivePage: s.setActivePage,
+      addStroke: s.addStroke,
+      eraseStrokesByIds: s.eraseStrokesByIds,
+      eraseStrokesAtPoint: s.eraseStrokesAtPoint,
+      addTextBlock: s.addTextBlock,
+      addImageFromFile: s.addImageFromFile,
+      autoAppendLastPage: s.autoAppendLastPage,
+      addPage: s.addPage,
+      duplicatePage: s.duplicatePage,
+      deletePage: s.deletePage,
+      togglePageBookmark: s.togglePageBookmark,
+      setPageTemplate: s.setPageTemplate,
+      setPageLineSpacing: s.setPageLineSpacing,
+      markStylusDetected: s.markStylusDetected,
+      snapshotHistory: s.snapshotHistory,
+      showToast: s.showToast,
+    }))
+  );
 
   const containerRef = useRef<HTMLDivElement>(null);
   const bgCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -202,6 +278,22 @@ export function PageCanvas({
 
   const [isVisible, setIsVisible] = useState(pageIndex < 2);
   const [newlyCreatedTextId, setNewlyCreatedTextId] = useState<string | null>(null);
+  const [renderZoom, setRenderZoom] = useState(zoom);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setRenderZoom(zoom), 110);
+    return () => window.clearTimeout(timer);
+  }, [zoom]);
+
+  const committedStateRef = useRef<{
+    scale: number;
+    width: number;
+    height: number;
+    darkMode: boolean;
+    imageBlocks: ImageBlock[];
+    strokes: Stroke[];
+  } | null>(null);
+  const committedRafRef = useRef<number | null>(null);
 
   const lastPenTimeRef = useRef<number>(0);
   const touchPointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
@@ -243,12 +335,15 @@ export function PageCanvas({
     const observer = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
+          if (!entry.isIntersecting) {
+            committedStateRef.current = null;
+          }
           setIsVisible(entry.isIntersecting);
         }
       },
       {
         root: scrollContainerRef.current,
-        rootMargin: '900px 0px',
+        rootMargin: '600px 0px',
       }
     );
     observer.observe(el);
@@ -257,11 +352,11 @@ export function PageCanvas({
 
   const getPixelScale = useCallback(() => {
     const dpr = window.devicePixelRatio || 1;
-    const rawScale = dpr * zoom;
+    const rawScale = dpr * renderZoom;
     const maxDim = Math.max(page.width, page.height);
     const maxAllowedScale = 3072 / Math.max(1, maxDim);
     return Math.min(rawScale, maxAllowedScale);
-  }, [page.width, page.height, zoom]);
+  }, [page.width, page.height, renderZoom]);
 
   // 1. Render Background Canvas (Paper + PDF)
   useEffect(() => {
@@ -313,63 +408,140 @@ export function PageCanvas({
     };
   }, [isVisible, page.width, page.height, page.template, page.lineSpacing, page.pdfAssetId, page.pdfPageIndex, themeId, darkMode, getPixelScale]);
 
-  // 2. Render Committed Canvas (Images + Strokes/Shapes)
+  // 2. Render Committed Canvas (Cached Images + Incremental & Chunked Strokes)
   useEffect(() => {
     if (!isVisible) return;
     const canvas = committedCanvasRef.current;
     if (!canvas) return;
 
     const scale = getPixelScale();
-    canvas.width = Math.round(page.width * scale);
-    canvas.height = Math.round(page.height * scale);
+    const targetW = Math.round(page.width * scale);
+    const targetH = Math.round(page.height * scale);
 
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
+
+    if (committedRafRef.current !== null) {
+      window.cancelAnimationFrame(committedRafRef.current);
+      committedRafRef.current = null;
+    }
+
+    const prev = committedStateRef.current;
+    const canAppendOnly =
+      prev !== null &&
+      canvas.width === targetW &&
+      canvas.height === targetH &&
+      prev.scale === scale &&
+      prev.width === page.width &&
+      prev.height === page.height &&
+      prev.darkMode === darkMode &&
+      prev.imageBlocks === page.imageBlocks &&
+      page.strokes.length > prev.strokes.length &&
+      (prev.strokes.length === 0 ||
+        page.strokes[prev.strokes.length - 1] === prev.strokes[prev.strokes.length - 1]);
+
+    if (canAppendOnly) {
+      ctx.save();
+      ctx.scale(scale, scale);
+      for (let i = prev.strokes.length; i < page.strokes.length; i++) {
+        renderStroke(ctx, page.strokes[i], darkMode);
+      }
+      ctx.restore();
+      committedStateRef.current = {
+        scale,
+        width: page.width,
+        height: page.height,
+        darkMode,
+        imageBlocks: page.imageBlocks,
+        strokes: page.strokes,
+      };
+      return;
+    }
+
+    canvas.width = targetW;
+    canvas.height = targetH;
+    committedStateRef.current = null;
 
     let cancelled = false;
 
     const drawAll = async () => {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-      // Draw images first
+      // Draw cached images first
       if (page.imageBlocks.length > 0) {
-        for (const ib of page.imageBlocks) {
-          const asset = await getAsset(ib.assetId);
-          if (cancelled || !asset) continue;
-          await new Promise<void>((resolve) => {
-            const url = URL.createObjectURL(asset.blob);
-            const img = new Image();
-            img.onload = () => {
-              URL.revokeObjectURL(url);
-              if (!cancelled) {
-                ctx.save();
-                ctx.scale(scale, scale);
-                ctx.drawImage(img, ib.x, ib.y, ib.width, ib.height);
-                ctx.restore();
-              }
-              resolve();
-            };
-            img.onerror = () => {
-              URL.revokeObjectURL(url);
-              resolve();
-            };
-            img.src = url;
-          });
-        }
+        const imgs = await Promise.all(
+          page.imageBlocks.map((ib) => loadCachedAssetImage(ib.assetId))
+        );
+        if (cancelled) return;
+        ctx.save();
+        ctx.scale(scale, scale);
+        page.imageBlocks.forEach((ib, idx) => {
+          const img = imgs[idx];
+          if (img) ctx.drawImage(img, ib.x, ib.y, ib.width, ib.height);
+        });
+        ctx.restore();
       }
 
       if (cancelled) return;
-      ctx.save();
-      ctx.scale(scale, scale);
-      for (const stroke of page.strokes) {
-        renderStroke(ctx, stroke, darkMode);
+
+      const strokes = page.strokes;
+      if (strokes.length <= 150) {
+        ctx.save();
+        ctx.scale(scale, scale);
+        for (const stroke of strokes) {
+          renderStroke(ctx, stroke, darkMode);
+        }
+        ctx.restore();
+        committedStateRef.current = {
+          scale,
+          width: page.width,
+          height: page.height,
+          darkMode,
+          imageBlocks: page.imageBlocks,
+          strokes,
+        };
+        return;
       }
-      ctx.restore();
+
+      // Time-sliced rendering (~10ms per frame) for dense Microsoft Journal pages
+      let idx = 0;
+      const stepChunk = () => {
+        if (cancelled) return;
+        const t0 = performance.now();
+        ctx.save();
+        ctx.scale(scale, scale);
+        while (idx < strokes.length) {
+          renderStroke(ctx, strokes[idx++], darkMode);
+          if (idx % 12 === 0 && performance.now() - t0 > 10) {
+            break;
+          }
+        }
+        ctx.restore();
+
+        if (idx < strokes.length) {
+          committedRafRef.current = window.requestAnimationFrame(stepChunk);
+        } else {
+          committedRafRef.current = null;
+          committedStateRef.current = {
+            scale,
+            width: page.width,
+            height: page.height,
+            darkMode,
+            imageBlocks: page.imageBlocks,
+            strokes,
+          };
+        }
+      };
+      stepChunk();
     };
 
     void drawAll();
     return () => {
       cancelled = true;
+      if (committedRafRef.current !== null) {
+        window.cancelAnimationFrame(committedRafRef.current);
+        committedRafRef.current = null;
+      }
     };
   }, [isVisible, page.width, page.height, page.strokes, page.imageBlocks, darkMode, getPixelScale]);
 
@@ -645,7 +817,7 @@ export function PageCanvas({
       if (selection) clearSelection();
       d.mode = 'draw';
       d.tool = activeTool as PenTool;
-      if (ruler.visible && page.id === activePageId) {
+      if (ruler && isActivePage) {
         const edge = detectRulerEdgeLock(pt, ruler);
         if (edge) {
           d.lockedRulerEdge = edge;
@@ -737,7 +909,7 @@ export function PageCanvas({
       }
 
       const pt =
-        d.mode === 'draw' && d.lockedRulerEdge && ruler.visible && page.id === activePageId
+        d.mode === 'draw' && d.lockedRulerEdge && ruler && isActivePage
           ? {
               ...rawPt,
               ...projectPointOntoRulerEdge(
@@ -1106,7 +1278,7 @@ export function PageCanvas({
               />
             ))}
 
-            {ruler.visible && page.id === activePageId && (
+            {ruler && isActivePage && (
               <RulerOverlay zoom={zoom} pageWidth={page.width} pageHeight={page.height} />
             )}
 
@@ -1185,4 +1357,4 @@ export function PageCanvas({
       </div>
     </div>
   );
-}
+});
