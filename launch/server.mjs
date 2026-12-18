@@ -397,10 +397,11 @@ function startStaticServer() {
         res.end('Not found');
         return;
       }
+      const isNoCache =
+        ext === '.html' || ext === '.webmanifest' || path.basename(filePath) === 'sw.js';
       res.writeHead(200, {
         'Content-Type': contentType,
-        'Cache-Control':
-          ext === '.html' || ext === '.webmanifest' ? 'no-cache' : 'public, max-age=31536000',
+        'Cache-Control': isNoCache ? 'no-cache' : 'public, max-age=31536000',
       });
       res.end(data);
     });
