@@ -341,3 +341,89 @@ export async function exportNotebookToPDF(
   const blob = new Blob([pdfBytes as unknown as BlobPart], { type: 'application/pdf' });
   triggerDownload(blob, `${notebook.title || 'InkFolio'}.pdf`);
 }
+
+export async function copyPageAsPNG(
+  page: Page,
+  themeOrDark: boolean | ThemeId
+): Promise<boolean> {
+  if (
+    typeof navigator === 'undefined' ||
+    !navigator.clipboard?.write ||
+    typeof ClipboardItem === 'undefined'
+  ) {
+    return false;
+  }
+  try {
+    const canvas = await renderPageCompositeCanvas(page, themeOrDark, 2);
+    const blob = await new Promise<Blob>((resolve, reject) =>
+      canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG encode failed'))), 'image/png')
+    );
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function printPages(pages: Page[], title = 'InkFolio'): Promise<void> {
+  if (pages.length === 0 || typeof document === 'undefined') return;
+  const dataUrls: string[] = [];
+  for (const page of pages) {
+    const canvas = await renderPageCompositeCanvas(page, false, 2);
+    dataUrls.push(canvas.toDataURL('image/png'));
+  }
+
+  const iframe = document.createElement('iframe');
+  iframe.style.position = 'fixed';
+  iframe.style.right = '0';
+  iframe.style.bottom = '0';
+  iframe.style.width = '0';
+  iframe.style.height = '0';
+  iframe.style.border = '0';
+  document.body.appendChild(iframe);
+
+  const doc = iframe.contentDocument;
+  const win = iframe.contentWindow;
+  if (!doc || !win) {
+    iframe.remove();
+    return;
+  }
+
+  const cleanup = () => {
+    setTimeout(() => iframe.remove(), 400);
+  };
+
+  doc.open();
+  doc.write(`<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>${escapeXml(title)}</title>
+  <style>
+    @page { margin: 0; }
+    html, body { margin: 0; padding: 0; background: #fff; }
+    img { width: 100%; height: auto; display: block; page-break-after: always; }
+    img:last-child { page-break-after: auto; }
+  </style>
+</head>
+<body></body>
+</html>`);
+  doc.close();
+
+  const imgPromises = dataUrls.map(
+    (src) =>
+      new Promise<void>((resolve) => {
+        const img = doc.createElement('img');
+        img.onload = () => resolve();
+        img.onerror = () => resolve();
+        img.src = src;
+        doc.body.appendChild(img);
+      })
+  );
+
+  await Promise.all(imgPromises);
+  win.addEventListener('afterprint', cleanup, { once: true });
+  setTimeout(cleanup, 60_000);
+  win.focus();
+  win.print();
+}

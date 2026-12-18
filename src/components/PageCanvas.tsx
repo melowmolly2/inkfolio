@@ -10,11 +10,18 @@ import {
   Lasso,
   Palette,
   Plus,
+  Printer,
   Scissors,
   TextT,
   Trash,
 } from '@phosphor-icons/react';
-import { isScratchOutGesture, selectByLasso } from '../engine/gestures';
+import { copyPageAsPNG, printPages } from '../engine/export';
+import {
+  detectInstantLassoGesture,
+  isLeftMarginSwipe,
+  isScratchOutGesture,
+  selectByLasso,
+} from '../engine/gestures';
 import {
   PAPER_TEMPLATES,
   SPACING_PRESET_LABELS,
@@ -237,6 +244,7 @@ export const PageCanvas = memo(function PageCanvas({
     palmRejection,
     pressureEnabled,
     scratchOutEnabled,
+    instantLassoEnabled,
     holdToShapeEnabled,
     zoom,
     themeId,
@@ -270,6 +278,7 @@ export const PageCanvas = memo(function PageCanvas({
     addImageFromFile,
     autoAppendLastPage,
     addPage,
+    addPageBefore,
     duplicatePage,
     deletePage,
     togglePageBookmark,
@@ -287,6 +296,7 @@ export const PageCanvas = memo(function PageCanvas({
       palmRejection: s.palmRejection,
       pressureEnabled: s.pressureEnabled,
       scratchOutEnabled: s.scratchOutEnabled,
+      instantLassoEnabled: s.instantLassoEnabled,
       holdToShapeEnabled: s.holdToShapeEnabled,
       zoom: s.zoom,
       themeId: s.themeId,
@@ -320,6 +330,7 @@ export const PageCanvas = memo(function PageCanvas({
       addImageFromFile: s.addImageFromFile,
       autoAppendLastPage: s.autoAppendLastPage,
       addPage: s.addPage,
+      addPageBefore: s.addPageBefore,
       duplicatePage: s.duplicatePage,
       deletePage: s.deletePage,
       togglePageBookmark: s.togglePageBookmark,
@@ -358,6 +369,7 @@ export const PageCanvas = memo(function PageCanvas({
     currentY: number;
   } | null>(null);
   const contextAnchorRef = useRef<{ x: number; y: number } | null>(null);
+  const suppressNextContextMenuRef = useRef(false);
 
   useEffect(() => {
     if (!addSpaceBar) return;
@@ -1242,9 +1254,14 @@ export const PageCanvas = memo(function PageCanvas({
     e.preventDefault();
     canvas.setPointerCapture(e.pointerId);
 
-    // Stylus eraser barrel/tail button check
+    // Stylus eraser barrel/tail button & stylus side-button lasso check
     const isStylusEraser =
       e.pointerType === 'pen' && ((e.buttons & 32) === 32 || e.button === 5);
+    const isStylusBarrelLasso =
+      e.pointerType === 'pen' && !isStylusEraser && ((e.buttons & 2) === 2 || e.button === 2);
+    if (isStylusBarrelLasso) {
+      suppressNextContextMenuRef.current = true;
+    }
 
     const d = drawingRef.current;
     clearDwellTimer();
@@ -1287,7 +1304,7 @@ export const PageCanvas = memo(function PageCanvas({
       return;
     }
 
-    if (activeTool === 'lasso') {
+    if (activeTool === 'lasso' || isStylusBarrelLasso) {
       clearSelection();
       d.mode = 'lasso';
       drawLivePreview();
@@ -1438,6 +1455,17 @@ export const PageCanvas = memo(function PageCanvas({
     }
 
     if (mode === 'draw') {
+      // Left-margin swipe gesture -> interactive Add Space / Split bar
+      if (tool !== 'highlighter' && !snappedShape && !lockedRulerEdge) {
+        const marginSwipe = isLeftMarginSwipe(points, page.strokes);
+        if (marginSwipe.triggered) {
+          clearActiveOverlay();
+          setAddSpaceBar({ originY: marginSwipe.y, currentY: marginSwipe.y });
+          showToast('Kéo thanh lên/xuống để chèn trống hoặc bấm Tách trang');
+          return;
+        }
+      }
+
       // Scratch-out gesture check (MS Journal signature feature)
       if (scratchOutEnabled && !snappedShape && !lockedRulerEdge) {
         const scratch = isScratchOutGesture(points, page.strokes, tool);
@@ -1445,6 +1473,18 @@ export const PageCanvas = memo(function PageCanvas({
           clearActiveOverlay();
           eraseStrokesByIds(page.id, scratch.erasedIds);
           showToast(`Đã gạch xóa ${scratch.erasedIds.length} nét`);
+          return;
+        }
+      }
+
+      // Instant Lasso (Circle-to-Select) gesture check
+      if (instantLassoEnabled && tool !== 'highlighter' && !snappedShape && !lockedRulerEdge) {
+        const nowTs = points[points.length - 1]?.t ?? Date.now();
+        const instantSel = detectInstantLassoGesture(points, page, nowTs);
+        if (instantSel) {
+          clearActiveOverlay();
+          setSelection(instantSel);
+          showToast('Đã khoanh chọn nhanh (Instant Lasso)');
           return;
         }
       }
@@ -1533,6 +1573,11 @@ export const PageCanvas = memo(function PageCanvas({
   };
 
   const handlePageContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (suppressNextContextMenuRef.current) {
+      suppressNextContextMenuRef.current = false;
+      e.preventDefault();
+      return;
+    }
     const target = e.target as HTMLElement | null;
     if (target && (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT')) {
       return;
@@ -1556,7 +1601,7 @@ export const PageCanvas = memo(function PageCanvas({
     }
 
     const menuW = 248;
-    const menuH = hitImageId ? 230 : 370;
+    const menuH = hitImageId ? 230 : 480;
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
     const vh = typeof window !== 'undefined' ? window.innerHeight : 820;
     const clampedX = Math.max(8, Math.min(e.clientX, vw - menuW - 8));
@@ -2045,6 +2090,19 @@ export const PageCanvas = memo(function PageCanvas({
                     <button
                       type="button"
                       onPointerDown={(ev) => ev.stopPropagation()}
+                      onClick={() => {
+                        splitPageAt(page.id, addSpaceBar.currentY);
+                        setAddSpaceBar(null);
+                      }}
+                      title="Tách trang tại vạch này"
+                      className="flex items-center gap-1 rounded-full bg-zinc-100 px-2 py-0.5 text-[10px] font-semibold text-zinc-700 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+                    >
+                      <Scissors size={11} />
+                      <span>Tách trang</span>
+                    </button>
+                    <button
+                      type="button"
+                      onPointerDown={(ev) => ev.stopPropagation()}
                       onClick={() => setAddSpaceBar(null)}
                       className="rounded-full bg-blue-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-blue-700"
                     >
@@ -2239,6 +2297,23 @@ export const PageCanvas = memo(function PageCanvas({
                     <button
                       type="button"
                       onClick={() => {
+                        setContextMenu(null);
+                        void copyPageAsPNG(page, themeId).then((ok) => {
+                          showToast(
+                            ok
+                              ? 'Đã sao chép ảnh trang vào Clipboard'
+                              : 'Trình duyệt hạn chế copy ảnh trực tiếp — hãy dùng Xuất PNG'
+                          );
+                        });
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                    >
+                      <Copy size={14} />
+                      <span>Sao chép trang (Ảnh PNG)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
                         duplicatePage(page.id);
                         setContextMenu(null);
                       }}
@@ -2246,6 +2321,17 @@ export const PageCanvas = memo(function PageCanvas({
                     >
                       <Copy size={14} />
                       <span>Nhân đôi trang</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        addPageBefore(page.id);
+                        setContextMenu(null);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                    >
+                      <Plus size={14} />
+                      <span>Chèn trang mới phía trên</span>
                     </button>
                     <button
                       type="button"
@@ -2306,6 +2392,17 @@ export const PageCanvas = memo(function PageCanvas({
                     >
                       <Export size={14} />
                       <span>Xuất trang / Sổ tay...</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setContextMenu(null);
+                        void printPages([page], `InkFolio — Trang ${pageIndex + 1}`);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                    >
+                      <Printer size={14} />
+                      <span>In trang này (Ctrl+P)</span>
                     </button>
 
                     <div className="my-1 h-px bg-zinc-200 dark:bg-zinc-700" />

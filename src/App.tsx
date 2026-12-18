@@ -15,6 +15,7 @@ import { SearchModal } from './components/SearchModal';
 import { Sidebar } from './components/Sidebar';
 import { ToastHost } from './components/ToastHost';
 import { TopBar } from './components/TopBar';
+import { printPages } from './engine/export';
 import { getTheme } from './engine/themes';
 import { clampZoom, computeWheelZoom } from './engine/zoom';
 import { isTauriRuntime } from './storage/localSync';
@@ -184,6 +185,17 @@ export function App() {
       if (e.key === 'F11') {
         e.preventDefault();
         void toggleFocusMode();
+        return;
+      }
+
+      if (mod && e.key.toLowerCase() === 'p') {
+        const nb = useAppStore
+          .getState()
+          .notebooks.find((n) => n.id === useAppStore.getState().activeNotebookId);
+        if (nb) {
+          e.preventDefault();
+          void printPages(nb.pages, nb.title);
+        }
         return;
       }
 

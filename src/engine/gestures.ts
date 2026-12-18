@@ -505,3 +505,110 @@ export function selectByLasso(
     bbox,
   };
 }
+
+/**
+ * Microsoft Journal-style Instant Lasso:
+ * Drawing a closed loop with a normal pen over mature content (>= ~0.9s old)
+ * selects the enclosed strokes/text/images without switching tools.
+ */
+export function detectInstantLassoGesture(
+  candidatePoints: StrokePoint[],
+  page: Page,
+  nowMs = Date.now()
+): SelectionState | null {
+  if (candidatePoints.length < 12) return null;
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let pathLen = 0;
+
+  for (let i = 0; i < candidatePoints.length; i++) {
+    const p = candidatePoints[i];
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+    if (i > 0) {
+      const prev = candidatePoints[i - 1];
+      pathLen += Math.hypot(p.x - prev.x, p.y - prev.y);
+    }
+  }
+
+  const width = maxX - minX;
+  const height = maxY - minY;
+  const diag = Math.hypot(width, height);
+  if (diag < 38 || width < 26 || height < 26 || pathLen < 110) {
+    return null;
+  }
+
+  if (Math.min(width, height) / Math.max(width, height) < 0.28) {
+    return null;
+  }
+
+  const first = candidatePoints[0];
+  const last = candidatePoints[candidatePoints.length - 1];
+  const startEndDist = Math.hypot(last.x - first.x, last.y - first.y);
+  if (startEndDist > Math.max(36, diag * 0.36)) {
+    return null;
+  }
+
+  const foldRatio = pathLen / diag;
+  if (foldRatio < 1.75 || foldRatio > 4.6) {
+    return null;
+  }
+
+  const hit = selectByLasso(candidatePoints, page);
+  if (!hit) return null;
+
+  // Journal 1-second safety rule: avoid turning fresh handwriting ("o", "0", circled digits) into lasso
+  let hasMatureTarget = hit.textIds.length > 0 || hit.imageIds.length > 0;
+  if (!hasMatureTarget) {
+    const strokeById = new Map(page.strokes.map((s) => [s.id, s]));
+    for (const id of hit.strokeIds) {
+      const st = strokeById.get(id);
+      if (!st || st.points.length === 0) continue;
+      const lastT = st.points[st.points.length - 1].t;
+      if (nowMs - lastT >= 900 || Math.abs(nowMs - lastT) > 60_000) {
+        hasMatureTarget = true;
+        break;
+      }
+    }
+  }
+
+  return hasMatureTarget ? hit : null;
+}
+
+/**
+ * Microsoft Journal-style Left-Margin Swipe:
+ * Swiping horizontally right from the empty left page edge opens the Add Space / Split Page bar.
+ */
+export function isLeftMarginSwipe(
+  candidatePoints: StrokePoint[],
+  existingStrokes: Stroke[]
+): { triggered: boolean; y: number } {
+  if (candidatePoints.length < 2) return { triggered: false, y: 0 };
+
+  const first = candidatePoints[0];
+  if (first.x > 36) return { triggered: false, y: 0 };
+
+  const last = candidatePoints[candidatePoints.length - 1];
+  const dx = last.x - first.x;
+  const dy = Math.abs(last.y - first.y);
+  if (dx < 56 || dy > 28) return { triggered: false, y: 0 };
+
+  let pathLen = 0;
+  for (let i = 1; i < candidatePoints.length; i++) {
+    const prev = candidatePoints[i - 1];
+    const curr = candidatePoints[i];
+    pathLen += Math.hypot(curr.x - prev.x, curr.y - prev.y);
+  }
+  if (pathLen > dx * 1.25) return { triggered: false, y: 0 };
+
+  if (existingStrokes.some((s) => hitTestStroke(s, first.x, first.y, 14))) {
+    return { triggered: false, y: 0 };
+  }
+
+  return { triggered: true, y: (first.y + last.y) / 2 };
+}

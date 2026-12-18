@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { isScratchOutGesture, selectByLasso } from '../gestures';
+import {
+  detectInstantLassoGesture,
+  isLeftMarginSwipe,
+  isScratchOutGesture,
+  selectByLasso,
+} from '../gestures';
 import { renderMarkdownWithMath } from '../markdownMath';
 import { detectSpacingPreset, getSpacingForTemplate } from '../paperRenderer';
 import {
@@ -508,6 +513,96 @@ describe('InkFolio engine', () => {
       expect(res.triggered).toBe(true);
       expect(res.erasedIds).toHaveLength(10);
       expect(res.erasedIds).toEqual(expect.arrayContaining(digits.map((d) => d.id)));
+    });
+  });
+
+  describe('detectInstantLassoGesture & isLeftMarginSwipe', () => {
+    it('detects Instant Lasso loop around mature strokes (>= 1s old) and ignores fresh strokes (< 900ms) or empty space', () => {
+      const targetPts: StrokePoint[] = [
+        { x: 180, y: 180, pressure: 0.5, tiltX: 0, tiltY: 0, t: 1000 },
+        { x: 220, y: 200, pressure: 0.5, tiltX: 0, tiltY: 0, t: 1050 },
+      ];
+      const page: Page = {
+        id: 'p-il',
+        width: 794,
+        height: 1123,
+        template: 'blank',
+        lineSpacing: 28,
+        strokes: [
+          {
+            id: 'old-stroke',
+            tool: 'ballpoint',
+            color: '#18181b',
+            size: 3,
+            opacity: 1,
+            points: targetPts,
+            bbox: computeBBox(targetPts),
+          },
+        ],
+        textBlocks: [],
+        imageBlocks: [],
+      };
+
+      const loop: StrokePoint[] = Array.from({ length: 25 }, (_, i) => {
+        const a = (i / 24) * Math.PI * 2;
+        return {
+          x: 200 + Math.cos(a) * 55,
+          y: 190 + Math.sin(a) * 45,
+          pressure: 0.5,
+          tiltX: 0,
+          tiltY: 0,
+          t: 2500 + i * 16,
+        };
+      });
+
+      // Brand-new stroke (< 900ms delta): ignored so circled handwriting isn't converted to lasso
+      expect(detectInstantLassoGesture(loop, page, 1500)).toBeNull();
+
+      // Mature stroke (>= 900ms old): selects enclosed stroke
+      const hit = detectInstantLassoGesture(loop, page, 2900);
+      expect(hit).not.toBeNull();
+      expect(hit?.strokeIds).toEqual(['old-stroke']);
+
+      // Empty space loop: ignored
+      const emptyLoop = loop.map((p) => ({ ...p, x: p.x + 300 }));
+      expect(detectInstantLassoGesture(emptyLoop, page, 2900)).toBeNull();
+    });
+
+    it('detects left-margin horizontal swipe cleanly while ignoring mid-page or stroke-overlapping strokes', () => {
+      const existing: Stroke = {
+        id: 'margin-ink',
+        tool: 'ballpoint',
+        color: '#18181b',
+        size: 3,
+        opacity: 1,
+        points: pts([
+          [16, 120],
+          [80, 120],
+        ]),
+        bbox: computeBBox([
+          { x: 16, y: 120 },
+          { x: 80, y: 120 },
+        ]),
+      };
+
+      const validSwipe = pts([
+        [14, 300],
+        [45, 302],
+        [95, 301],
+      ]);
+      expect(isLeftMarginSwipe(validSwipe, [existing])).toEqual({ triggered: true, y: 300.5 });
+
+      const midPageSwipe = pts([
+        [80, 300],
+        [160, 300],
+      ]);
+      expect(isLeftMarginSwipe(midPageSwipe, [existing]).triggered).toBe(false);
+
+      const overlappingSwipe = pts([
+        [14, 122],
+        [90, 122],
+      ]);
+      expect(isLeftMarginSwipe(overlappingSwipe, [existing]).triggered).toBe(false);
     });
   });
 

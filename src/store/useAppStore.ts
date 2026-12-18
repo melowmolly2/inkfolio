@@ -103,6 +103,7 @@ interface AppState {
   palmRejection: boolean;
   pressureEnabled: boolean;
   scratchOutEnabled: boolean;
+  instantLassoEnabled: boolean;
   holdToShapeEnabled: boolean;
   zoom: number;
   themeId: ThemeId;
@@ -139,6 +140,7 @@ interface AppState {
   togglePalmRejection: () => void;
   togglePressureEnabled: () => void;
   toggleScratchOut: () => void;
+  toggleInstantLasso: () => void;
   toggleHoldToShape: () => void;
   setZoom: (zoom: number) => void;
   setTheme: (themeId: ThemeId) => void;
@@ -173,6 +175,7 @@ interface AppState {
 
   setActivePage: (pageId: string) => void;
   addPage: (afterPageId?: string, template?: PaperTemplate) => string | null;
+  addPageBefore: (beforePageId: string, template?: PaperTemplate) => string | null;
   autoAppendLastPage: () => void;
   duplicatePage: (pageId: string) => void;
   deletePage: (pageId: string) => void;
@@ -488,6 +491,7 @@ export const useAppStore = create<AppState>((set, get) => {
     palmRejection: true,
     pressureEnabled: true,
     scratchOutEnabled: true,
+    instantLassoEnabled: true,
     holdToShapeEnabled: true,
     zoom: 1,
     themeId: 'light',
@@ -528,6 +532,7 @@ export const useAppStore = create<AppState>((set, get) => {
         savedPalm,
         savedPressure,
         savedScratch,
+        savedInstantLasso,
         savedShape,
         savedPresets,
         savedFolders,
@@ -540,6 +545,7 @@ export const useAppStore = create<AppState>((set, get) => {
         getMeta<boolean>('palmRejection'),
         getMeta<boolean>('pressureEnabled'),
         getMeta<boolean>('scratchOutEnabled'),
+        getMeta<boolean>('instantLassoEnabled'),
         getMeta<boolean>('holdToShapeEnabled'),
         getMeta<PenPreset[]>('penPresets'),
         getAllFolders(),
@@ -594,6 +600,7 @@ export const useAppStore = create<AppState>((set, get) => {
         palmRejection: savedPalm ?? true,
         pressureEnabled: savedPressure ?? true,
         scratchOutEnabled: savedScratch ?? true,
+        instantLassoEnabled: savedInstantLasso ?? true,
         holdToShapeEnabled: savedShape ?? true,
         penPresets: savedPresets && savedPresets.length > 0 ? savedPresets : DEFAULT_PEN_PRESETS,
         localServerSyncAvailable: serverSync.available,
@@ -704,6 +711,12 @@ export const useAppStore = create<AppState>((set, get) => {
       const next = !get().scratchOutEnabled;
       set({ scratchOutEnabled: next });
       void setMeta('scratchOutEnabled', next);
+    },
+
+    toggleInstantLasso: () => {
+      const next = !get().instantLassoEnabled;
+      set({ instantLassoEnabled: next });
+      void setMeta('instantLassoEnabled', next);
     },
 
     toggleHoldToShape: () => {
@@ -919,7 +932,7 @@ export const useAppStore = create<AppState>((set, get) => {
           width: refPage?.width ?? dim.width,
           height: refPage?.height ?? dim.height,
           template: tpl,
-          lineSpacing: tpl === 'ruled' || tpl === 'cornell' ? 32 : 28,
+          lineSpacing: refPage?.lineSpacing ?? (tpl === 'ruled' || tpl === 'cornell' ? 32 : 28),
           strokes: [],
           textBlocks: [],
           imageBlocks: [],
@@ -930,6 +943,33 @@ export const useAppStore = create<AppState>((set, get) => {
         if (idx === -1) return [...pages, newPage];
         const next = [...pages];
         next.splice(idx + 1, 0, newPage);
+        return next;
+      });
+      if (createdId) set({ activePageId: createdId });
+      return createdId;
+    },
+
+    addPageBefore: (beforePageId, template) => {
+      let createdId: string | null = null;
+      mutateActiveNotebookPages((pages, nb) => {
+        const refPage = pages.find((p) => p.id === beforePageId) ?? pages[0];
+        const dim = PAGE_DIMENSIONS[nb.defaultPageSize];
+        const tpl = template ?? refPage?.template ?? nb.defaultTemplate;
+        const newPage: Page = {
+          id: `page-${crypto.randomUUID()}`,
+          width: refPage?.width ?? dim.width,
+          height: refPage?.height ?? dim.height,
+          template: tpl,
+          lineSpacing: refPage?.lineSpacing ?? (tpl === 'ruled' || tpl === 'cornell' ? 32 : 28),
+          strokes: [],
+          textBlocks: [],
+          imageBlocks: [],
+        };
+        createdId = newPage.id;
+        const idx = pages.findIndex((p) => p.id === beforePageId);
+        if (idx === -1) return [newPage, ...pages];
+        const next = [...pages];
+        next.splice(idx, 0, newPage);
         return next;
       });
       if (createdId) set({ activePageId: createdId });

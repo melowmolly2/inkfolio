@@ -56,6 +56,8 @@ export function FloatingToolbar() {
     togglePressureEnabled,
     scratchOutEnabled,
     toggleScratchOut,
+    instantLassoEnabled,
+    toggleInstantLasso,
     holdToShapeEnabled,
     toggleHoldToShape,
     stylusDetected,
@@ -91,6 +93,8 @@ export function FloatingToolbar() {
         togglePressureEnabled: s.togglePressureEnabled,
         scratchOutEnabled: s.scratchOutEnabled,
         toggleScratchOut: s.toggleScratchOut,
+        instantLassoEnabled: s.instantLassoEnabled,
+        toggleInstantLasso: s.toggleInstantLasso,
         holdToShapeEnabled: s.holdToShapeEnabled,
         toggleHoldToShape: s.toggleHoldToShape,
         stylusDetected: s.stylusDetected,
@@ -193,6 +197,23 @@ export function FloatingToolbar() {
                 type="checkbox"
                 checked={scratchOutEnabled}
                 onChange={toggleScratchOut}
+                className="h-4 w-4 accent-blue-600"
+              />
+            </label>
+
+            <label className="flex items-center justify-between cursor-pointer">
+              <div>
+                <div className="font-medium text-zinc-800 dark:text-zinc-200">
+                  Khoanh tròn để chọn (Instant Lasso)
+                </div>
+                <div className="text-[11px] text-zinc-500">
+                  Vẽ vòng kín quanh nét cũ để chọn ngay không cần đổi bút
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={instantLassoEnabled}
+                onChange={toggleInstantLasso}
                 className="h-4 w-4 accent-blue-600"
               />
             </label>

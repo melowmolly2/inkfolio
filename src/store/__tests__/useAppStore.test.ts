@@ -490,4 +490,27 @@ describe('useAppStore', () => {
     expect(pagesAfterUndo[0].textBlocks).toHaveLength(1);
     expect(pagesAfterUndo[0].imageBlocks).toHaveLength(1);
   });
+
+  it('supports addPageBefore and toggleInstantLasso persistence', () => {
+    const store = useAppStore.getState();
+    store.createNotebook({
+      title: 'Journal Page & Gesture Meta',
+      folderId: null,
+      coverColor: '#1e3a8a',
+      template: 'ruled',
+      pageSize: 'a4',
+    });
+    const firstId = useAppStore.getState().activePageId!;
+    const aboveId = store.addPageBefore(firstId);
+    expect(aboveId).toBeTruthy();
+    const pages = useAppStore.getState().notebooks[0].pages;
+    expect(pages).toHaveLength(2);
+    expect(pages[0].id).toBe(aboveId);
+    expect(pages[1].id).toBe(firstId);
+
+    expect(useAppStore.getState().instantLassoEnabled).toBe(true);
+    store.toggleInstantLasso();
+    expect(useAppStore.getState().instantLassoEnabled).toBe(false);
+    expect(memStore.meta.get('instantLassoEnabled')).toBe(false);
+  });
 });
