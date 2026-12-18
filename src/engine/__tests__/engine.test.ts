@@ -13,6 +13,7 @@ import { adaptInkColor } from '../smartColor';
 import { createStampStrokes } from '../stamps';
 import { buildStrokeOutline, computeBBox, splitStrokeByEraser } from '../strokeRenderer';
 import { getTheme } from '../themes';
+import { computeWheelZoom } from '../zoom';
 import type { Page, Stroke, StrokePoint } from '../../types/note';
 
 function pts(coords: [number, number][]): StrokePoint[] {
@@ -617,6 +618,35 @@ describe('InkFolio engine', () => {
       const res = isScratchOutGesture(pts(raw), targets);
       expect(res.triggered).toBe(true);
       expect(res.erasedIds).toHaveLength(8);
+    });
+  });
+
+  describe('computeWheelZoom', () => {
+    it('accumulates tiny Windows precision touchpad pinch deltas smoothly without rounding loss', () => {
+      let z = 1;
+      for (let i = 0; i < 20; i++) {
+        z = computeWheelZoom(z, -0.05, 0);
+      }
+      expect(z).toBeGreaterThan(1.01);
+      expect(z).toBeLessThan(1.02);
+    });
+
+    it('scales fast coalesced trackpad pinches smoothly without a sensitivity cliff', () => {
+      const slow = computeWheelZoom(1, -20, 0);
+      const fast = computeWheelZoom(1, -45, 0);
+      expect(fast).toBeGreaterThan(slow);
+      expect(fast).toBeGreaterThan(1.5);
+    });
+
+    it('zooms discrete Ctrl+Wheel steps cleanly and clamps within [0.5, 2.5]', () => {
+      const zoomedIn = computeWheelZoom(1, -120, 0);
+      const zoomedOut = computeWheelZoom(1, 120, 0);
+      expect(zoomedIn).toBeGreaterThan(1.15);
+      expect(zoomedIn).toBeLessThan(1.25);
+      expect(zoomedOut).toBeGreaterThan(0.8);
+      expect(zoomedOut).toBeLessThan(0.9);
+      expect(computeWheelZoom(2.45, -120, 0)).toBe(2.5);
+      expect(computeWheelZoom(0.52, 120, 0)).toBe(0.5);
     });
   });
 });

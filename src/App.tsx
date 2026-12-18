@@ -16,8 +16,15 @@ import { Sidebar } from './components/Sidebar';
 import { ToastHost } from './components/ToastHost';
 import { TopBar } from './components/TopBar';
 import { getTheme } from './engine/themes';
+import { clampZoom, computeWheelZoom } from './engine/zoom';
 import { isTauriRuntime } from './storage/localSync';
 import { flushPendingNotebookSaves, useAppStore } from './store/useAppStore';
+
+interface WebKitGestureEvent extends UIEvent {
+  scale: number;
+  clientX?: number;
+  clientY?: number;
+}
 
 export function App() {
   const {
@@ -88,6 +95,14 @@ export function App() {
   const previousToolRef = useRef(useAppStore.getState().activeTool);
   const spaceHeldRef = useRef(false);
   const preFocusRef = useRef<{ sidebarOpen: boolean; zoom: number } | null>(null);
+  const zoomScrollAnchorRef = useRef<{
+    contentX: number;
+    contentY: number;
+    cursorX: number;
+    cursorY: number;
+  } | null>(null);
+  const zoomScrollRafRef = useRef<number | null>(null);
+  const gestureStartZoomRef = useRef(1);
 
   useEffect(() => {
     void init();
@@ -190,6 +205,24 @@ export function App() {
         return;
       }
 
+      if (mod && (e.key === '=' || e.key === '+' || e.code === 'NumpadAdd')) {
+        e.preventDefault();
+        setZoom(useAppStore.getState().zoom + 0.1);
+        return;
+      }
+
+      if (mod && (e.key === '-' || e.code === 'NumpadSubtract')) {
+        e.preventDefault();
+        setZoom(useAppStore.getState().zoom - 0.1);
+        return;
+      }
+
+      if (mod && (e.key === '0' || e.code === 'Numpad0')) {
+        e.preventDefault();
+        setZoom(1);
+        return;
+      }
+
       if (isEditingText(e.target)) return;
 
       if (e.code === 'Space' && !e.repeat) {
@@ -241,24 +274,6 @@ export function App() {
 
       if (e.key === 'Escape' && useAppStore.getState().focusMode) {
         void toggleFocusMode(false);
-        return;
-      }
-
-      if (mod && (e.key === '=' || e.key === '+')) {
-        e.preventDefault();
-        setZoom(useAppStore.getState().zoom + 0.1);
-        return;
-      }
-
-      if (mod && e.key === '-') {
-        e.preventDefault();
-        setZoom(useAppStore.getState().zoom - 0.1);
-        return;
-      }
-
-      if (mod && e.key === '0') {
-        e.preventDefault();
-        setZoom(1);
         return;
       }
 
@@ -320,45 +335,76 @@ export function App() {
     undo,
   ]);
 
-  // Smooth cursor-centered Ctrl+Wheel & Trackpad 2-finger pinch Zoom (bound to window so it works before/after init)
+  // Smooth cursor-centered Ctrl+Wheel & Touchpad/Trackpad 2-finger pinch Zoom
   useEffect(() => {
+    const scheduleAnchoredScroll = (prevZoom: number, clientX: number, clientY: number) => {
+      const el = scrollRef.current;
+      if (!el || zoomScrollRafRef.current !== null) return;
+      const rect = el.getBoundingClientRect();
+      const cursorX = Math.max(0, Math.min(rect.width, clientX - rect.left));
+      const cursorY = Math.max(0, Math.min(rect.height, clientY - rect.top));
+      zoomScrollAnchorRef.current = {
+        contentX: (el.scrollLeft + cursorX) / prevZoom,
+        contentY: (el.scrollTop + cursorY) / prevZoom,
+        cursorX,
+        cursorY,
+      };
+      zoomScrollRafRef.current = requestAnimationFrame(() => {
+        zoomScrollRafRef.current = null;
+        const anchor = zoomScrollAnchorRef.current;
+        zoomScrollAnchorRef.current = null;
+        const targetEl = scrollRef.current;
+        if (!anchor || !targetEl) return;
+        const latestZoom = useAppStore.getState().zoom;
+        targetEl.scrollLeft = anchor.contentX * latestZoom - anchor.cursorX;
+        targetEl.scrollTop = anchor.contentY * latestZoom - anchor.cursorY;
+      });
+    };
+
     const onWheel = (e: WheelEvent) => {
       if (!e.ctrlKey && !e.metaKey) return;
       e.preventDefault();
 
-      const dy = e.deltaMode === 1 ? e.deltaY * 24 : e.deltaY;
-      if (dy === 0) return;
-
       const prevZoom = useAppStore.getState().zoom;
-      const isFineTrackpadPinch = Math.abs(dy) < 40;
-      const clampedDy = Math.max(-120, Math.min(120, dy));
-      const factor = isFineTrackpadPinch
-        ? Math.exp(-clampedDy * 0.008)
-        : Math.exp(-clampedDy * 0.0014);
-      const nextZoom = Math.max(0.5, Math.min(2.5, Math.round(prevZoom * factor * 1000) / 1000));
+      const nextZoom = computeWheelZoom(prevZoom, e.deltaY, e.deltaMode);
       if (nextZoom === prevZoom) return;
 
-      const el = scrollRef.current;
-      if (!el) {
-        setZoom(nextZoom);
-        return;
-      }
-
-      const rect = el.getBoundingClientRect();
-      const cursorX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
-      const cursorY = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
-      const contentX = el.scrollLeft + cursorX;
-      const contentY = el.scrollTop + cursorY;
-      const ratio = nextZoom / prevZoom;
-
       setZoom(nextZoom);
-      requestAnimationFrame(() => {
-        el.scrollLeft = contentX * ratio - cursorX;
-        el.scrollTop = contentY * ratio - cursorY;
-      });
+      scheduleAnchoredScroll(prevZoom, e.clientX, e.clientY);
     };
-    window.addEventListener('wheel', onWheel, { passive: false });
-    return () => window.removeEventListener('wheel', onWheel);
+
+    const onGestureStart = (rawEv: Event) => {
+      const e = rawEv as WebKitGestureEvent;
+      e.preventDefault();
+      gestureStartZoomRef.current = useAppStore.getState().zoom;
+    };
+
+    const onGestureChange = (rawEv: Event) => {
+      const e = rawEv as WebKitGestureEvent;
+      e.preventDefault();
+      if (!Number.isFinite(e.scale) || e.scale <= 0) return;
+      const prevZoom = useAppStore.getState().zoom;
+      const nextZoom = clampZoom(gestureStartZoomRef.current * e.scale);
+      if (nextZoom === prevZoom) return;
+      setZoom(nextZoom);
+      if (typeof e.clientX === 'number' && typeof e.clientY === 'number') {
+        scheduleAnchoredScroll(prevZoom, e.clientX, e.clientY);
+      }
+    };
+
+    window.addEventListener('wheel', onWheel, { passive: false, capture: true });
+    window.addEventListener('gesturestart', onGestureStart, { passive: false });
+    window.addEventListener('gesturechange', onGestureChange, { passive: false });
+    return () => {
+      window.removeEventListener('wheel', onWheel, { capture: true });
+      window.removeEventListener('gesturestart', onGestureStart);
+      window.removeEventListener('gesturechange', onGestureChange);
+      if (zoomScrollRafRef.current !== null) {
+        cancelAnimationFrame(zoomScrollRafRef.current);
+        zoomScrollRafRef.current = null;
+      }
+      zoomScrollAnchorRef.current = null;
+    };
   }, [setZoom]);
 
   // Clipboard paste (images or InkFolio selection)

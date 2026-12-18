@@ -15,6 +15,7 @@ import {
   splitStrokeByEraser,
 } from '../engine/strokeRenderer';
 import { getTheme, type ThemeId } from '../engine/themes';
+import { clampZoom } from '../engine/zoom';
 import { importPdfFile } from '../engine/pdfImport';
 import {
   deleteAssetsBatch,
@@ -687,7 +688,7 @@ export const useAppStore = create<AppState>((set, get) => {
       void setMeta('holdToShapeEnabled', next);
     },
 
-    setZoom: (zoom) => set({ zoom: Math.max(0.5, Math.min(2.5, Math.round(zoom * 1000) / 1000)) }),
+    setZoom: (zoom) => set({ zoom: clampZoom(zoom) }),
 
     setTheme: (themeId) => {
       const isDark = applyThemeDom(themeId);
