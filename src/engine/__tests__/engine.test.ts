@@ -367,6 +367,110 @@ describe('InkFolio engine', () => {
       const res = isScratchOutGesture(slowSine, [xAxis]);
       expect(res.triggered).toBe(false);
     });
+
+    it('does not erase neighboring strokes when writing cursive letters m or digit 8', () => {
+      // Simulate an existing letter just to the left whose tail comes near (x=100, y=100)
+      const leftNeighbor: Stroke = {
+        ...existing,
+        id: 'left-neighbor',
+        points: pts([
+          [60, 100],
+          [82, 95],
+          [98, 102],
+        ]),
+        bbox: computeBBox(
+          [
+            { x: 60, y: 95 },
+            { x: 98, y: 102 },
+          ],
+          8
+        ),
+      };
+
+      // Cursive "m" written next to it, starting at x=100 (grazing tail of leftNeighbor)
+      const letterM: [number, number][] = [];
+      for (let i = 0; i <= 36; i++) {
+        const frac = i / 36;
+        letterM.push([100 + frac * 52, 100 - Math.abs(Math.sin(frac * Math.PI * 3)) * 18]);
+      }
+      expect(isScratchOutGesture(pts(letterM), [leftNeighbor]).triggered).toBe(false);
+
+      // Looped digit "8" touching the tail of leftNeighbor (small compact figure)
+      const digit8: [number, number][] = [];
+      for (let i = 0; i <= 32; i++) {
+        const t = (i / 32) * Math.PI * 2;
+        digit8.push([106 + Math.sin(t) * 10, 100 + Math.sin(2 * t) * 18]);
+      }
+      expect(isScratchOutGesture(pts(digit8), [leftNeighbor]).triggered).toBe(false);
+    });
+
+    it('does not erase when writing a connected Vietnamese cursive word ("mình" / "minimum") brushing an existing word', () => {
+      const prevWord: Stroke = {
+        ...existing,
+        id: 'prev-word',
+        points: pts([
+          [40, 105],
+          [75, 102],
+          [98, 106],
+        ]),
+        bbox: computeBBox(
+          [
+            { x: 40, y: 102 },
+            { x: 98, y: 106 },
+          ],
+          8
+        ),
+      };
+
+      // Connected 7-arch cursive word (w=155px, h=24px) starting right at prevWord's end
+      const word: StrokePoint[] = [];
+      const steps = 70;
+      for (let i = 0; i <= steps; i++) {
+        const frac = i / steps;
+        word.push({
+          x: 96 + frac * 155,
+          y: 102 + Math.sin(frac * Math.PI * 7) * 12,
+          pressure: 0.5,
+          tiltX: 0,
+          tiltY: 0,
+          t: i * 16,
+        });
+      }
+      expect(isScratchOutGesture(word, [prevWord]).triggered).toBe(false);
+    });
+
+    it('does not erase a worksheet underline stroke when writing a slow cursive word directly along it', () => {
+      const underline: Stroke = {
+        ...existing,
+        id: 'worksheet-line',
+        points: pts([
+          [80, 112],
+          [280, 112],
+        ]),
+        bbox: computeBBox(
+          [
+            { x: 80, y: 112 },
+            { x: 280, y: 112 },
+          ],
+          8
+        ),
+      };
+
+      const slowWord: StrokePoint[] = [];
+      const steps = 64;
+      for (let i = 0; i <= steps; i++) {
+        const frac = i / steps;
+        slowWord.push({
+          x: 95 + frac * 170,
+          y: 102 + Math.sin(frac * Math.PI * 6) * 11,
+          pressure: 0.5,
+          tiltX: 0,
+          tiltY: 0,
+          t: i * 16, // ~260 px/s
+        });
+      }
+      expect(isScratchOutGesture(slowWord, [underline]).triggered).toBe(false);
+    });
   });
 
   describe('splitStrokeByEraser', () => {
