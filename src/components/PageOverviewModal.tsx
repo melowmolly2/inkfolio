@@ -36,6 +36,8 @@ function PageOverviewModalContent() {
   } = useAppStore();
 
   const [onlyBookmarked, setOnlyBookmarked] = useState(false);
+  const [draggedPageId, setDraggedPageId] = useState<string | null>(null);
+  const [dragOverPageId, setDragOverPageId] = useState<string | null>(null);
 
   const activeNb = notebooks.find((n) => n.id === activeNotebookId) ?? null;
   if (!activeNb) return null;
@@ -117,14 +119,46 @@ function PageOverviewModalContent() {
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4">
               {pagesToShow.map(({ page, idx }) => {
                 const isActive = page.id === activePageId;
+                const isDragTarget = dragOverPageId === page.id && draggedPageId !== page.id;
                 return (
                   <div
                     key={page.id}
+                    draggable={!onlyBookmarked}
+                    onDragStart={(e) => {
+                      if (onlyBookmarked) return;
+                      setDraggedPageId(page.id);
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData('text/plain', page.id);
+                    }}
+                    onDragOver={(e) => {
+                      if (onlyBookmarked || !draggedPageId) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      if (dragOverPageId !== page.id) setDragOverPageId(page.id);
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverPageId === page.id) setDragOverPageId(null);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      const sourceId = draggedPageId || e.dataTransfer.getData('text/plain');
+                      if (sourceId && sourceId !== page.id) {
+                        reorderPage(sourceId, idx);
+                      }
+                      setDraggedPageId(null);
+                      setDragOverPageId(null);
+                    }}
+                    onDragEnd={() => {
+                      setDraggedPageId(null);
+                      setDragOverPageId(null);
+                    }}
                     className={`group flex flex-col overflow-hidden rounded-xl border transition-all ${
-                      isActive
-                        ? 'border-blue-600 ring-2 ring-blue-500/30 shadow-md'
-                        : 'border-zinc-200 hover:border-blue-400 dark:border-zinc-800'
-                    }`}
+                      isDragTarget
+                        ? 'border-blue-500 ring-2 ring-blue-400 scale-[1.02] shadow-lg'
+                        : isActive
+                          ? 'border-blue-600 ring-2 ring-blue-500/30 shadow-md'
+                          : 'border-zinc-200 hover:border-blue-400 dark:border-zinc-800'
+                    } ${draggedPageId === page.id ? 'opacity-50' : ''}`}
                   >
                     {/* Miniature vector preview */}
                     <button

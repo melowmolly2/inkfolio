@@ -4,6 +4,7 @@ import {
   FilePdf,
   FolderPlus,
   FolderSimple,
+  PencilSimple,
   Plus,
   Star,
   Trash,
@@ -32,6 +33,7 @@ export function Sidebar() {
     deleteNotebook,
     moveNotebookToFolder,
     createFolder,
+    renameFolder,
     deleteFolder,
     importPdfIntoNewNotebook,
     importExternalFiles,
@@ -82,6 +84,8 @@ export function Sidebar() {
   const [tagFilter, setTagFilter] = useState<string | null>(null);
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [folderDraft, setFolderDraft] = useState('');
+  const [editingFolderId, setEditingFolderId] = useState<string | null>(null);
+  const [editingFolderDraft, setEditingFolderDraft] = useState('');
 
   const pdfInputRef = useRef<HTMLInputElement>(null);
   const jsonInputRef = useRef<HTMLInputElement>(null);
@@ -105,6 +109,14 @@ export function Sidebar() {
     }
     setFolderDraft('');
     setCreatingFolder(false);
+  };
+
+  const commitFolderRename = () => {
+    if (editingFolderId && editingFolderDraft.trim()) {
+      renameFolder(editingFolderId, editingFolderDraft.trim());
+    }
+    setEditingFolderId(null);
+    setEditingFolderDraft('');
   };
 
   return (
@@ -245,6 +257,7 @@ export function Sidebar() {
 
           {folders.map((folder) => {
             const count = notebooks.filter((n) => n.folderId === folder.id).length;
+            const isEditing = editingFolderId === folder.id;
             return (
               <div
                 key={folder.id}
@@ -254,28 +267,63 @@ export function Sidebar() {
                     : 'text-zinc-700 hover:bg-zinc-200/60 dark:text-zinc-300 dark:hover:bg-zinc-800'
                 }`}
               >
-                <button
-                  type="button"
-                  onClick={() => setFilterMode(folder.id)}
-                  className="flex flex-1 items-center gap-2 text-left min-w-0"
-                >
-                  <FolderSimple size={15} style={{ color: folder.color }} weight="fill" />
-                  <span className="truncate">{folder.name}</span>
-                </button>
-                <div className="flex items-center gap-1">
-                  <span className="text-[11px] opacity-60">{count}</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (filterMode === folder.id) setFilterMode('all');
-                      deleteFolder(folder.id);
+                {isEditing ? (
+                  <input
+                    autoFocus
+                    value={editingFolderDraft}
+                    onChange={(e) => setEditingFolderDraft(e.target.value)}
+                    onBlur={commitFolderRename}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') commitFolderRename();
+                      if (e.key === 'Escape') {
+                        setEditingFolderId(null);
+                        setEditingFolderDraft('');
+                      }
                     }}
-                    title="Xóa thư mục"
-                    className="hidden group-hover:inline-flex rounded p-0.5 text-zinc-400 hover:text-red-500"
-                  >
-                    <Trash size={12} />
-                  </button>
-                </div>
+                    className="w-full rounded border border-blue-500 bg-white px-2 py-0.5 text-xs text-zinc-900 outline-none dark:bg-zinc-800 dark:text-zinc-100"
+                  />
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setFilterMode(folder.id)}
+                      onDoubleClick={() => {
+                        setEditingFolderId(folder.id);
+                        setEditingFolderDraft(folder.name);
+                      }}
+                      title="Bấm đúp hoặc nhấn biểu tượng bút để đổi tên thư mục"
+                      className="flex flex-1 items-center gap-2 text-left min-w-0"
+                    >
+                      <FolderSimple size={15} style={{ color: folder.color }} weight="fill" />
+                      <span className="truncate">{folder.name}</span>
+                    </button>
+                    <div className="flex items-center gap-1">
+                      <span className="text-[11px] opacity-60">{count}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingFolderId(folder.id);
+                          setEditingFolderDraft(folder.name);
+                        }}
+                        title="Đổi tên thư mục"
+                        className="hidden group-hover:inline-flex rounded p-0.5 text-zinc-400 hover:text-blue-600"
+                      >
+                        <PencilSimple size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (filterMode === folder.id) setFilterMode('all');
+                          deleteFolder(folder.id);
+                        }}
+                        title="Xóa thư mục"
+                        className="hidden group-hover:inline-flex rounded p-0.5 text-zinc-400 hover:text-red-500"
+                      >
+                        <Trash size={12} />
+                      </button>
+                    </div>
+                  </>
+                )}
               </div>
             );
           })}

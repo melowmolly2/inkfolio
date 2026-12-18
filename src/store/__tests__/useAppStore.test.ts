@@ -306,6 +306,7 @@ describe('useAppStore', () => {
     store.copySelection();
     expect(useAppStore.getState().clipboard?.strokes).toHaveLength(1);
     expect(useAppStore.getState().clipboard?.textBlocks).toHaveLength(1);
+    expect(useAppStore.getState().clipboard?.copiedAt).toBeGreaterThan(0);
 
     store.pasteClipboard(pageId);
     let page = useAppStore.getState().notebooks[0].pages[0];

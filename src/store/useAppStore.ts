@@ -78,6 +78,8 @@ interface ClipboardData {
   strokes: Stroke[];
   textBlocks: TextBlock[];
   imageBlocks: ImageBlock[];
+  copiedAt: number;
+  markerSynced: boolean;
 }
 
 export interface ToastItem {
@@ -1408,7 +1410,8 @@ export const useAppStore = create<AppState>((set, get) => {
       const imageBlocks = structuredClone(
         page.imageBlocks.filter((ib) => sel.imageIds.includes(ib.id))
       );
-      set({ clipboard: { strokes, textBlocks, imageBlocks } });
+      const copiedAt = Date.now();
+      set({ clipboard: { strokes, textBlocks, imageBlocks, copiedAt, markerSynced: false } });
 
       // Clear stale OS clipboard image so internal Ctrl+C -> Ctrl+V pastes this selection reliably
       if (
@@ -1416,7 +1419,16 @@ export const useAppStore = create<AppState>((set, get) => {
         typeof navigator !== 'undefined' &&
         navigator.clipboard?.writeText
       ) {
-        void navigator.clipboard.writeText(`inkfolio:selection:${Date.now()}`).catch(() => {});
+        void navigator.clipboard
+          .writeText(`inkfolio:selection:${copiedAt}`)
+          .then(() => {
+            set((s) =>
+              s.clipboard && s.clipboard.copiedAt === copiedAt
+                ? { clipboard: { ...s.clipboard, markerSynced: true } }
+                : s
+            );
+          })
+          .catch(() => {});
       }
 
       get().showToast('Đã sao chép vùng chọn');
@@ -1544,8 +1556,9 @@ export const useAppStore = create<AppState>((set, get) => {
       const img = page?.imageBlocks.find((ib) => ib.id === imageId);
       if (!img) return;
       const cloned = structuredClone(img);
+      const copiedAt = Date.now();
       set({
-        clipboard: { strokes: [], textBlocks: [], imageBlocks: [cloned] },
+        clipboard: { strokes: [], textBlocks: [], imageBlocks: [cloned], copiedAt, markerSynced: false },
       });
 
       if (

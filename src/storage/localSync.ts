@@ -229,6 +229,10 @@ export async function getLocalServerSyncStatus(): Promise<{
     }
   }
 
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { available: false, syncDir: null };
+  }
+
   try {
     const res = await fetch('/api/local-sync/status', { cache: 'no-store' });
     if (!res.ok) return { available: false, syncDir: null };

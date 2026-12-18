@@ -17,6 +17,7 @@ vi.mock('../db', () => ({
 }));
 
 import {
+  getLocalServerSyncStatus,
   notebookBaseName,
   notebookToObsidianMarkdown,
   restoreSerializedPackage,
@@ -205,5 +206,18 @@ describe('localSync storage & Obsidian serialization', () => {
         format: 'wrong-format' as 'inkfolio-v1',
       })
     ).rejects.toThrow();
+  });
+
+  it('skips /api/local-sync/status fetch when navigator.onLine is false', async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+    vi.stubGlobal('navigator', { onLine: false });
+    try {
+      const res = await getLocalServerSyncStatus();
+      expect(res).toEqual({ available: false, syncDir: null });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

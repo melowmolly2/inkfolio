@@ -415,8 +415,16 @@ export function App() {
 
       const items = Array.from(e.clipboardData?.items ?? []);
       const plainText = e.clipboardData?.getData('text/plain') || '';
+      const internalClip = useAppStore.getState().clipboard;
       const targetPageId = activePageId ?? activeNb?.pages[0]?.id;
-      if (plainText.startsWith('inkfolio:selection:') && useAppStore.getState().clipboard && targetPageId) {
+      const shouldPreferInternal =
+        internalClip &&
+        targetPageId &&
+        (plainText.startsWith('inkfolio:selection:') ||
+          (!internalClip.markerSynced &&
+            Date.now() - internalClip.copiedAt < 8000 &&
+            internalClip.imageBlocks.length === 0));
+      if (shouldPreferInternal) {
         e.preventDefault();
         pasteClipboard(targetPageId);
         return;
@@ -432,7 +440,7 @@ export function App() {
         }
       }
 
-      if (useAppStore.getState().clipboard && targetPageId) {
+      if (internalClip && targetPageId) {
         e.preventDefault();
         pasteClipboard(targetPageId);
       }
