@@ -1,0 +1,165 @@
+import type { Notebook, Page, TextBlock } from '../../types/note';
+import { PAGE_DIMENSIONS } from '../../types/note';
+
+interface MdChunk {
+  content: string;
+  isCode: boolean;
+}
+
+function splitMarkdownChunks(mdText: string): MdChunk[] {
+  const lines = mdText.replace(/\r\n/g, '\n').split('\n');
+  const chunks: MdChunk[] = [];
+  let buf: string[] = [];
+  let inCodeFence = false;
+  let inMathBlock = false;
+
+  const flush = (isCode: boolean) => {
+    const joined = buf.join('\n').trim();
+    buf = [];
+    if (joined) {
+      chunks.push({ content: joined, isCode });
+    }
+  };
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+
+    if (trimmed.startsWith('```')) {
+      if (!inCodeFence) {
+        flush(false);
+        inCodeFence = true;
+        buf.push(line);
+      } else {
+        buf.push(line);
+        inCodeFence = false;
+        flush(true);
+      }
+      continue;
+    }
+
+    if (inCodeFence) {
+      buf.push(line);
+      continue;
+    }
+
+    if (trimmed === '$$' || (trimmed.startsWith('$$') && !trimmed.endsWith('$$'))) {
+      if (!inMathBlock) {
+        flush(false);
+        inMathBlock = true;
+        buf.push(line);
+      } else {
+        buf.push(line);
+        inMathBlock = false;
+        flush(false);
+      }
+      continue;
+    }
+
+    if (inMathBlock) {
+      buf.push(line);
+      continue;
+    }
+
+    if (/^#{1,6}\s+/.test(trimmed)) {
+      flush(false);
+      chunks.push({ content: line, isCode: false });
+      continue;
+    }
+
+    if (trimmed === '') {
+      flush(false);
+      continue;
+    }
+
+    buf.push(line);
+  }
+
+  flush(inCodeFence);
+  return chunks;
+}
+
+function estimateChunkHeight(chunk: MdChunk): number {
+  const lines = chunk.content.split('\n');
+  let wrappedLines = 0;
+  for (const ln of lines) {
+    wrappedLines += Math.max(1, Math.ceil(ln.length / 72));
+  }
+  const linePx = chunk.isCode ? 21 : /^#{1,3}\s+/.test(chunk.content) ? 30 : 24;
+  return Math.max(44, Math.min(720, wrappedLines * linePx + 20));
+}
+
+/**
+ * Import a `.md` / `.markdown` note into paginated InkFolio `TextBlock` pages.
+ */
+export function importMarkdownString(mdText: string, fileName = 'note.md'): Notebook {
+  const chunks = splitMarkdownChunks(mdText);
+  const headingLine = mdText.match(/^#\s+(.+)$/m)?.[1]?.trim();
+  const title = headingLine || fileName.replace(/\.(md|markdown)$/i, '') || 'Ghi chú Markdown';
+
+  const pageW = PAGE_DIMENSIONS.a4.width;
+  const pageH = PAGE_DIMENSIONS.a4.height;
+  const marginX = 48;
+  const contentW = pageW - marginX * 2;
+  const topStart = 44;
+  const maxY = pageH - 44;
+
+  const pages: Page[] = [];
+  let currentBlocks: TextBlock[] = [];
+  let cursorY = topStart;
+
+  const pushPage = () => {
+    pages.push({
+      id: `page-${crypto.randomUUID()}`,
+      width: pageW,
+      height: pageH,
+      template: 'ruled',
+      lineSpacing: 32,
+      strokes: [],
+      textBlocks: currentBlocks,
+      imageBlocks: [],
+    });
+    currentBlocks = [];
+    cursorY = topStart;
+  };
+
+  for (const chunk of chunks) {
+    const h = estimateChunkHeight(chunk);
+    if (cursorY + h > maxY && currentBlocks.length > 0) {
+      pushPage();
+    }
+
+    currentBlocks.push({
+      id: `md-${crypto.randomUUID()}`,
+      x: marginX,
+      y: cursorY,
+      width: contentW,
+      height: h,
+      content: chunk.content,
+      fontSize: chunk.isCode ? 13 : /^#\s+/.test(chunk.content) ? 20 : 15,
+      fontFamily: chunk.isCode ? 'mono' : 'sans',
+      color: '#18181b',
+      bgColor: 'transparent',
+    });
+
+    cursorY += h + 14;
+  }
+
+  if (currentBlocks.length > 0 || pages.length === 0) {
+    pushPage();
+  }
+
+  const now = Date.now();
+  return {
+    id: `nb-${crypto.randomUUID()}`,
+    title,
+    folderId: null,
+    tags: ['markdown'],
+    coverColor: '#2563eb',
+    defaultTemplate: 'ruled',
+    defaultPageSize: 'a4',
+    starred: false,
+    createdAt: now,
+    updatedAt: now,
+    pages,
+  };
+}

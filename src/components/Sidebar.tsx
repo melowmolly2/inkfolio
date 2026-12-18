@@ -44,11 +44,27 @@ export function Sidebar() {
       const { open } = await import('@tauri-apps/plugin-dialog');
       const selected = await open({
         multiple: true,
-        title: 'Nhập sổ tay (.ink, .xopp, .excalidraw, .inkml, .json, .pdf)',
+        title:
+          'Nhập sổ tay (.ink, .note, .goodnotes, .sdocx, .xopp, .excalidraw, .canvas, .svg, .md, .inkml, .json, .pdf)',
         filters: [
           {
             name: 'Tài liệu & Sổ viết tay',
-            extensions: ['ink', 'xopp', 'xoj', 'excalidraw', 'inkml', 'json', 'pdf'],
+            extensions: [
+              'ink',
+              'note',
+              'goodnotes',
+              'sdocx',
+              'xopp',
+              'xoj',
+              'excalidraw',
+              'canvas',
+              'svg',
+              'md',
+              'markdown',
+              'inkml',
+              'json',
+              'pdf',
+            ],
           },
         ],
       });
@@ -116,7 +132,7 @@ export function Sidebar() {
           <button
             type="button"
             onClick={() => void handleImportExternalClick()}
-            title="Nhập .ink (MS Journal), .xopp (Xournal++), .excalidraw, .inkml, .inkfolio.json"
+            title="Nhập .ink (MS Journal), .note (Notability), .goodnotes, .sdocx (Samsung Notes), .xopp, .excalidraw, .canvas, .svg, .md, .inkml, .inkfolio.json"
             className="flex items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2 py-1.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700/70"
           >
             <UploadSimple size={14} className="text-blue-500" />
@@ -139,7 +155,7 @@ export function Sidebar() {
           ref={jsonInputRef}
           type="file"
           multiple
-          accept=".ink,.xopp,.xoj,.excalidraw,.inkml,.json,.inkfolio.json,application/json"
+          accept=".ink,.note,.goodnotes,.sdocx,.xopp,.xoj,.excalidraw,.canvas,.svg,.md,.markdown,.inkml,.json,.inkfolio.json,application/json,image/svg+xml"
           className="hidden"
           onChange={(e) => {
             const files = Array.from(e.target.files ?? []);

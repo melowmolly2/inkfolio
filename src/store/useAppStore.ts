@@ -1,11 +1,17 @@
 import { create } from 'zustand';
 import { detectSpacingPreset, getSpacingForTemplate } from '../engine/paperRenderer';
 import { importExcalidrawJson } from '../engine/formats/excalidraw';
+import { importGoodNotesBuffer } from '../engine/formats/goodnotes';
 import { importInkMLString } from '../engine/formats/inkml';
+import { importMarkdownString } from '../engine/formats/markdownImport';
 import {
   importMsJournalInkBuffer,
   importMsJournalInkFromTauriPath,
 } from '../engine/formats/msJournalInk';
+import { importNotabilityNoteBuffer } from '../engine/formats/notability';
+import { importObsidianCanvasJson } from '../engine/formats/obsidianCanvas';
+import { importSamsungNotesBuffer } from '../engine/formats/samsungNotes';
+import { importSvgString } from '../engine/formats/svgImport';
 import { importXoppBuffer } from '../engine/formats/xournalpp';
 import { createStampStrokes, type StampKind } from '../engine/stamps';
 import {
@@ -1685,6 +1691,59 @@ export const useAppStore = create<AppState>((set, get) => {
         const nb = importInkMLString(await file.text(), file.name);
         await addOrFocusNotebook(nb);
         get().showToast(`Đã nhập InkML "${nb.title}"`);
+        return;
+      }
+
+      if (lower.endsWith('.note')) {
+        get().showToast(`Đang đọc sổ Notability "${file.name}"...`);
+        const buf = new Uint8Array(await file.arrayBuffer());
+        const nb = importNotabilityNoteBuffer(buf, file.name);
+        await addOrFocusNotebook(nb);
+        const totalStrokes = nb.pages.reduce((acc, p) => acc + p.strokes.length, 0);
+        get().showToast(`Đã nhập Notability "${nb.title}" (${nb.pages.length} trang, ${totalStrokes} nét)`);
+        return;
+      }
+
+      if (lower.endsWith('.goodnotes')) {
+        get().showToast(`Đang đọc sổ GoodNotes "${file.name}"...`);
+        const buf = new Uint8Array(await file.arrayBuffer());
+        const nb = importGoodNotesBuffer(buf, file.name);
+        await addOrFocusNotebook(nb);
+        const totalStrokes = nb.pages.reduce((acc, p) => acc + p.strokes.length, 0);
+        get().showToast(`Đã nhập GoodNotes "${nb.title}" (${nb.pages.length} trang, ${totalStrokes} nét)`);
+        return;
+      }
+
+      if (lower.endsWith('.sdocx')) {
+        get().showToast(`Đang đọc Samsung Notes "${file.name}"...`);
+        const buf = new Uint8Array(await file.arrayBuffer());
+        const nb = importSamsungNotesBuffer(buf, file.name);
+        await addOrFocusNotebook(nb);
+        const totalStrokes = nb.pages.reduce((acc, p) => acc + p.strokes.length, 0);
+        get().showToast(`Đã nhập Samsung Notes "${nb.title}" (${nb.pages.length} trang, ${totalStrokes} nét)`);
+        return;
+      }
+
+      if (lower.endsWith('.canvas')) {
+        const nb = importObsidianCanvasJson(await file.text(), file.name);
+        await addOrFocusNotebook(nb);
+        const count = (nb.pages[0]?.textBlocks.length ?? 0) + (nb.pages[0]?.strokes.length ?? 0);
+        get().showToast(`Đã nhập Obsidian Canvas "${nb.title}" (${count} thành phần)`);
+        return;
+      }
+
+      if (lower.endsWith('.svg')) {
+        const nb = importSvgString(await file.text(), file.name);
+        await addOrFocusNotebook(nb);
+        const totalStrokes = nb.pages.reduce((acc, p) => acc + p.strokes.length, 0);
+        get().showToast(`Đã nhập SVG "${nb.title}" (${totalStrokes} nét vector)`);
+        return;
+      }
+
+      if (lower.endsWith('.md') || lower.endsWith('.markdown')) {
+        const nb = importMarkdownString(await file.text(), file.name);
+        await addOrFocusNotebook(nb);
+        get().showToast(`Đã nhập Markdown "${nb.title}" (${nb.pages.length} trang)`);
         return;
       }
 
