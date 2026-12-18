@@ -20,8 +20,8 @@ export interface ScratchOutResult {
   erasedIds: string[];
 }
 
-function countAxisReversals(values: number[]): number {
-  if (values.length < 3) return 0;
+function analyzeAxis(values: number[]): { span: number; reversals: number } {
+  if (values.length < 3) return { span: 0, reversals: 0 };
   let minVal = Infinity;
   let maxVal = -Infinity;
   for (const v of values) {
@@ -29,7 +29,7 @@ function countAxisReversals(values: number[]): number {
     if (v > maxVal) maxVal = v;
   }
   const span = maxVal - minVal;
-  if (span < 6) return 0;
+  if (span < 6) return { span, reversals: 0 };
   const minSwing = Math.max(5, span * 0.14);
 
   let dir = 0;
@@ -63,7 +63,7 @@ function countAxisReversals(values: number[]): number {
     }
   }
 
-  return reversals;
+  return { span, reversals };
 }
 
 /**
@@ -121,11 +121,14 @@ export function isScratchOutGesture(
     return { triggered: false, erasedIds: [] };
   }
 
-  // Must fold back over itself rather than progressing monotonically forward
+  // Must fold or oscillate noticeably rather than being a straight/gentle line
   const foldRatio = pathLen / diag;
-  if (foldRatio < 1.85) {
+  if (foldRatio < 1.15) {
     return { triggered: false, erasedIds: [] };
   }
+
+  const durationMs = candidatePoints[candidatePoints.length - 1].t - candidatePoints[0].t;
+  const avgSpeed = durationMs >= 30 ? (pathLen / durationMs) * 1000 : 0;
 
   const simplified = resampleMinDist(candidatePoints, 5);
   if (simplified.length < 5) {
@@ -148,7 +151,7 @@ export function isScratchOutGesture(
     }
   }
 
-  // Principal axis projection counts smooth U-turn and diagonal scribbles cleanly
+  // Principal axis projection counts smooth U-turn, long wavy cross-outs, and diagonal scribbles cleanly
   let meanX = 0;
   let meanY = 0;
   for (const p of simplified) {
@@ -174,22 +177,30 @@ export function isScratchOutGesture(
 
   const majorProj = simplified.map((p) => (p.x - meanX) * ux + (p.y - meanY) * uy);
   const minorProj = simplified.map((p) => -(p.x - meanX) * uy + (p.y - meanY) * ux);
-  const bestAxisReversals = Math.max(
-    countAxisReversals(majorProj),
-    countAxisReversals(minorProj)
-  );
+  const majorAxis = analyzeAxis(majorProj);
+  const minorAxis = analyzeAxis(minorProj);
+  const bestAxisReversals = Math.max(majorAxis.reversals, minorAxis.reversals);
 
-  const triggeredGesture =
-    bestAxisReversals >= 3 ||
-    (bestAxisReversals >= 2 && foldRatio >= 2.15) ||
-    (sharpReversals >= 3 && foldRatio >= 2.0);
+  const isClassicScribble =
+    foldRatio >= 1.85 &&
+    (bestAxisReversals >= 3 ||
+      (bestAxisReversals >= 2 && foldRatio >= 2.15) ||
+      (sharpReversals >= 3 && foldRatio >= 2.0));
 
-  if (!triggeredGesture) {
+  const isCandidateLongWave =
+    !isClassicScribble &&
+    majorAxis.span >= 90 &&
+    minorAxis.span >= 18 &&
+    minorAxis.reversals >= 4 &&
+    foldRatio >= 1.18;
+
+  if (!isClassicScribble && !isCandidateLongWave) {
     return { triggered: false, erasedIds: [] };
   }
 
   const erasedSet = new Set<string>();
-  const hitSamples = resampleMinDist(candidatePoints, 9);
+  const hitStep = Math.max(9, Math.min(14, pathLen / 160));
+  const hitSamples = resampleMinDist(candidatePoints, hitStep);
   const lastCandidate = candidatePoints[candidatePoints.length - 1];
   const lastHit = hitSamples[hitSamples.length - 1];
   if (lastCandidate && (!lastHit || lastHit.x !== lastCandidate.x || lastHit.y !== lastCandidate.y)) {
@@ -217,6 +228,16 @@ export function isScratchOutGesture(
 
   if (erasedSet.size === 0) {
     return { triggered: false, erasedIds: [] };
+  }
+
+  if (!isClassicScribble) {
+    const confirmedLongWave =
+      erasedSet.size >= 2 ||
+      avgSpeed >= 650 ||
+      (minorAxis.reversals >= 6 && minorAxis.span >= 24 && foldRatio >= 1.28);
+    if (!confirmedLongWave) {
+      return { triggered: false, erasedIds: [] };
+    }
   }
 
   return {

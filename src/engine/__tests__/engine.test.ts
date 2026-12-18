@@ -240,6 +240,132 @@ describe('InkFolio engine', () => {
       const tiltedPencil: StrokePoint[] = scribble.map((p) => ({ ...p, tiltX: 28, tiltY: 10 }));
       expect(isScratchOutGesture(tiltedPencil, [existing], 'pencil').triggered).toBe(false);
     });
+
+    it('detects a long fast wavy cross-out over a single stroke (~1100+ px/s)', () => {
+      const longExisting: Stroke = {
+        ...existing,
+        id: 'long-target',
+        points: pts([
+          [80, 100],
+          [280, 100],
+          [490, 100],
+        ]),
+        bbox: computeBBox(
+          [
+            { x: 80, y: 100 },
+            { x: 490, y: 100 },
+          ],
+          8
+        ),
+      };
+
+      const fastWave: StrokePoint[] = [];
+      const steps = 45;
+      for (let i = 0; i <= steps; i++) {
+        const frac = i / steps;
+        fastWave.push({
+          x: 70 + frac * 440,
+          y: 100 + Math.sin(frac * Math.PI * 9) * 18,
+          pressure: 0.5,
+          tiltX: 0,
+          tiltY: 0,
+          t: i * 10,
+        });
+      }
+
+      const res = isScratchOutGesture(fastWave, [longExisting]);
+      expect(res.triggered).toBe(true);
+      expect(res.erasedIds).toContain('long-target');
+    });
+
+    it('detects a long moderate-speed wavy cross-out spanning multiple strokes', () => {
+      const multiStrokes: Stroke[] = [
+        existing,
+        {
+          ...existing,
+          id: 'stroke-2',
+          points: pts([
+            [210, 100],
+            [290, 100],
+          ]),
+          bbox: computeBBox(
+            [
+              { x: 210, y: 100 },
+              { x: 290, y: 100 },
+            ],
+            8
+          ),
+        },
+        {
+          ...existing,
+          id: 'stroke-3',
+          points: pts([
+            [320, 100],
+            [400, 100],
+          ]),
+          bbox: computeBBox(
+            [
+              { x: 320, y: 100 },
+              { x: 400, y: 100 },
+            ],
+            8
+          ),
+        },
+      ];
+
+      const moderateWave: StrokePoint[] = [];
+      const steps = 40;
+      for (let i = 0; i <= steps; i++) {
+        const frac = i / steps;
+        moderateWave.push({
+          x: 90 + frac * 340,
+          y: 100 + Math.sin(frac * Math.PI * 8) * 16,
+          pressure: 0.5,
+          tiltX: 0,
+          tiltY: 0,
+          t: i * 28,
+        });
+      }
+
+      const res = isScratchOutGesture(moderateWave, multiStrokes);
+      expect(res.triggered).toBe(true);
+      expect(res.erasedIds).toEqual(expect.arrayContaining(['stroke-1', 'stroke-2', 'stroke-3']));
+    });
+
+    it('does not erase a single x-axis line when slowly sketching a 2-cycle sine wave', () => {
+      const xAxis: Stroke = {
+        ...existing,
+        id: 'x-axis',
+        points: pts([
+          [80, 100],
+          [380, 100],
+        ]),
+        bbox: computeBBox(
+          [
+            { x: 80, y: 100 },
+            { x: 380, y: 100 },
+          ],
+          8
+        ),
+      };
+
+      const slowSine: StrokePoint[] = [];
+      const steps = 32;
+      for (let i = 0; i <= steps; i++) {
+        const frac = i / steps;
+        slowSine.push({
+          x: 90 + frac * 260,
+          y: 100 + Math.sin(frac * Math.PI * 4) * 22,
+          pressure: 0.5,
+          tiltX: 0,
+          tiltY: 0,
+          t: i * 34, // ~320 px/s
+        });
+      }
+
+      const res = isScratchOutGesture(slowSine, [xAxis]);
+      expect(res.triggered).toBe(false);
+    });
   });
 
   describe('splitStrokeByEraser', () => {

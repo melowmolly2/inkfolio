@@ -14,8 +14,13 @@ import { getTheme } from '../engine/themes';
 import { useAppStore } from '../store/useAppStore';
 
 export function PageOverviewModal() {
+  const pageOverviewOpen = useAppStore((s) => s.pageOverviewOpen);
+  if (!pageOverviewOpen) return null;
+  return <PageOverviewModalContent />;
+}
+
+function PageOverviewModalContent() {
   const {
-    pageOverviewOpen,
     setPageOverviewOpen,
     notebooks,
     activeNotebookId,
@@ -31,8 +36,6 @@ export function PageOverviewModal() {
   } = useAppStore();
 
   const [onlyBookmarked, setOnlyBookmarked] = useState(false);
-
-  if (!pageOverviewOpen) return null;
 
   const activeNb = notebooks.find((n) => n.id === activeNotebookId) ?? null;
   if (!activeNb) return null;

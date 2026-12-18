@@ -21,7 +21,7 @@ import {
 } from '../engine/strokeRenderer';
 import { getTheme } from '../engine/themes';
 import { getAsset } from '../storage/db';
-import { useAppStore } from '../store/useAppStore';
+import { setPointerDrawingActive, useAppStore } from '../store/useAppStore';
 import type { ImageBlock, Page, PaperTemplate, PenTool, ShapeData, Stroke, StrokePoint } from '../types/note';
 import { RulerOverlay } from './RulerOverlay';
 import { TextBlockItem } from './TextBlockItem';
@@ -282,6 +282,10 @@ export const PageCanvas = memo(function PageCanvas({
   const bgCanvasRef = useRef<HTMLCanvasElement>(null);
   const committedCanvasRef = useRef<HTMLCanvasElement>(null);
   const activeCanvasRef = useRef<HTMLCanvasElement>(null);
+  const activeCtxRef = useRef<CanvasRenderingContext2D | null>(null);
+  const prepaintedStrokeRef = useRef<Stroke | null>(null);
+  const stylusMarkedRef = useRef(false);
+  const processEventsRef = useRef<(ev: PointerEvent, fromRawUpdate: boolean) => void>(() => {});
 
   const [isVisible, setIsVisible] = useState(pageIndex < 2);
   const [newlyCreatedTextId, setNewlyCreatedTextId] = useState<string | null>(null);
@@ -325,6 +329,12 @@ export const PageCanvas = memo(function PageCanvas({
     dwellAnchor: { x: number; y: number } | null;
     erasedAnything: boolean;
     panLast: { x: number; y: number } | null;
+    rect: DOMRect | null;
+    pathLen: number;
+    liveAnchorX: number;
+    liveAnchorY: number;
+    usedRawUpdate: boolean;
+    lastRawTime: number;
   }>({
     active: false,
     pointerId: null,
@@ -337,6 +347,12 @@ export const PageCanvas = memo(function PageCanvas({
     dwellAnchor: null,
     erasedAnything: false,
     panLast: null,
+    rect: null,
+    pathLen: 0,
+    liveAnchorX: 0,
+    liveAnchorY: 0,
+    usedRawUpdate: false,
+    lastRawTime: 0,
   });
 
   // Mount/unmount canvases smoothly with IntersectionObserver
@@ -348,6 +364,7 @@ export const PageCanvas = memo(function PageCanvas({
         for (const entry of entries) {
           if (!entry.isIntersecting) {
             committedStateRef.current = null;
+            activeCtxRef.current = null;
           }
           setIsVisible(entry.isIntersecting);
         }
@@ -368,6 +385,20 @@ export const PageCanvas = memo(function PageCanvas({
     const maxAllowedScale = 3072 / Math.max(1, maxDim);
     return Math.min(rawScale, maxAllowedScale);
   }, [page.width, page.height, renderZoom]);
+
+  const getActiveCtx = useCallback((): CanvasRenderingContext2D | null => {
+    const canvas = activeCanvasRef.current;
+    if (!canvas) {
+      activeCtxRef.current = null;
+      return null;
+    }
+    if (activeCtxRef.current && activeCtxRef.current.canvas === canvas) {
+      return activeCtxRef.current;
+    }
+    const ctx = canvas.getContext('2d', { desynchronized: true }) ?? canvas.getContext('2d');
+    activeCtxRef.current = ctx;
+    return ctx;
+  }, []);
 
   // 1. Render Background Canvas (Paper + PDF)
   useEffect(() => {
@@ -452,10 +483,14 @@ export const PageCanvas = memo(function PageCanvas({
         page.strokes[prev.strokes.length - 1] === prev.strokes[prev.strokes.length - 1]);
 
     if (canAppendOnly) {
+      const prepainted = prepaintedStrokeRef.current;
+      prepaintedStrokeRef.current = null;
       ctx.save();
       ctx.scale(scale, scale);
       for (let i = prev.strokes.length; i < page.strokes.length; i++) {
-        renderStroke(ctx, page.strokes[i], darkMode);
+        const s = page.strokes[i];
+        if (prepainted && s === prepainted) continue;
+        renderStroke(ctx, s, darkMode);
       }
       ctx.restore();
       committedStateRef.current = {
@@ -469,21 +504,20 @@ export const PageCanvas = memo(function PageCanvas({
       return;
     }
 
-    canvas.width = targetW;
-    canvas.height = targetH;
+    prepaintedStrokeRef.current = null;
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
     committedStateRef.current = null;
 
     let cancelled = false;
 
-    const drawAll = async () => {
+    const paintSynchronouslyOrChunked = (imgs: (HTMLImageElement | null)[]) => {
+      if (cancelled) return;
       ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-      // Draw cached images first
-      if (page.imageBlocks.length > 0) {
-        const imgs = await Promise.all(
-          page.imageBlocks.map((ib) => loadCachedAssetImage(ib.assetId))
-        );
-        if (cancelled) return;
+      if (imgs.length > 0) {
         ctx.save();
         ctx.scale(scale, scale);
         page.imageBlocks.forEach((ib, idx) => {
@@ -492,8 +526,6 @@ export const PageCanvas = memo(function PageCanvas({
         });
         ctx.restore();
       }
-
-      if (cancelled) return;
 
       const strokes = page.strokes;
       if (strokes.length <= 150) {
@@ -514,21 +546,37 @@ export const PageCanvas = memo(function PageCanvas({
         return;
       }
 
-      // Time-sliced rendering (~10ms per frame) for dense Microsoft Journal pages
       let idx = 0;
-      const stepChunk = () => {
-        if (cancelled) return;
+      const paintSlice = (budgetMs: number) => {
         const t0 = performance.now();
         ctx.save();
         ctx.scale(scale, scale);
         while (idx < strokes.length) {
           renderStroke(ctx, strokes[idx++], darkMode);
-          if (idx % 12 === 0 && performance.now() - t0 > 10) {
+          if (idx % 24 === 0 && performance.now() - t0 > budgetMs) {
             break;
           }
         }
         ctx.restore();
+      };
 
+      // Paint first 14ms synchronously so cached Path2D pages redraw with zero blank flicker
+      paintSlice(14);
+      if (idx >= strokes.length) {
+        committedStateRef.current = {
+          scale,
+          width: page.width,
+          height: page.height,
+          darkMode,
+          imageBlocks: page.imageBlocks,
+          strokes,
+        };
+        return;
+      }
+
+      const stepChunk = () => {
+        if (cancelled) return;
+        paintSlice(12);
         if (idx < strokes.length) {
           committedRafRef.current = window.requestAnimationFrame(stepChunk);
         } else {
@@ -543,10 +591,23 @@ export const PageCanvas = memo(function PageCanvas({
           };
         }
       };
-      stepChunk();
+      committedRafRef.current = window.requestAnimationFrame(stepChunk);
     };
 
-    void drawAll();
+    if (page.imageBlocks.length === 0) {
+      paintSynchronouslyOrChunked([]);
+    } else if (page.imageBlocks.every((ib) => decodedImageCache.has(ib.assetId))) {
+      paintSynchronouslyOrChunked(
+        page.imageBlocks.map((ib) => decodedImageCache.get(ib.assetId) ?? null)
+      );
+    } else {
+      void Promise.all(page.imageBlocks.map((ib) => loadCachedAssetImage(ib.assetId))).then(
+        (imgs) => {
+          paintSynchronouslyOrChunked(imgs);
+        }
+      );
+    }
+
     return () => {
       cancelled = true;
       if (committedRafRef.current !== null) {
@@ -556,21 +617,120 @@ export const PageCanvas = memo(function PageCanvas({
     };
   }, [isVisible, page.width, page.height, page.strokes, page.imageBlocks, darkMode, getPixelScale]);
 
-  // 3. Size Active Canvas
+  // 3. Size Active Canvas & initialize desynchronized context upfront
   useEffect(() => {
-    if (!isVisible) return;
+    if (!isVisible) {
+      activeCtxRef.current = null;
+      return;
+    }
     const canvas = activeCanvasRef.current;
     if (!canvas) return;
     const scale = getPixelScale();
-    canvas.width = Math.round(page.width * scale);
-    canvas.height = Math.round(page.height * scale);
-  }, [isVisible, page.width, page.height, getPixelScale]);
+    const targetW = Math.round(page.width * scale);
+    const targetH = Math.round(page.height * scale);
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+    getActiveCtx();
+  }, [isVisible, page.width, page.height, getPixelScale, getActiveCtx]);
+
+  const drawIncrementalPenPoints = useCallback(
+    (initialDot = false) => {
+      const canvas = activeCanvasRef.current;
+      const ctx = getActiveCtx();
+      const d = drawingRef.current;
+      if (!canvas || !ctx || !d.active || d.mode !== 'draw' || d.snappedShape) return;
+      if (d.tool === 'highlighter' || d.points.length === 0) return;
+
+      const scale = getPixelScale();
+      const cfg = toolConfigs[d.tool];
+      const adapted = adaptInkColor(cfg.color, darkMode);
+      const base = d.tool === 'fountain' ? cfg.size * 1.05 : cfg.size;
+      const computeLiveWidth = (pressure: number) => {
+        if (!pressureEnabled) return Math.max(1, base * 0.9);
+        const factor =
+          d.tool === 'fountain'
+            ? 0.42 + pressure * 0.95
+            : d.tool === 'pencil'
+              ? 0.65 + pressure * 0.55
+              : 0.55 + pressure * 0.72;
+        return Math.max(1, base * factor);
+      };
+
+      const alpha = d.tool === 'pencil' ? cfg.opacity * 0.78 : cfg.opacity;
+
+      if (initialDot) {
+        const p0 = d.points[0];
+        ctx.save();
+        ctx.scale(scale, scale);
+        ctx.fillStyle = adapted;
+        ctx.globalAlpha = alpha;
+        ctx.beginPath();
+        ctx.arc(p0.x, p0.y, computeLiveWidth(p0.pressure) / 2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+        d.liveAnchorX = p0.x;
+        d.liveAnchorY = p0.y;
+        liveDrawnCountRef.current = 1;
+        return;
+      }
+
+      const startIdx = Math.max(1, liveDrawnCountRef.current);
+      if (startIdx >= d.points.length) return;
+
+      let ax = d.liveAnchorX;
+      let ay = d.liveAnchorY;
+      let batchWidth: number | null = null;
+
+      ctx.save();
+      ctx.scale(scale, scale);
+      ctx.strokeStyle = adapted;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.globalAlpha = alpha;
+
+      for (let i = startIdx; i < d.points.length; i++) {
+        const pPrev = d.points[i - 1];
+        const pCurr = d.points[i];
+        const midX = (pPrev.x + pCurr.x) / 2;
+        const midY = (pPrev.y + pCurr.y) / 2;
+        const qWidth = Math.round(computeLiveWidth(pCurr.pressure) * 3) / 3;
+
+        if (batchWidth === null) {
+          batchWidth = qWidth;
+          ctx.lineWidth = batchWidth;
+          ctx.beginPath();
+          ctx.moveTo(ax, ay);
+        } else if (qWidth !== batchWidth) {
+          ctx.stroke();
+          batchWidth = qWidth;
+          ctx.lineWidth = batchWidth;
+          ctx.beginPath();
+          ctx.moveTo(ax, ay);
+        }
+
+        ctx.quadraticCurveTo(pPrev.x, pPrev.y, midX, midY);
+        ax = midX;
+        ay = midY;
+      }
+
+      if (batchWidth !== null) {
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      d.liveAnchorX = ax;
+      d.liveAnchorY = ay;
+      liveDrawnCountRef.current = d.points.length;
+    },
+    [darkMode, getActiveCtx, getPixelScale, pressureEnabled, toolConfigs]
+  );
 
   const drawLivePreview = useCallback(() => {
     const canvas = activeCanvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d', { desynchronized: true }) ?? canvas.getContext('2d');
-    if (!ctx) return;
+    const ctx = getActiveCtx();
+    if (!canvas || !ctx) return;
 
     const scale = getPixelScale();
     const d = drawingRef.current;
@@ -645,63 +805,8 @@ export const PageCanvas = memo(function PageCanvas({
       }
       ctx.stroke();
       ctx.restore();
-      return;
     }
-
-    // For short strokes <= 120 points, render full perfect-freehand live preview
-    if (d.points.length <= 120) {
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      ctx.save();
-      ctx.scale(scale, scale);
-      const previewStroke: Stroke = {
-        id: 'preview',
-        tool: d.tool,
-        color: cfg.color,
-        size: cfg.size,
-        opacity: cfg.opacity,
-        points: d.points,
-        bbox: { minX: 0, minY: 0, maxX: 0, maxY: 0 },
-        usePressure: pressureEnabled,
-      };
-      renderStroke(ctx, previewStroke, darkMode);
-      ctx.restore();
-      liveDrawnCountRef.current = d.points.length;
-      return;
-    }
-
-    // O(1) incremental canvas preview for long/fast strokes (> 120 points)
-    if (liveDrawnCountRef.current === 0) {
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-    }
-    const startIdx = Math.max(1, liveDrawnCountRef.current - 1);
-    if (startIdx >= d.points.length) return;
-
-    const adapted = adaptInkColor(cfg.color, darkMode);
-    ctx.save();
-    ctx.scale(scale, scale);
-    ctx.strokeStyle = adapted;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    ctx.globalAlpha = d.tool === 'pencil' ? cfg.opacity * 0.8 : cfg.opacity;
-
-    for (let i = startIdx; i < d.points.length; i++) {
-      const p0 = d.points[i - 1];
-      const p1 = d.points[i];
-      const midX = (p0.x + p1.x) / 2;
-      const midY = (p0.y + p1.y) / 2;
-      const prevMidX = i >= 2 ? (d.points[i - 2].x + p0.x) / 2 : p0.x;
-      const prevMidY = i >= 2 ? (d.points[i - 2].y + p0.y) / 2 : p0.y;
-      const pressureScale = pressureEnabled ? 0.55 + p1.pressure * 0.75 : 0.9;
-      ctx.lineWidth = Math.max(1, cfg.size * pressureScale);
-      ctx.beginPath();
-      ctx.moveTo(prevMidX, prevMidY);
-      ctx.quadraticCurveTo(p0.x, p0.y, midX, midY);
-      ctx.stroke();
-    }
-
-    ctx.restore();
-    liveDrawnCountRef.current = d.points.length;
-  }, [darkMode, getPixelScale, pressureEnabled, toolConfigs]);
+  }, [darkMode, getActiveCtx, getPixelScale, toolConfigs]);
 
   const scheduleLivePreview = useCallback(() => {
     if (liveRafRef.current !== null) return;
@@ -736,44 +841,44 @@ export const PageCanvas = memo(function PageCanvas({
     });
   }, [flushPendingErase]);
 
-  const clearDwellTimer = () => {
+  const clearDwellTimer = useCallback(() => {
     if (drawingRef.current.dwellTimer !== null) {
       window.clearTimeout(drawingRef.current.dwellTimer);
       drawingRef.current.dwellTimer = null;
     }
-  };
+  }, []);
 
-    const scheduleDwellCheck = (pt: StrokePoint) => {
-    if (!holdToShapeEnabled || drawingRef.current.lockedRulerEdge) return;
-    const d = drawingRef.current;
-    if (d.snappedShape) return;
+  const scheduleDwellCheck = useCallback(
+    (pt: StrokePoint) => {
+      if (!holdToShapeEnabled || drawingRef.current.lockedRulerEdge) return;
+      const d = drawingRef.current;
+      if (d.snappedShape) return;
 
-    if (!d.dwellAnchor || Math.hypot(pt.x - d.dwellAnchor.x, pt.y - d.dwellAnchor.y) > 6) {
-      clearDwellTimer();
-      d.dwellAnchor = { x: pt.x, y: pt.y };
-      d.dwellTimer = window.setTimeout(() => {
-        if (!d.active || d.mode !== 'draw' || d.snappedShape) return;
-        const shape = recognizeShape(d.points);
-        if (shape) {
-          d.snappedShape = shape;
-          drawLivePreview();
-          showToast('Đã nắn thành hình học');
-        }
-      }, 420);
-    }
-  };
+      if (!d.dwellAnchor || Math.hypot(pt.x - d.dwellAnchor.x, pt.y - d.dwellAnchor.y) > 6) {
+        clearDwellTimer();
+        d.dwellAnchor = { x: pt.x, y: pt.y };
+        d.dwellTimer = window.setTimeout(() => {
+          if (!d.active || d.mode !== 'draw' || d.snappedShape) return;
+          const shape = recognizeShape(d.points);
+          if (shape) {
+            d.snappedShape = shape;
+            drawLivePreview();
+            showToast('Đã nắn thành hình học');
+          }
+        }, 420);
+      }
+    },
+    [clearDwellTimer, drawLivePreview, holdToShapeEnabled, showToast]
+  );
 
-  const renderLaserLoop = useCallback(function tick() {
-    const canvas = activeCanvasRef.current;
-    if (!canvas) {
-      laserRafRef.current = null;
-      return;
-    }
-    const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      laserRafRef.current = null;
-      return;
-    }
+  const renderLaserLoop = useCallback(
+    function tick() {
+      const canvas = activeCanvasRef.current;
+      const ctx = getActiveCtx();
+      if (!canvas || !ctx) {
+        laserRafRef.current = null;
+        return;
+      }
 
     const now = performance.now();
     const LIFETIME = 900;
@@ -820,7 +925,148 @@ export const PageCanvas = memo(function PageCanvas({
     } else {
       laserRafRef.current = null;
     }
-  }, [getPixelScale]);
+  },
+  [getActiveCtx, getPixelScale]
+  );
+
+  const processPointerEvents = useCallback(
+    (nativeEv: PointerEvent, fromRawUpdate: boolean) => {
+      const d = drawingRef.current;
+      if (!d.active || d.pointerId !== nativeEv.pointerId) return;
+      const canvas = activeCanvasRef.current;
+      if (!canvas) return;
+
+      if (d.mode === 'pan') {
+        if (!fromRawUpdate && d.panLast && scrollContainerRef.current) {
+          const dx = nativeEv.clientX - d.panLast.x;
+          const dy = nativeEv.clientY - d.panLast.y;
+          scrollContainerRef.current.scrollLeft -= dx;
+          scrollContainerRef.current.scrollTop -= dy;
+          d.panLast = { x: nativeEv.clientX, y: nativeEv.clientY };
+        }
+        return;
+      }
+
+      const rect = d.rect ?? canvas.getBoundingClientRect();
+      if (!d.rect) d.rect = rect;
+
+      const coalesced = nativeEv.getCoalescedEvents ? nativeEv.getCoalescedEvents() : [nativeEv];
+      const events = coalesced.length > 0 ? coalesced : [nativeEv];
+      let addedPoint = false;
+
+      for (const ev of events) {
+        if (!fromRawUpdate && d.usedRawUpdate && ev.timeStamp > 0 && ev.timeStamp <= d.lastRawTime) {
+          continue;
+        }
+        if (fromRawUpdate) {
+          d.usedRawUpdate = true;
+          if (ev.timeStamp > d.lastRawTime) {
+            d.lastRawTime = ev.timeStamp;
+          }
+        }
+
+        const rawPt = toLogicalPoint(ev, rect, zoom, pressureEnabled);
+        if (d.mode === 'laser') {
+          laserPointsRef.current.push({ x: rawPt.x, y: rawPt.y, t: performance.now() });
+          continue;
+        }
+        if (d.mode === 'erase') {
+          pendingErasePtsRef.current.push({ x: rawPt.x, y: rawPt.y });
+          continue;
+        }
+
+        const pt =
+          d.mode === 'draw' && d.lockedRulerEdge && ruler && isActivePage
+            ? {
+                ...rawPt,
+                ...projectPointOntoRulerEdge(
+                  rawPt,
+                  ruler,
+                  d.lockedRulerEdge,
+                  Math.max(1, toolConfigs[d.tool].size * 0.4)
+                ),
+              }
+            : rawPt;
+
+        if (d.mode === 'draw' && d.snappedShape) {
+          if (d.snappedShape.kind === 'line' || d.snappedShape.kind === 'arrow') {
+            d.snappedShape = {
+              ...d.snappedShape,
+              points: [d.snappedShape.points[0], { x: pt.x, y: pt.y }],
+            };
+          } else if (d.snappedShape.kind === 'circle' || d.snappedShape.kind === 'ellipse') {
+            const cx = d.snappedShape.cx ?? pt.x;
+            const cy = d.snappedShape.cy ?? pt.y;
+            const r = Math.max(10, Math.hypot(pt.x - cx, pt.y - cy));
+            d.snappedShape = { ...d.snappedShape, rx: r, ry: r };
+          }
+          continue;
+        }
+
+        const last = d.points[d.points.length - 1];
+        const minDistSq = d.points.length > 400 ? 12.25 : d.points.length > 150 ? 6.25 : 2.25;
+        const dx = last ? pt.x - last.x : 0;
+        const dy = last ? pt.y - last.y : 0;
+        const distSq = dx * dx + dy * dy;
+
+        if (!last || distSq >= minDistSq) {
+          d.points.push(pt);
+          if (last) {
+            d.pathLen += Math.sqrt(distSq);
+          }
+          addedPoint = true;
+        }
+      }
+
+      if (d.mode === 'draw' && !d.snappedShape) {
+        if (d.points.length > 120 || d.pathLen > 650) {
+          clearDwellTimer();
+        } else if (addedPoint) {
+          scheduleDwellCheck(d.points[d.points.length - 1]);
+        }
+      }
+
+      if (d.mode === 'erase') {
+        scheduleEraseFlush();
+      } else if (d.mode === 'draw' && !d.snappedShape && d.tool !== 'highlighter') {
+        drawIncrementalPenPoints(false);
+      } else if (d.mode === 'draw' || d.mode === 'lasso') {
+        scheduleLivePreview();
+      }
+    },
+    [
+      clearDwellTimer,
+      drawIncrementalPenPoints,
+      isActivePage,
+      pressureEnabled,
+      ruler,
+      scheduleDwellCheck,
+      scheduleEraseFlush,
+      scheduleLivePreview,
+      scrollContainerRef,
+      toolConfigs,
+      zoom,
+    ]
+  );
+
+  useEffect(() => {
+    processEventsRef.current = processPointerEvents;
+  }, [processPointerEvents]);
+
+  useEffect(() => {
+    if (!isVisible || typeof window === 'undefined' || !('onpointerrawupdate' in window)) {
+      return;
+    }
+    const canvas = activeCanvasRef.current;
+    if (!canvas) return;
+    const onRawUpdate = (ev: Event) => {
+      processEventsRef.current(ev as PointerEvent, true);
+    };
+    canvas.addEventListener('pointerrawupdate', onRawUpdate);
+    return () => {
+      canvas.removeEventListener('pointerrawupdate', onRawUpdate);
+    };
+  }, [isVisible]);
 
   useEffect(() => {
     return () => {
@@ -833,13 +1079,17 @@ export const PageCanvas = memo(function PageCanvas({
       if (eraseRafRef.current !== null) {
         window.cancelAnimationFrame(eraseRafRef.current);
       }
+      setPointerDrawingActive(false);
     };
   }, []);
 
   const handlePointerEnter = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (e.pointerType === 'pen') {
       lastPenTimeRef.current = performance.now();
-      markStylusDetected();
+      if (!stylusMarkedRef.current) {
+        stylusMarkedRef.current = true;
+        markStylusDetected();
+      }
     }
   };
 
@@ -849,7 +1099,10 @@ export const PageCanvas = memo(function PageCanvas({
 
     if (e.pointerType === 'pen') {
       lastPenTimeRef.current = performance.now();
-      markStylusDetected();
+      if (!stylusMarkedRef.current) {
+        stylusMarkedRef.current = true;
+        markStylusDetected();
+      }
     }
 
     // Palm rejection: pen draws with touchAction: 'none'; fingers scroll/pinch smoothly unless pen is active/nearby
@@ -909,6 +1162,12 @@ export const PageCanvas = memo(function PageCanvas({
     d.lockedRulerEdge = null;
     d.dwellAnchor = null;
     d.erasedAnything = false;
+    d.rect = rect;
+    d.pathLen = 0;
+    d.liveAnchorX = pt.x;
+    d.liveAnchorY = pt.y;
+    d.usedRawUpdate = false;
+    d.lastRawTime = 0;
 
     if (activeTool === 'pan') {
       d.mode = 'pan';
@@ -927,6 +1186,7 @@ export const PageCanvas = memo(function PageCanvas({
 
     if (activeTool === 'eraser' || isStylusEraser) {
       d.mode = 'erase';
+      setPointerDrawingActive(true);
       pendingErasePtsRef.current.push({ x: pt.x, y: pt.y });
       flushPendingErase();
       return;
@@ -942,6 +1202,7 @@ export const PageCanvas = memo(function PageCanvas({
     if (PEN_TOOLS.has(activeTool)) {
       if (selection) clearSelection();
       d.mode = 'draw';
+      setPointerDrawingActive(true);
       d.tool = activeTool as PenTool;
       if (ruler && isActivePage) {
         const edge = detectRulerEdgeLock(pt, ruler);
@@ -954,17 +1215,26 @@ export const PageCanvas = memo(function PageCanvas({
             Math.max(1, toolConfigs[d.tool].size * 0.4)
           );
           d.points = [{ ...pt, x: proj.x, y: proj.y }];
+          d.liveAnchorX = proj.x;
+          d.liveAnchorY = proj.y;
         }
       }
       scheduleDwellCheck(d.points[0]);
-      drawLivePreview();
+      if (d.tool === 'highlighter') {
+        drawLivePreview();
+      } else {
+        drawIncrementalPenPoints(true);
+      }
     }
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (e.pointerType === 'pen') {
       lastPenTimeRef.current = performance.now();
-      markStylusDetected();
+      if (!stylusMarkedRef.current) {
+        stylusMarkedRef.current = true;
+        markStylusDetected();
+      }
     }
 
     if (palmRejection && e.pointerType === 'touch' && activeTool !== 'pan') {
@@ -998,77 +1268,7 @@ export const PageCanvas = memo(function PageCanvas({
       return;
     }
 
-    const d = drawingRef.current;
-    if (!d.active || d.pointerId !== e.pointerId) return;
-    const canvas = activeCanvasRef.current;
-    if (!canvas) return;
-
-    if (d.mode === 'pan' && d.panLast && scrollContainerRef.current) {
-      const dx = e.clientX - d.panLast.x;
-      const dy = e.clientY - d.panLast.y;
-      scrollContainerRef.current.scrollLeft -= dx;
-      scrollContainerRef.current.scrollTop -= dy;
-      d.panLast = { x: e.clientX, y: e.clientY };
-      return;
-    }
-
-    const rect = canvas.getBoundingClientRect();
-    const nativeEv = e.nativeEvent;
-    const coalesced = nativeEv.getCoalescedEvents ? nativeEv.getCoalescedEvents() : [nativeEv];
-    const events = coalesced.length > 0 ? coalesced : [nativeEv];
-
-    for (const ev of events) {
-      const rawPt = toLogicalPoint(ev, rect, zoom, pressureEnabled);
-      if (d.mode === 'laser') {
-        laserPointsRef.current.push({ x: rawPt.x, y: rawPt.y, t: performance.now() });
-        continue;
-      }
-      if (d.mode === 'erase') {
-        pendingErasePtsRef.current.push({ x: rawPt.x, y: rawPt.y });
-        continue;
-      }
-
-      const pt =
-        d.mode === 'draw' && d.lockedRulerEdge && ruler && isActivePage
-          ? {
-              ...rawPt,
-              ...projectPointOntoRulerEdge(
-                rawPt,
-                ruler,
-                d.lockedRulerEdge,
-                Math.max(1, toolConfigs[d.tool].size * 0.4)
-              ),
-            }
-          : rawPt;
-
-      if (d.mode === 'draw' && d.snappedShape) {
-        // Allow adjusting snapped line/arrow endpoint or circle/rect while holding
-        if (d.snappedShape.kind === 'line' || d.snappedShape.kind === 'arrow') {
-          d.snappedShape = {
-            ...d.snappedShape,
-            points: [d.snappedShape.points[0], { x: pt.x, y: pt.y }],
-          };
-        } else if (d.snappedShape.kind === 'circle' || d.snappedShape.kind === 'ellipse') {
-          const cx = d.snappedShape.cx ?? pt.x;
-          const cy = d.snappedShape.cy ?? pt.y;
-          const r = Math.max(10, Math.hypot(pt.x - cx, pt.y - cy));
-          d.snappedShape = { ...d.snappedShape, rx: r, ry: r };
-        }
-        continue;
-      }
-
-      const last = d.points[d.points.length - 1];
-      if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= 1.5) {
-        d.points.push(pt);
-        if (d.mode === 'draw') scheduleDwellCheck(pt);
-      }
-    }
-
-    if (d.mode === 'erase') {
-      scheduleEraseFlush();
-    } else if (d.mode === 'draw' || d.mode === 'lasso') {
-      scheduleLivePreview();
-    }
+    processPointerEvents(e.nativeEvent, false);
   };
 
   const finishStroke = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -1113,19 +1313,24 @@ export const PageCanvas = memo(function PageCanvas({
     d.points = [];
     d.snappedShape = null;
     d.lockedRulerEdge = null;
+    d.rect = null;
+    d.pathLen = 0;
     liveDrawnCountRef.current = 0;
+    setPointerDrawingActive(false);
 
     if (mode === 'laser' || mode === 'erase') {
       return;
     }
 
-    // Clear active overlay
-    if (canvas) {
-      const ctx = canvas.getContext('2d');
-      ctx?.clearRect(0, 0, canvas.width, canvas.height);
-    }
+    const clearActiveOverlay = () => {
+      if (canvas) {
+        const ctx = getActiveCtx();
+        ctx?.clearRect(0, 0, canvas.width, canvas.height);
+      }
+    };
 
     if (mode === 'lasso') {
+      clearActiveOverlay();
       if (points.length >= 3) {
         const sel = selectByLasso(points, page);
         if (sel) {
@@ -1142,13 +1347,17 @@ export const PageCanvas = memo(function PageCanvas({
       if (scratchOutEnabled && !snappedShape && !lockedRulerEdge) {
         const scratch = isScratchOutGesture(points, page.strokes, tool);
         if (scratch.triggered) {
+          clearActiveOverlay();
           eraseStrokesByIds(page.id, scratch.erasedIds);
           showToast(`Đã gạch xóa ${scratch.erasedIds.length} nét`);
           return;
         }
       }
 
-      if (points.length === 0) return;
+      if (points.length === 0) {
+        clearActiveOverlay();
+        return;
+      }
 
       const cfg = toolConfigs[tool];
       const finalShape: ShapeData | undefined =
@@ -1178,6 +1387,35 @@ export const PageCanvas = memo(function PageCanvas({
         usePressure: lockedRulerEdge ? false : pressureEnabled,
       };
 
+      // Pre-paint onto committedCanvas synchronously before clearing activeCanvas for 0-blink handoff
+      const committedCanvas = committedCanvasRef.current;
+      const prev = committedStateRef.current;
+      const scale = getPixelScale();
+      const targetW = Math.round(page.width * scale);
+      const targetH = Math.round(page.height * scale);
+      if (
+        committedCanvas &&
+        prev !== null &&
+        committedCanvas.width === targetW &&
+        committedCanvas.height === targetH &&
+        prev.scale === scale &&
+        prev.width === page.width &&
+        prev.height === page.height &&
+        prev.darkMode === darkMode &&
+        prev.imageBlocks === page.imageBlocks &&
+        prev.strokes === page.strokes
+      ) {
+        const committedCtx = committedCanvas.getContext('2d');
+        if (committedCtx) {
+          committedCtx.save();
+          committedCtx.scale(scale, scale);
+          renderStroke(committedCtx, stroke, darkMode);
+          committedCtx.restore();
+          prepaintedStrokeRef.current = stroke;
+        }
+      }
+
+      clearActiveOverlay();
       addStroke(page.id, stroke);
 
       // Auto-append new page if writing in the bottom 15% of the last page

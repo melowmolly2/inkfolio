@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import {
   ArrowClockwise,
   ArrowCounterClockwise,
@@ -29,9 +30,12 @@ export function TopBar({
   onToggleFocusMode: () => void;
 }) {
   const {
-    notebooks,
-    activeNotebookId,
-    historyByNotebook,
+    activeNbId,
+    activeNbTitle,
+    activeNbCoverColor,
+    activeNbTags,
+    canUndo,
+    canRedo,
     sidebarOpen,
     setSidebarOpen,
     setSearchOpen,
@@ -51,7 +55,39 @@ export function TopBar({
     syncDirPath,
     syncStatus,
     connectLocalSyncFolder,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => {
+      const nb = s.notebooks.find((n) => n.id === s.activeNotebookId) ?? null;
+      const stack = nb ? s.historyByNotebook[nb.id] : undefined;
+      return {
+        activeNbId: nb?.id ?? null,
+        activeNbTitle: nb?.title ?? null,
+        activeNbCoverColor: nb?.coverColor ?? null,
+        activeNbTags: nb?.tags ?? null,
+        canUndo: Boolean(stack && stack.past.length > 0),
+        canRedo: Boolean(stack && stack.future.length > 0),
+        sidebarOpen: s.sidebarOpen,
+        setSidebarOpen: s.setSidebarOpen,
+        setSearchOpen: s.setSearchOpen,
+        setExportOpen: s.setExportOpen,
+        setPageOverviewOpen: s.setPageOverviewOpen,
+        zoom: s.zoom,
+        setZoom: s.setZoom,
+        themeId: s.themeId,
+        setTheme: s.setTheme,
+        stylusDetected: s.stylusDetected,
+        renameNotebook: s.renameNotebook,
+        addTagToNotebook: s.addTagToNotebook,
+        removeTagFromNotebook: s.removeTagFromNotebook,
+        undo: s.undo,
+        redo: s.redo,
+        syncDirHandle: s.syncDirHandle,
+        syncDirPath: s.syncDirPath,
+        syncStatus: s.syncStatus,
+        connectLocalSyncFolder: s.connectLocalSyncFolder,
+      };
+    })
+  );
 
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
   const themeMenuRef = useRef<HTMLDivElement>(null);
@@ -69,26 +105,21 @@ export function TopBar({
 
   const currentTheme = getTheme(themeId);
 
-  const activeNb = notebooks.find((n) => n.id === activeNotebookId) ?? null;
-  const stack = activeNb ? historyByNotebook[activeNb.id] : undefined;
-  const canUndo = Boolean(stack && stack.past.length > 0);
-  const canRedo = Boolean(stack && stack.future.length > 0);
-
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
   const [addingTag, setAddingTag] = useState(false);
   const [tagDraft, setTagDraft] = useState('');
 
   const commitTitle = () => {
-    if (activeNb && titleDraft.trim()) {
-      renameNotebook(activeNb.id, titleDraft);
+    if (activeNbId && titleDraft.trim()) {
+      renameNotebook(activeNbId, titleDraft);
     }
     setEditingTitle(false);
   };
 
   const commitTag = () => {
-    if (activeNb && tagDraft.trim()) {
-      addTagToNotebook(activeNb.id, tagDraft);
+    if (activeNbId && tagDraft.trim()) {
+      addTagToNotebook(activeNbId, tagDraft);
     }
     setTagDraft('');
     setAddingTag(false);
@@ -110,11 +141,11 @@ export function TopBar({
           <SidebarSimple size={18} weight={sidebarOpen ? 'fill' : 'regular'} />
         </button>
 
-        {activeNb ? (
+        {activeNbId && activeNbTitle !== null ? (
           <div className="flex items-center gap-2 min-w-0">
             <span
               className="h-3 w-3 rounded-sm shrink-0"
-              style={{ backgroundColor: activeNb.coverColor }}
+              style={{ backgroundColor: activeNbCoverColor ?? '#2563eb' }}
             />
             {editingTitle ? (
               <input
@@ -132,18 +163,18 @@ export function TopBar({
               <button
                 type="button"
                 onClick={() => {
-                  setTitleDraft(activeNb.title);
+                  setTitleDraft(activeNbTitle);
                   setEditingTitle(true);
                 }}
                 title="Nhấp để đổi tên sổ tay"
                 className="truncate max-w-[220px] sm:max-w-[300px] text-left text-sm font-semibold text-zinc-900 hover:text-blue-600 dark:text-zinc-100 dark:hover:text-blue-400 transition-colors"
               >
-                {activeNb.title}
+                {activeNbTitle}
               </button>
             )}
 
             <div className="hidden md:flex items-center gap-1 overflow-x-auto">
-              {activeNb.tags.map((t) => (
+              {(activeNbTags ?? []).map((t) => (
                 <span
                   key={t}
                   className="inline-flex items-center gap-1 rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
@@ -151,7 +182,7 @@ export function TopBar({
                   #{t}
                   <button
                     type="button"
-                    onClick={() => removeTagFromNotebook(activeNb.id, t)}
+                    onClick={() => removeTagFromNotebook(activeNbId, t)}
                     className="hover:text-red-500"
                     title="Xóa thẻ"
                   >
@@ -199,7 +230,7 @@ export function TopBar({
         <button
           type="button"
           onClick={() => setPageOverviewOpen(true)}
-          disabled={!activeNb}
+          disabled={!activeNbId}
           title="Tổng quan trang (Ctrl+G)"
           className="flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-2 text-xs font-medium text-zinc-600 hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-300 dark:hover:bg-zinc-800"
         >
@@ -381,7 +412,7 @@ export function TopBar({
 
         <button
           type="button"
-          disabled={!activeNb}
+          disabled={!activeNbId}
           onClick={() => setExportOpen(true)}
           title="Xuất PDF / PNG / SVG / JSON"
           className="flex h-8 items-center gap-1.5 rounded-lg bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-700 active:scale-[0.98] disabled:opacity-40 transition-all"

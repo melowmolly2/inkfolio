@@ -246,9 +246,15 @@ const DEFAULT_RULER_STATE: RulerState = {
 
 const MAX_HISTORY = 60;
 const saveTimers = new Map<string, number>();
+const saveIdleHandles = new Map<string, number>();
+let pointerDrawingActive = false;
 let getStoreRef: (() => AppState) | null = null;
 let toastTimer: number | null = null;
 let toastSeq = 1;
+
+export function setPointerDrawingActive(active: boolean): void {
+  pointerDrawingActive = active;
+}
 
 function collectNotebookAssetIds(nb: Notebook): string[] {
   const ids: string[] = [];
@@ -272,11 +278,23 @@ function collectReferencedAssetIds(notebooks: Notebook[]): Set<string> {
 }
 
 export function flushPendingNotebookSaves(): void {
-  if (!getStoreRef || saveTimers.size === 0) return;
+  if (!getStoreRef || (saveTimers.size === 0 && saveIdleHandles.size === 0)) return;
   const notebooks = getStoreRef().notebooks;
-  for (const [nbId, timer] of Array.from(saveTimers.entries())) {
-    window.clearTimeout(timer);
-    saveTimers.delete(nbId);
+  const pendingIds = new Set<string>([...saveTimers.keys(), ...saveIdleHandles.keys()]);
+
+  for (const nbId of pendingIds) {
+    const timer = saveTimers.get(nbId);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      saveTimers.delete(nbId);
+    }
+    const idleHandle = saveIdleHandles.get(nbId);
+    if (idleHandle !== undefined) {
+      if (typeof window.cancelIdleCallback === 'function') {
+        window.cancelIdleCallback(idleHandle);
+      }
+      saveIdleHandles.delete(nbId);
+    }
     const latest = notebooks.find((n) => n.id === nbId);
     if (latest) {
       void saveNotebook(latest);
@@ -289,11 +307,24 @@ function clonePages(pages: Page[]): Page[] {
 }
 
 function scheduleNotebookSave(notebook: Notebook, getState: () => AppState, setState: (p: Partial<AppState>) => void) {
-  const existing = saveTimers.get(notebook.id);
-  if (existing) window.clearTimeout(existing);
-
-  const timer = window.setTimeout(async () => {
+  const existingTimer = saveTimers.get(notebook.id);
+  if (existingTimer !== undefined) {
+    window.clearTimeout(existingTimer);
     saveTimers.delete(notebook.id);
+  }
+  const existingIdle = saveIdleHandles.get(notebook.id);
+  if (existingIdle !== undefined) {
+    if (typeof window.cancelIdleCallback === 'function') {
+      window.cancelIdleCallback(existingIdle);
+    }
+    saveIdleHandles.delete(notebook.id);
+  }
+
+  const runPersist = async () => {
+    if (pointerDrawingActive) {
+      scheduleNotebookSave(notebook, getState, setState);
+      return;
+    }
     const latest = getState().notebooks.find((n) => n.id === notebook.id);
     if (!latest) return;
     await saveNotebook(latest);
@@ -317,7 +348,27 @@ function scheduleNotebookSave(notebook: Notebook, getState: () => AppState, setS
         setState({ syncStatus: 'error' });
       }
     }
-  }, 800);
+  };
+
+  const timer = window.setTimeout(() => {
+    saveTimers.delete(notebook.id);
+    if (pointerDrawingActive) {
+      scheduleNotebookSave(notebook, getState, setState);
+      return;
+    }
+    if (typeof window.requestIdleCallback === 'function') {
+      const idleHandle = window.requestIdleCallback(
+        () => {
+          saveIdleHandles.delete(notebook.id);
+          void runPersist();
+        },
+        { timeout: 1500 }
+      );
+      saveIdleHandles.set(notebook.id, idleHandle);
+    } else {
+      void runPersist();
+    }
+  }, 1500);
 
   saveTimers.set(notebook.id, timer);
 }

@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import {
   Eraser,
   FilePdf,
@@ -44,7 +45,7 @@ export function FloatingToolbar() {
     applyPenPreset,
     saveCurrentAsPreset,
     deletePenPreset,
-    ruler,
+    rulerVisible,
     toggleRuler,
     insertStamp,
     eraserMode,
@@ -59,23 +60,58 @@ export function FloatingToolbar() {
     toggleHoldToShape,
     stylusDetected,
     darkMode,
-    notebooks,
-    activeNotebookId,
     activePageId,
+    activePageTemplate,
+    activePageLineSpacing,
     setPageTemplate,
     setPageLineSpacing,
     addImageFromFile,
     appendPdfToCurrentNotebook,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => {
+      const nb = s.notebooks.find((n) => n.id === s.activeNotebookId) ?? null;
+      const page = nb?.pages.find((p) => p.id === s.activePageId) ?? nb?.pages[0] ?? null;
+      return {
+        activeTool: s.activeTool,
+        setActiveTool: s.setActiveTool,
+        toolConfigs: s.toolConfigs,
+        updateToolConfig: s.updateToolConfig,
+        penPresets: s.penPresets,
+        applyPenPreset: s.applyPenPreset,
+        saveCurrentAsPreset: s.saveCurrentAsPreset,
+        deletePenPreset: s.deletePenPreset,
+        rulerVisible: s.ruler.visible,
+        toggleRuler: s.toggleRuler,
+        insertStamp: s.insertStamp,
+        eraserMode: s.eraserMode,
+        setEraserMode: s.setEraserMode,
+        palmRejection: s.palmRejection,
+        togglePalmRejection: s.togglePalmRejection,
+        pressureEnabled: s.pressureEnabled,
+        togglePressureEnabled: s.togglePressureEnabled,
+        scratchOutEnabled: s.scratchOutEnabled,
+        toggleScratchOut: s.toggleScratchOut,
+        holdToShapeEnabled: s.holdToShapeEnabled,
+        toggleHoldToShape: s.toggleHoldToShape,
+        stylusDetected: s.stylusDetected,
+        darkMode: s.darkMode,
+        activePageId: page?.id ?? null,
+        activePageTemplate: page?.template ?? null,
+        activePageLineSpacing: page?.lineSpacing ?? 32,
+        setPageTemplate: s.setPageTemplate,
+        setPageLineSpacing: s.setPageLineSpacing,
+        addImageFromFile: s.addImageFromFile,
+        appendPdfToCurrentNotebook: s.appendPdfToCurrentNotebook,
+      };
+    })
+  );
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [stampsOpen, setStampsOpen] = useState(false);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const pdfInputRef = useRef<HTMLInputElement>(null);
 
-  const activeNb = notebooks.find((n) => n.id === activeNotebookId) ?? null;
-  const activePage =
-    activeNb?.pages.find((p) => p.id === activePageId) ?? activeNb?.pages[0] ?? null;
+  const hasActivePage = activePageId !== null && activePageTemplate !== null;
 
   const currentPen: PenTool = isPenTool(activeTool) ? activeTool : 'ballpoint';
   const config = toolConfigs[currentPen];
@@ -177,7 +213,7 @@ export function FloatingToolbar() {
             </label>
           </div>
 
-          {activePage && (
+          {hasActivePage && activePageId && activePageTemplate && (
             <div className="pt-2 border-t border-zinc-200 dark:border-zinc-800 space-y-1.5">
               <div className="font-medium text-zinc-700 dark:text-zinc-300">
                 Mẫu giấy trang hiện tại
@@ -187,9 +223,9 @@ export function FloatingToolbar() {
                   <button
                     key={tpl.id}
                     type="button"
-                    onClick={() => setPageTemplate(activePage.id, tpl.id)}
+                    onClick={() => setPageTemplate(activePageId, tpl.id)}
                     className={`rounded-lg px-2 py-1 text-[11px] font-medium border transition-colors ${
-                      activePage.template === tpl.id
+                      activePageTemplate === tpl.id
                         ? 'border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
                         : 'border-zinc-200 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800'
                     }`}
@@ -199,7 +235,7 @@ export function FloatingToolbar() {
                 ))}
               </div>
 
-              {activePage.template !== 'blank' && (
+              {activePageTemplate !== 'blank' && (
                 <div className="pt-1.5 flex items-center justify-between gap-2">
                   <span className="text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
                     Kích thước dòng / ô
@@ -207,7 +243,7 @@ export function FloatingToolbar() {
                   <div className="flex items-center gap-1">
                     {SPACING_PRESET_LABELS.map((preset) => {
                       const active =
-                        detectSpacingPreset(activePage.template, activePage.lineSpacing) ===
+                        detectSpacingPreset(activePageTemplate, activePageLineSpacing) ===
                         preset.id;
                       return (
                         <button
@@ -215,8 +251,8 @@ export function FloatingToolbar() {
                           type="button"
                           onClick={() =>
                             setPageLineSpacing(
-                              activePage.id,
-                              getSpacingForTemplate(activePage.template, preset.id)
+                              activePageId,
+                              getSpacingForTemplate(activePageTemplate, preset.id)
                             )
                           }
                           className={`rounded-lg px-2.5 py-1 text-[11px] font-medium border transition-colors ${
@@ -248,7 +284,7 @@ export function FloatingToolbar() {
       )}
 
       {/* Stamps Popover */}
-      {stampsOpen && activePage && (
+      {stampsOpen && activePageId && (
         <div className="pointer-events-auto w-60 rounded-2xl border border-zinc-200/90 bg-white/95 p-2.5 shadow-xl backdrop-blur-md dark:border-zinc-700/80 dark:bg-zinc-900/95 text-xs space-y-1">
           <div className="px-2 py-1 text-[11px] font-semibold text-zinc-500">
             Chèn mẫu trục &amp; hình học nhanh
@@ -258,7 +294,7 @@ export function FloatingToolbar() {
               key={st.id}
               type="button"
               onClick={() => {
-                insertStamp(activePage.id, st.id);
+                insertStamp(activePageId, st.id);
                 setStampsOpen(false);
               }}
               className="flex w-full items-center justify-between rounded-xl px-2.5 py-1.5 text-left font-medium text-zinc-700 hover:bg-blue-50 hover:text-blue-700 dark:text-zinc-200 dark:hover:bg-blue-950/50 dark:hover:text-blue-300"
@@ -479,7 +515,7 @@ export function FloatingToolbar() {
             onClick={toggleRuler}
             title="Thước kẻ thẳng (R)"
             className={`flex h-9 w-9 items-center justify-center rounded-xl transition-colors ${
-              ruler.visible
+              rulerVisible
                 ? 'bg-blue-600 text-white shadow-sm'
                 : 'text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800'
             }`}
@@ -488,7 +524,7 @@ export function FloatingToolbar() {
           </button>
           <button
             type="button"
-            disabled={!activePage}
+            disabled={!hasActivePage}
             onClick={() => {
               setSettingsOpen(false);
               setStampsOpen((v) => !v);
@@ -504,7 +540,7 @@ export function FloatingToolbar() {
           </button>
           <button
             type="button"
-            disabled={!activePage}
+            disabled={!hasActivePage}
             onClick={() => imageInputRef.current?.click()}
             title="Chèn hình ảnh vào trang"
             className="flex h-9 w-9 items-center justify-center rounded-xl text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-40 dark:text-zinc-300 dark:hover:bg-zinc-800"
@@ -543,7 +579,7 @@ export function FloatingToolbar() {
           className="hidden"
           onChange={(e) => {
             const file = e.target.files?.[0];
-            if (file && activePage) void addImageFromFile(activePage.id, file);
+            if (file && activePageId) void addImageFromFile(activePageId, file);
             e.target.value = '';
           }}
         />

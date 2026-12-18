@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import {
   ArrowClockwise,
   ArrowCounterClockwise,
@@ -22,8 +23,9 @@ export function App() {
   const {
     initialized,
     init,
-    notebooks,
-    activeNotebookId,
+    activeNb,
+    canUndo,
+    canRedo,
     activePageId,
     zoom,
     setZoom,
@@ -36,8 +38,6 @@ export function App() {
     themeId,
     focusMode,
     setFocusMode,
-    historyByNotebook,
-    selection,
     clearSelection,
     deleteSelection,
     copySelection,
@@ -48,7 +48,41 @@ export function App() {
     setNewNotebookOpen,
     toggleRuler,
     setPageOverviewOpen,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => {
+      const activeNb = s.notebooks.find((n) => n.id === s.activeNotebookId) ?? null;
+      const stack = activeNb ? s.historyByNotebook[activeNb.id] : undefined;
+      return {
+        initialized: s.initialized,
+        init: s.init,
+        activeNb,
+        canUndo: Boolean(stack && stack.past.length > 0),
+        canRedo: Boolean(stack && stack.future.length > 0),
+        activePageId: s.activePageId,
+        zoom: s.zoom,
+        setZoom: s.setZoom,
+        setActiveTool: s.setActiveTool,
+        undo: s.undo,
+        redo: s.redo,
+        setSearchOpen: s.setSearchOpen,
+        sidebarOpen: s.sidebarOpen,
+        setSidebarOpen: s.setSidebarOpen,
+        themeId: s.themeId,
+        focusMode: s.focusMode,
+        setFocusMode: s.setFocusMode,
+        clearSelection: s.clearSelection,
+        deleteSelection: s.deleteSelection,
+        copySelection: s.copySelection,
+        pasteClipboard: s.pasteClipboard,
+        duplicateSelection: s.duplicateSelection,
+        addImageFromFile: s.addImageFromFile,
+        addPage: s.addPage,
+        setNewNotebookOpen: s.setNewNotebookOpen,
+        toggleRuler: s.toggleRuler,
+        setPageOverviewOpen: s.setPageOverviewOpen,
+      };
+    })
+  );
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const previousToolRef = useRef(useAppStore.getState().activeTool);
@@ -59,11 +93,7 @@ export function App() {
     void init();
   }, [init]);
 
-  const activeNb = notebooks.find((n) => n.id === activeNotebookId) ?? null;
   const activeTheme = getTheme(themeId);
-  const stack = activeNb ? historyByNotebook[activeNb.id] : undefined;
-  const canUndo = Boolean(stack && stack.past.length > 0);
-  const canRedo = Boolean(stack && stack.future.length > 0);
 
   const handleFitWidth = useCallback(() => {
     const el = scrollRef.current;
@@ -186,25 +216,25 @@ export function App() {
         return;
       }
 
-      if (mod && e.key.toLowerCase() === 'c' && selection) {
+      if (mod && e.key.toLowerCase() === 'c' && useAppStore.getState().selection) {
         e.preventDefault();
         copySelection();
         return;
       }
 
-      if (mod && e.key.toLowerCase() === 'd' && selection) {
+      if (mod && e.key.toLowerCase() === 'd' && useAppStore.getState().selection) {
         e.preventDefault();
         duplicateSelection();
         return;
       }
 
-      if ((e.key === 'Delete' || e.key === 'Backspace') && selection) {
+      if ((e.key === 'Delete' || e.key === 'Backspace') && useAppStore.getState().selection) {
         e.preventDefault();
         deleteSelection();
         return;
       }
 
-      if (e.key === 'Escape' && selection) {
+      if (e.key === 'Escape' && useAppStore.getState().selection) {
         clearSelection();
         return;
       }
@@ -278,7 +308,6 @@ export function App() {
     deleteSelection,
     duplicateSelection,
     redo,
-    selection,
     setActiveTool,
     setNewNotebookOpen,
     setPageOverviewOpen,

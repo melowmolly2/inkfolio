@@ -13,7 +13,13 @@ interface SearchResult {
 }
 
 export function SearchModal() {
-  const { searchOpen, setSearchOpen, notebooks, selectNotebook } = useAppStore();
+  const searchOpen = useAppStore((s) => s.searchOpen);
+  if (!searchOpen) return null;
+  return <SearchModalContent />;
+}
+
+function SearchModalContent() {
+  const { setSearchOpen, notebooks, selectNotebook } = useAppStore();
   const [query, setQuery] = useState('');
 
   const results = useMemo<SearchResult[]>(() => {
@@ -85,8 +91,6 @@ export function SearchModal() {
 
     return list.slice(0, 30);
   }, [notebooks, query]);
-
-  if (!searchOpen) return null;
 
   return (
     <div

@@ -16,8 +16,13 @@ import { exportNotebookBackupJSON } from '../storage/localSync';
 import { useAppStore } from '../store/useAppStore';
 
 export function ExportModal() {
+  const exportOpen = useAppStore((s) => s.exportOpen);
+  if (!exportOpen) return null;
+  return <ExportModalContent />;
+}
+
+function ExportModalContent() {
   const {
-    exportOpen,
     setExportOpen,
     notebooks,
     activeNotebookId,
@@ -28,8 +33,6 @@ export function ExportModal() {
 
   const [useLightPaper, setUseLightPaper] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
-
-  if (!exportOpen) return null;
 
   const activeNb = notebooks.find((n) => n.id === activeNotebookId);
   if (!activeNb) return null;

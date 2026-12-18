@@ -8,14 +8,18 @@ import { PAGE_DIMENSIONS } from '../types/note';
 const COVER_COLORS = ['#2563eb', '#18181b', '#dc2626', '#15803d', '#d97706', '#7c3aed'];
 
 export function NewNotebookModal() {
-  const { newNotebookOpen, setNewNotebookOpen, folders, createNotebook } = useAppStore();
+  const newNotebookOpen = useAppStore((s) => s.newNotebookOpen);
+  if (!newNotebookOpen) return null;
+  return <NewNotebookModalContent />;
+}
+
+function NewNotebookModalContent() {
+  const { setNewNotebookOpen, folders, createNotebook } = useAppStore();
   const [title, setTitle] = useState('');
   const [folderId, setFolderId] = useState<string>('');
   const [coverColor, setCoverColor] = useState('#2563eb');
   const [template, setTemplate] = useState<PaperTemplate>('ruled');
   const [pageSize, setPageSize] = useState<PageSize>('a4');
-
-  if (!newNotebookOpen) return null;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
