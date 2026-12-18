@@ -402,4 +402,92 @@ describe('useAppStore', () => {
     expect(page.strokes).toHaveLength(2);
     expect(page.imageBlocks).toHaveLength(2);
   });
+
+  it('supports pulling space up with negative deltaY, targetIds, and splitPageAt with single-step Undo', () => {
+    const store = useAppStore.getState();
+    store.createNotebook({
+      title: 'Split & AddSpace Test',
+      folderId: null,
+      coverColor: '#0f172a',
+      template: 'ruled',
+      pageSize: 'a4',
+    });
+    const pageId = useAppStore.getState().activePageId!;
+
+    useAppStore.setState((s) => ({
+      notebooks: s.notebooks.map((nb) => ({
+        ...nb,
+        pages: nb.pages.map((p) =>
+          p.id === pageId
+            ? {
+                ...p,
+                strokes: [
+                  makeStroke('upper', 40, 100, 140, 100),
+                  makeStroke('lower', 40, 500, 140, 500),
+                ],
+                textBlocks: [
+                  {
+                    id: 'tb-lower',
+                    x: 40,
+                    y: 540,
+                    width: 200,
+                    height: 60,
+                    content: 'Bottom text',
+                    fontSize: 15,
+                    color: '#18181b',
+                    bgColor: 'transparent',
+                  },
+                ],
+                imageBlocks: [
+                  { id: 'ib-lower', assetId: 'img-a', x: 40, y: 630, width: 100, height: 80 },
+                ],
+              }
+            : p
+        ),
+      })),
+    }));
+
+    // Negative addSpaceAt pulls lower items up, without crossing into upper items if targetIds is set
+    store.addSpaceAt(pageId, 400, -80, {
+      recordHistory: true,
+      silent: true,
+      targetIds: {
+        strokeIds: new Set(['lower']),
+        textIds: new Set(['tb-lower']),
+        imageIds: new Set(['ib-lower']),
+      },
+    });
+    let page1 = useAppStore.getState().notebooks[0].pages[0];
+    expect(page1.strokes.find((s) => s.id === 'upper')?.bbox.minY).toBe(92);
+    expect(page1.strokes.find((s) => s.id === 'lower')?.bbox.minY).toBe(412); // shifted -80 from 492
+    expect(page1.textBlocks[0].y).toBe(460); // shifted -80 from 540
+
+    // Split page at y=300: upper stays on Page 1, lower moves to top (y=48) of Page 2
+    const newPageId = store.splitPageAt(pageId, 300);
+    expect(newPageId).toBeTruthy();
+
+    const pagesAfterSplit = useAppStore.getState().notebooks[0].pages;
+    expect(pagesAfterSplit).toHaveLength(2);
+    page1 = pagesAfterSplit[0];
+    const page2 = pagesAfterSplit[1];
+    expect(page2.id).toBe(newPageId);
+
+    expect(page1.strokes.map((s) => s.id)).toEqual(['upper']);
+    expect(page1.textBlocks).toHaveLength(0);
+    expect(page1.imageBlocks).toHaveLength(0);
+
+    // minMovedY on page1 was lower.bbox.minY = 412, so shiftUp = 412 - 48 = 364
+    expect(page2.strokes.map((s) => s.id)).toEqual(['lower']);
+    expect(page2.strokes[0].bbox.minY).toBe(48);
+    expect(page2.textBlocks[0].y).toBe(460 - 364); // preserved relative spacing (96)
+    expect(page2.imageBlocks[0].y).toBe(630 - 80 - 364); // preserved relative spacing (186)
+
+    // Undo merges back into 1 page cleanly
+    store.undo();
+    const pagesAfterUndo = useAppStore.getState().notebooks[0].pages;
+    expect(pagesAfterUndo).toHaveLength(1);
+    expect(pagesAfterUndo[0].strokes).toHaveLength(2);
+    expect(pagesAfterUndo[0].textBlocks).toHaveLength(1);
+    expect(pagesAfterUndo[0].imageBlocks).toHaveLength(1);
+  });
 });

@@ -10,6 +10,7 @@ import {
   Lasso,
   Palette,
   Plus,
+  Scissors,
   TextT,
   Trash,
 } from '@phosphor-icons/react';
@@ -148,20 +149,40 @@ function ImageBlockOverlay({
   };
 
   const handleResize = (e: React.PointerEvent) => {
+    if (e.button !== 0 && e.pointerType !== 'pen') return;
     e.stopPropagation();
     const sx = e.clientX;
+    const sy = e.clientY;
     const ow = block.width;
     const oh = block.height;
     const ratio = ow / Math.max(1, oh);
+
+    const computeSize = (clientX: number, clientY: number, shiftKey: boolean) => {
+      const dx = (clientX - sx) / zoom;
+      const dy = (clientY - sy) / zoom;
+      if (shiftKey) {
+        return {
+          width: Math.max(48, Math.round(ow + dx)),
+          height: Math.max(48, Math.round(oh + dy)),
+        };
+      }
+      if (Math.abs(dx) >= Math.abs(dy)) {
+        const nw = Math.max(48, Math.round(ow + dx));
+        const nh = Math.max(48, Math.round(nw / ratio));
+        return { width: Math.round(nh * ratio), height: nh };
+      }
+      const nh = Math.max(48, Math.round(oh + dy));
+      const nw = Math.max(48, Math.round(nh * ratio));
+      return { width: nw, height: Math.round(nw / ratio) };
+    };
+
     const onMove = (mv: PointerEvent) => {
-      const nw = Math.max(48, ow + (mv.clientX - sx) / zoom);
-      updateImageBlock(pageId, block.id, { width: nw, height: Math.round(nw / ratio) }, false);
+      updateImageBlock(pageId, block.id, computeSize(mv.clientX, mv.clientY, mv.shiftKey), false);
     };
     const onUp = (up: PointerEvent) => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
-      const nw = Math.max(48, ow + (up.clientX - sx) / zoom);
-      updateImageBlock(pageId, block.id, { width: nw, height: Math.round(nw / ratio) }, true);
+      updateImageBlock(pageId, block.id, computeSize(up.clientX, up.clientY, up.shiftKey), true);
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
@@ -195,7 +216,7 @@ function ImageBlockOverlay({
       </button>
       <div
         onPointerDown={handleResize}
-        title="Kéo để thay đổi kích thước ảnh"
+        title="Kéo để đổi cỡ giữ tỷ lệ (giữ Shift để kéo giãn tự do)"
         className="absolute bottom-0 right-0 hidden group-hover:block h-3.5 w-3.5 cursor-nwse-resize rounded-tl bg-blue-600"
       />
     </div>
@@ -239,6 +260,7 @@ export const PageCanvas = memo(function PageCanvas({
     copyImageBlock,
     deleteImageBlock,
     addSpaceAt,
+    splitPageAt,
     clearPage,
     setActivePage,
     addStroke,
@@ -288,6 +310,7 @@ export const PageCanvas = memo(function PageCanvas({
       copyImageBlock: s.copyImageBlock,
       deleteImageBlock: s.deleteImageBlock,
       addSpaceAt: s.addSpaceAt,
+      splitPageAt: s.splitPageAt,
       clearPage: s.clearPage,
       setActivePage: s.setActivePage,
       addStroke: s.addStroke,
@@ -330,7 +353,20 @@ export const PageCanvas = memo(function PageCanvas({
     imageId: string | null;
     showTemplates: boolean;
   } | null>(null);
+  const [addSpaceBar, setAddSpaceBar] = useState<{
+    originY: number;
+    currentY: number;
+  } | null>(null);
   const contextAnchorRef = useRef<{ x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    if (!addSpaceBar) return;
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setAddSpaceBar(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [addSpaceBar]);
 
   useEffect(() => {
     if (!contextMenu) return;
@@ -1612,26 +1648,108 @@ export const PageCanvas = memo(function PageCanvas({
   };
 
   const handleSelectionScalePointerDown = (e: React.PointerEvent) => {
+    if (e.button !== 0 && e.pointerType !== 'pen') return;
     e.stopPropagation();
     if (!activeSelection) return;
     snapshotHistory();
     const anchorX = activeSelection.bbox.minX;
     const anchorY = activeSelection.bbox.minY;
-    let prevW = Math.max(24, activeSelection.bbox.maxX - activeSelection.bbox.minX);
-    let prevH = Math.max(24, activeSelection.bbox.maxY - activeSelection.bbox.minY);
-    let lastX = e.clientX;
-    let lastY = e.clientY;
+    const origW = Math.max(24, activeSelection.bbox.maxX - activeSelection.bbox.minX);
+    const origH = Math.max(24, activeSelection.bbox.maxY - activeSelection.bbox.minY);
+    const minDim = activeSelection.imageIds.length > 0 ? 48 : 24;
+    const minUniformScale = minDim / Math.min(origW, origH);
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let prevW = origW;
+    let prevH = origH;
 
     const onMove = (mv: PointerEvent) => {
-      const dx = (mv.clientX - lastX) / zoom;
-      const dy = (mv.clientY - lastY) / zoom;
-      lastX = mv.clientX;
-      lastY = mv.clientY;
-      const nextW = Math.max(24, prevW + dx);
-      const nextH = Math.max(24, prevH + dy);
-      scaleSelection(nextW / prevW, nextH / prevH, anchorX, anchorY, false);
-      prevW = nextW;
-      prevH = nextH;
+      const dx = (mv.clientX - startX) / zoom;
+      const dy = (mv.clientY - startY) / zoom;
+      let targetW: number;
+      let targetH: number;
+      if (mv.shiftKey) {
+        targetW = Math.max(minDim, origW + dx);
+        targetH = Math.max(minDim, origH + dy);
+      } else {
+        const sX = (origW + dx) / origW;
+        const sY = (origH + dy) / origH;
+        const uniformScale = Math.max(
+          minUniformScale,
+          Math.abs(dx) >= Math.abs(dy) ? sX : sY
+        );
+        targetW = origW * uniformScale;
+        targetH = origH * uniformScale;
+      }
+      scaleSelection(targetW / prevW, targetH / prevH, anchorX, anchorY, false);
+      prevW = targetW;
+      prevH = targetH;
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const handleAddSpaceDragPointerDown = (e: React.PointerEvent) => {
+    if (e.button !== 0 && e.pointerType !== 'pen') return;
+    if (!addSpaceBar) return;
+    e.stopPropagation();
+    e.preventDefault();
+
+    snapshotHistory();
+    const dragStartY = addSpaceBar.currentY;
+    const startClientY = e.clientY;
+
+    const nb = useAppStore.getState().notebooks.find((n) => n.id === useAppStore.getState().activeNotebookId);
+    const latestPage = nb?.pages.find((p) => p.id === page.id) ?? page;
+
+    const strokeIds = new Set<string>();
+    const textIds = new Set<string>();
+    const imageIds = new Set<string>();
+    let minTargetStartY = Infinity;
+
+    for (const s of latestPage.strokes) {
+      if (s.bbox.minY >= dragStartY - 4) {
+        strokeIds.add(s.id);
+        minTargetStartY = Math.min(minTargetStartY, s.bbox.minY);
+      }
+    }
+    for (const tb of latestPage.textBlocks) {
+      if (tb.y >= dragStartY - 4) {
+        textIds.add(tb.id);
+        minTargetStartY = Math.min(minTargetStartY, tb.y);
+      }
+    }
+    for (const ib of latestPage.imageBlocks) {
+      if (ib.y >= dragStartY - 4) {
+        imageIds.add(ib.id);
+        minTargetStartY = Math.min(minTargetStartY, ib.y);
+      }
+    }
+
+    const minAllowedY = Number.isFinite(minTargetStartY)
+      ? Math.max(12, dragStartY - (minTargetStartY - 12))
+      : 12;
+    let runningY = dragStartY;
+    const targetIds = { strokeIds, textIds, imageIds };
+
+    const onMove = (mv: PointerEvent) => {
+      const rawDy = (mv.clientY - startClientY) / zoom;
+      const desiredY = Math.max(minAllowedY, Math.min(2600, dragStartY + rawDy));
+      const stepDy = desiredY - runningY;
+      if (Math.abs(stepDy) < 0.5) return;
+      addSpaceAt(page.id, runningY, stepDy, {
+        recordHistory: false,
+        silent: true,
+        targetIds,
+      });
+      runningY = desiredY;
+      setAddSpaceBar((prev) => (prev ? { ...prev, currentY: desiredY } : null));
     };
 
     const onUp = () => {
@@ -1888,10 +2006,53 @@ export const PageCanvas = memo(function PageCanvas({
                 {/* Bottom-right scale handle */}
                 <div
                   onPointerDown={handleSelectionScalePointerDown}
-                  title="Kéo để thu phóng vùng chọn"
+                  title="Kéo để thu phóng giữ tỷ lệ (giữ Shift để kéo giãn tự do)"
                   className="absolute -bottom-1.5 -right-1.5 h-3.5 w-3.5 cursor-nwse-resize rounded-full border-2 border-white bg-blue-600 shadow"
                 />
               </div>
+            )}
+
+            {/* Interactive Add Space Horizontal Bar */}
+            {addSpaceBar && (
+              <>
+                {Math.abs(addSpaceBar.currentY - addSpaceBar.originY) > 1 && (
+                  <div
+                    style={{
+                      top: Math.min(addSpaceBar.originY, addSpaceBar.currentY) * zoom,
+                      height: Math.abs(addSpaceBar.currentY - addSpaceBar.originY) * zoom,
+                    }}
+                    className={`pointer-events-none absolute inset-x-0 z-[24] border-y border-dashed ${
+                      addSpaceBar.currentY >= addSpaceBar.originY
+                        ? 'border-blue-400/70 bg-blue-500/10'
+                        : 'border-amber-400/70 bg-amber-500/10'
+                    }`}
+                  />
+                )}
+                <div
+                  data-inkfolio-add-space-bar="true"
+                  style={{ top: addSpaceBar.currentY * zoom }}
+                  onPointerDown={handleAddSpaceDragPointerDown}
+                  className="absolute inset-x-0 z-25 -translate-y-1/2 cursor-ns-resize select-none"
+                >
+                  <div className="h-0.5 w-full border-t-2 border-dashed border-blue-500" />
+                  <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 flex items-center gap-2 rounded-full border border-blue-500 bg-white/95 px-3 py-1 text-[11px] font-medium text-blue-700 shadow-lg backdrop-blur-md dark:border-blue-400 dark:bg-zinc-900/95 dark:text-blue-300">
+                    <ArrowsDownUp size={13} />
+                    <span>
+                      Kéo lên / xuống (
+                      {Math.round(addSpaceBar.currentY - addSpaceBar.originY) >= 0 ? '+' : ''}
+                      {Math.round(addSpaceBar.currentY - addSpaceBar.originY)} px)
+                    </span>
+                    <button
+                      type="button"
+                      onPointerDown={(ev) => ev.stopPropagation()}
+                      onClick={() => setAddSpaceBar(null)}
+                      className="rounded-full bg-blue-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-blue-700"
+                    >
+                      Xong
+                    </button>
+                  </div>
+                </div>
+              </>
             )}
 
             <input
@@ -1977,7 +2138,7 @@ export const PageCanvas = memo(function PageCanvas({
                         type="button"
                         onClick={() => void handlePasteAtPosition(contextMenu.pageX, contextMenu.pageY)}
                         title="Dán tại vị trí chuột phải"
-                        className="flex flex-1 items-center justify-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium hover:bg-white dark:hover:bg-zinc-700"
+                        className="flex flex-1 items-center justify-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium hover:bg-white dark:hover:bg-zinc-700"
                       >
                         <Copy size={13} />
                         <span>Dán</span>
@@ -1985,28 +2146,30 @@ export const PageCanvas = memo(function PageCanvas({
                       <button
                         type="button"
                         onClick={() => {
-                          addSpaceAt(page.id, contextMenu.pageY, 120);
+                          setAddSpaceBar({
+                            originY: contextMenu.pageY,
+                            currentY: contextMenu.pageY,
+                          });
                           setContextMenu(null);
                         }}
-                        title="Chèn khoảng trống tại đây"
-                        className="flex flex-1 items-center justify-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium hover:bg-white dark:hover:bg-zinc-700"
+                        title="Kéo lên / xuống để thêm hoặc thu hẹp khoảng trống"
+                        className="flex flex-1 items-center justify-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium hover:bg-white dark:hover:bg-zinc-700"
                       >
                         <ArrowsDownUp size={13} />
                         <span>Chèn trống</span>
                       </button>
-                      {totalPages > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            deletePage(page.id);
-                            setContextMenu(null);
-                          }}
-                          title="Xóa trang hiện tại"
-                          className="flex items-center justify-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-red-600 hover:bg-white dark:text-red-400 dark:hover:bg-zinc-700"
-                        >
-                          <Trash size={13} />
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          splitPageAt(page.id, contextMenu.pageY);
+                          setContextMenu(null);
+                        }}
+                        title="Tách nửa sau từ vị trí này lên đầu trang mới"
+                        className="flex flex-1 items-center justify-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium hover:bg-white dark:hover:bg-zinc-700"
+                      >
+                        <Scissors size={13} />
+                        <span>Tách trang</span>
+                      </button>
                     </div>
 
                     {activeSelection && (
@@ -2157,6 +2320,19 @@ export const PageCanvas = memo(function PageCanvas({
                       <Eraser size={14} />
                       <span>Xóa sạch trang</span>
                     </button>
+                    {totalPages > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          deletePage(page.id);
+                          setContextMenu(null);
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/50"
+                      >
+                        <Trash size={14} />
+                        <span>Xóa trang này</span>
+                      </button>
+                    )}
                     {clipboard && (
                       <div className="px-2.5 pt-1 text-[10px] text-zinc-400">
                         Clipboard sẵn sàng ({clipboard.strokes.length + clipboard.textBlocks.length + clipboard.imageBlocks.length} mục)

@@ -212,7 +212,17 @@ interface AppState {
   pasteClipboard: (pageId?: string, anchor?: { x: number; y: number }) => void;
   selectImageBlock: (pageId: string, imageId: string) => void;
   copyImageBlock: (pageId: string, imageId: string) => Promise<void>;
-  addSpaceAt: (pageId: string, splitY: number, deltaY?: number) => void;
+  addSpaceAt: (
+    pageId: string,
+    splitY: number,
+    deltaY?: number,
+    opts?: {
+      recordHistory?: boolean;
+      silent?: boolean;
+      targetIds?: { strokeIds: Set<string>; textIds: Set<string>; imageIds: Set<string> };
+    }
+  ) => void;
+  splitPageAt: (pageId: string, splitY: number) => string | null;
   clearPage: (pageId: string) => void;
 
   addTextBlock: (pageId: string, block: Omit<TextBlock, 'id'>) => string;
@@ -1579,50 +1589,79 @@ export const useAppStore = create<AppState>((set, get) => {
       get().showToast('Đã sao chép hình ảnh');
     },
 
-    addSpaceAt: (pageId, splitY, deltaY = 120) => {
+    addSpaceAt: (pageId, splitY, deltaY = 120, opts) => {
+      const recordHistory = opts?.recordHistory ?? true;
+      const silent = opts?.silent ?? false;
+      const targetIds = opts?.targetIds;
+
       mutateActiveNotebookPages((pages) =>
         pages.map((p) => {
           if (p.id !== pageId) return p;
+
+          const shouldMoveStroke = (s: Stroke) =>
+            targetIds ? targetIds.strokeIds.has(s.id) : s.bbox.minY >= splitY - 4;
+          const shouldMoveText = (tb: TextBlock) =>
+            targetIds ? targetIds.textIds.has(tb.id) : tb.y >= splitY - 4;
+          const shouldMoveImage = (ib: ImageBlock) =>
+            targetIds ? targetIds.imageIds.has(ib.id) : ib.y >= splitY - 4;
+
+          let minMovedY = Infinity;
+          for (const s of p.strokes) {
+            if (shouldMoveStroke(s)) minMovedY = Math.min(minMovedY, s.bbox.minY);
+          }
+          for (const tb of p.textBlocks) {
+            if (shouldMoveText(tb)) minMovedY = Math.min(minMovedY, tb.y);
+          }
+          for (const ib of p.imageBlocks) {
+            if (shouldMoveImage(ib)) minMovedY = Math.min(minMovedY, ib.y);
+          }
+
+          const effectiveDelta =
+            deltaY < 0 && Number.isFinite(minMovedY)
+              ? Math.max(deltaY, 12 - minMovedY)
+              : deltaY;
+          if (Math.abs(effectiveDelta) < 0.01) return p;
+
           let maxContentY = p.height;
           const strokes = p.strokes.map((s) => {
-            if (s.bbox.minY < splitY - 4) {
+            if (!shouldMoveStroke(s)) {
               maxContentY = Math.max(maxContentY, s.bbox.maxY);
               return s;
             }
             const nextBBox = {
               ...s.bbox,
-              minY: s.bbox.minY + deltaY,
-              maxY: s.bbox.maxY + deltaY,
+              minY: s.bbox.minY + effectiveDelta,
+              maxY: s.bbox.maxY + effectiveDelta,
             };
             maxContentY = Math.max(maxContentY, nextBBox.maxY + 40);
             return {
               ...s,
-              points: s.points.map((pt) => ({ ...pt, y: pt.y + deltaY })),
+              points: s.points.map((pt) => ({ ...pt, y: pt.y + effectiveDelta })),
               shape: s.shape
                 ? {
                     ...s.shape,
-                    points: s.shape.points.map((pt) => ({ x: pt.x, y: pt.y + deltaY })),
-                    cy: s.shape.cy !== undefined ? s.shape.cy + deltaY : undefined,
+                    points: s.shape.points.map((pt) => ({ x: pt.x, y: pt.y + effectiveDelta })),
+                    cy: s.shape.cy !== undefined ? s.shape.cy + effectiveDelta : undefined,
                   }
                 : undefined,
               bbox: nextBBox,
             };
           });
           const textBlocks = p.textBlocks.map((tb) => {
-            if (tb.y < splitY - 4) {
+            if (!shouldMoveText(tb)) {
               maxContentY = Math.max(maxContentY, tb.y + tb.height);
               return tb;
             }
-            const ny = tb.y + deltaY;
+            const ny = tb.y + effectiveDelta;
             maxContentY = Math.max(maxContentY, ny + tb.height + 40);
             return { ...tb, y: ny };
           });
           const imageBlocks = p.imageBlocks.map((ib) => {
-            if (ib.y < splitY - 4) {
+            if (!shouldMoveImage(ib)) {
               maxContentY = Math.max(maxContentY, ib.y + ib.height);
               return ib;
             }
-            const ny = ib.y + deltaY;
+            const ny = ib.y + effectiveDelta;
             maxContentY = Math.max(maxContentY, ny + ib.height + 40);
             return { ...ib, y: ny };
           });
@@ -1633,10 +1672,118 @@ export const useAppStore = create<AppState>((set, get) => {
             textBlocks,
             imageBlocks,
           };
-        })
+        }), recordHistory
       );
       set({ selection: null });
-      get().showToast('Đã chèn khoảng trống');
+      if (!silent) {
+        get().showToast('Đã chèn khoảng trống');
+      }
+    },
+
+    splitPageAt: (pageId, splitY) => {
+      let createdPageId: string | null = null;
+      mutateActiveNotebookPages((pages, nb) => {
+        const idx = pages.findIndex((p) => p.id === pageId);
+        if (idx === -1) return null;
+        const src = pages[idx];
+        const baseHeight = PAGE_DIMENSIONS[nb.defaultPageSize].height;
+
+        const keptStrokes: Stroke[] = [];
+        const rawMovedStrokes: Stroke[] = [];
+        for (const s of src.strokes) {
+          const cy = (s.bbox.minY + s.bbox.maxY) / 2;
+          if (cy < splitY) keptStrokes.push(s);
+          else rawMovedStrokes.push(s);
+        }
+
+        const keptTexts: TextBlock[] = [];
+        const rawMovedTexts: TextBlock[] = [];
+        for (const tb of src.textBlocks) {
+          if (tb.y + tb.height / 2 < splitY) keptTexts.push(tb);
+          else rawMovedTexts.push(tb);
+        }
+
+        const keptImages: ImageBlock[] = [];
+        const rawMovedImages: ImageBlock[] = [];
+        for (const ib of src.imageBlocks) {
+          if (ib.y + ib.height / 2 < splitY) keptImages.push(ib);
+          else rawMovedImages.push(ib);
+        }
+
+        let minMovedY = Infinity;
+        for (const s of rawMovedStrokes) minMovedY = Math.min(minMovedY, s.bbox.minY);
+        for (const tb of rawMovedTexts) minMovedY = Math.min(minMovedY, tb.y);
+        for (const ib of rawMovedImages) minMovedY = Math.min(minMovedY, ib.y);
+
+        const shiftUp = Number.isFinite(minMovedY) ? minMovedY - 48 : 0;
+
+        let maxMovedBottom = 0;
+        const movedStrokes: Stroke[] = rawMovedStrokes.map((s) => {
+          const nextBBox = {
+            ...s.bbox,
+            minY: s.bbox.minY - shiftUp,
+            maxY: s.bbox.maxY - shiftUp,
+          };
+          maxMovedBottom = Math.max(maxMovedBottom, nextBBox.maxY);
+          return {
+            ...s,
+            points: s.points.map((pt) => ({ ...pt, y: pt.y - shiftUp })),
+            shape: s.shape
+              ? {
+                  ...s.shape,
+                  points: s.shape.points.map((pt) => ({ x: pt.x, y: pt.y - shiftUp })),
+                  cy: s.shape.cy !== undefined ? s.shape.cy - shiftUp : undefined,
+                }
+              : undefined,
+            bbox: nextBBox,
+          };
+        });
+        const movedTexts: TextBlock[] = rawMovedTexts.map((tb) => {
+          const ny = tb.y - shiftUp;
+          maxMovedBottom = Math.max(maxMovedBottom, ny + tb.height);
+          return { ...tb, y: ny };
+        });
+        const movedImages: ImageBlock[] = rawMovedImages.map((ib) => {
+          const ny = ib.y - shiftUp;
+          maxMovedBottom = Math.max(maxMovedBottom, ny + ib.height);
+          return { ...ib, y: ny };
+        });
+
+        let maxKeptBottom = 0;
+        for (const s of keptStrokes) maxKeptBottom = Math.max(maxKeptBottom, s.bbox.maxY);
+        for (const tb of keptTexts) maxKeptBottom = Math.max(maxKeptBottom, tb.y + tb.height);
+        for (const ib of keptImages) maxKeptBottom = Math.max(maxKeptBottom, ib.y + ib.height);
+
+        const updatedSrc: Page = {
+          ...src,
+          height: Math.min(2800, Math.max(baseHeight, Math.ceil(maxKeptBottom + 60))),
+          strokes: keptStrokes,
+          textBlocks: keptTexts,
+          imageBlocks: keptImages,
+        };
+
+        createdPageId = `page-${crypto.randomUUID()}`;
+        const newPage: Page = {
+          id: createdPageId,
+          width: src.width,
+          height: Math.min(2800, Math.max(baseHeight, Math.ceil(maxMovedBottom + 60))),
+          template: src.template,
+          lineSpacing: src.lineSpacing,
+          strokes: movedStrokes,
+          textBlocks: movedTexts,
+          imageBlocks: movedImages,
+        };
+
+        const next = [...pages];
+        next.splice(idx, 1, updatedSrc, newPage);
+        return next;
+      });
+
+      if (createdPageId) {
+        set({ selection: null });
+        get().showToast('Đã tách trang — nửa sau chuyển lên đầu trang mới');
+      }
+      return createdPageId;
     },
 
     clearPage: (pageId) => {
