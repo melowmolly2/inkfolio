@@ -1,0 +1,404 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AssetRecord, Folder, Notebook, Stroke } from '../../types/note';
+
+const memStore = vi.hoisted(() => ({
+  notebooks: new Map<string, Notebook>(),
+  folders: new Map<string, Folder>(),
+  assets: new Map<string, AssetRecord>(),
+  meta: new Map<string, unknown>(),
+}));
+
+vi.stubGlobal('window', {
+  innerWidth: 1280,
+  setTimeout: globalThis.setTimeout.bind(globalThis),
+  clearTimeout: globalThis.clearTimeout.bind(globalThis),
+});
+
+vi.mock('../../storage/db', () => ({
+  getAllNotebooks: vi.fn(async () => Array.from(memStore.notebooks.values())),
+  saveNotebook: vi.fn(async (nb: Notebook) => {
+    memStore.notebooks.set(nb.id, structuredClone(nb));
+  }),
+  deleteNotebookFromDB: vi.fn(async (id: string) => {
+    memStore.notebooks.delete(id);
+  }),
+  getAllFolders: vi.fn(async () => Array.from(memStore.folders.values())),
+  saveFolder: vi.fn(async (f: Folder) => {
+    memStore.folders.set(f.id, structuredClone(f));
+  }),
+  deleteFolderFromDB: vi.fn(async (id: string) => {
+    memStore.folders.delete(id);
+  }),
+  saveAsset: vi.fn(async (a: AssetRecord) => {
+    memStore.assets.set(a.id, a);
+  }),
+  getAsset: vi.fn(async (id: string) => memStore.assets.get(id)),
+  deleteAssetsBatch: vi.fn(async (ids: string[]) => {
+    for (const id of ids) memStore.assets.delete(id);
+  }),
+  pruneOrphanAssets: vi.fn(async () => 0),
+  getMeta: vi.fn(async (key: string) => memStore.meta.get(key)),
+  setMeta: vi.fn(async (key: string, val: unknown) => {
+    memStore.meta.set(key, val);
+  }),
+}));
+
+vi.mock('../../storage/localSync', () => ({
+  getLocalServerSyncStatus: vi.fn(async () => ({ available: false, syncDir: null })),
+  importNotebookBackupJSON: vi.fn(),
+  importNotebooksFromFolder: vi.fn(async () => []),
+  importNotebooksViaLocalServer: vi.fn(async () => []),
+  isDirectoryPickerSupported: vi.fn(() => false),
+  pickFolderViaLocalServer: vi.fn(),
+  pickSyncFolder: vi.fn(),
+  syncNotebookToFolder: vi.fn(),
+  syncNotebookViaLocalServer: vi.fn(),
+}));
+
+import { useAppStore } from '../useAppStore';
+
+function makeStroke(id: string, x1 = 100, y1 = 100, x2 = 160, y2 = 100): Stroke {
+  return {
+    id,
+    tool: 'ballpoint',
+    color: '#18181b',
+    size: 3,
+    opacity: 1,
+    points: [
+      { x: x1, y: y1, pressure: 0.5, tiltX: 0, tiltY: 0, t: 10 },
+      { x: x2, y: y2, pressure: 0.5, tiltX: 0, tiltY: 0, t: 20 },
+    ],
+    bbox: {
+      minX: Math.min(x1, x2) - 8,
+      minY: Math.min(y1, y2) - 8,
+      maxX: Math.max(x1, x2) + 8,
+      maxY: Math.max(y1, y2) + 8,
+    },
+  };
+}
+
+describe('useAppStore', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    memStore.notebooks.clear();
+    memStore.folders.clear();
+    memStore.assets.clear();
+    memStore.meta.clear();
+
+    useAppStore.setState({
+      initialized: true,
+      folders: [],
+      notebooks: [],
+      activeNotebookId: null,
+      activePageId: null,
+      historyByNotebook: {},
+      selection: null,
+      clipboard: null,
+      activeTool: 'ballpoint',
+      penPresets: [
+        { id: 'preset-black', name: 'Mực đen', tool: 'ballpoint', color: '#18181b', size: 3.2, opacity: 1 },
+      ],
+      toast: null,
+    });
+  });
+
+  afterEach(() => {
+    vi.runOnlyPendingTimers();
+    vi.useRealTimers();
+  });
+
+  it('handles CRUD for Folders and Notebooks including tags, star, move, and delete', () => {
+    const store = useAppStore.getState();
+
+    store.createFolder('Toán học', '#2563eb');
+    expect(useAppStore.getState().folders).toHaveLength(1);
+    const folderId = useAppStore.getState().folders[0].id;
+
+    store.renameFolder(folderId, 'Đại số tuyến tính');
+    expect(useAppStore.getState().folders[0].name).toBe('Đại số tuyến tính');
+
+    store.createNotebook({
+      title: 'Chương 1',
+      folderId,
+      coverColor: '#1e3a8a',
+      template: 'ruled',
+      pageSize: 'a4',
+    });
+
+    let nb = useAppStore.getState().notebooks[0];
+    expect(nb.title).toBe('Chương 1');
+    expect(nb.folderId).toBe(folderId);
+    expect(useAppStore.getState().activeNotebookId).toBe(nb.id);
+
+    store.renameNotebook(nb.id, 'Chương 1 - Ma trận');
+    store.toggleStarNotebook(nb.id);
+    store.addTagToNotebook(nb.id, '#giải-tích');
+    store.addTagToNotebook(nb.id, 'giải-tích'); // duplicate tag ignored
+    store.addTagToNotebook(nb.id, 'ôn-thi');
+
+    nb = useAppStore.getState().notebooks[0];
+    expect(nb.title).toBe('Chương 1 - Ma trận');
+    expect(nb.starred).toBe(true);
+    expect(nb.tags).toEqual(['giải-tích', 'ôn-thi']);
+
+    store.removeTagFromNotebook(nb.id, 'ôn-thi');
+    expect(useAppStore.getState().notebooks[0].tags).toEqual(['giải-tích']);
+
+    // Move out of folder and delete folder clears folderId on member notebooks
+    store.moveNotebookToFolder(nb.id, null);
+    expect(useAppStore.getState().notebooks[0].folderId).toBeNull();
+    store.moveNotebookToFolder(nb.id, folderId);
+    store.deleteFolder(folderId);
+    expect(useAppStore.getState().folders).toHaveLength(0);
+    expect(useAppStore.getState().notebooks[0].folderId).toBeNull();
+
+    // Delete notebook updates activeNotebookId
+    store.deleteNotebook(nb.id);
+    expect(useAppStore.getState().notebooks).toHaveLength(0);
+    expect(useAppStore.getState().activeNotebookId).toBeNull();
+  });
+
+  it('handles page operations: add, autoAppend, duplicate, delete, bookmark, reorder, template & spacing', () => {
+    const store = useAppStore.getState();
+    store.createNotebook({
+      title: 'Pages Test',
+      folderId: null,
+      coverColor: '#0f172a',
+      template: 'ruled',
+      pageSize: 'a4',
+    });
+
+    const firstPageId = useAppStore.getState().activePageId!;
+
+    // Last page is empty -> autoAppendLastPage should NOT append
+    store.autoAppendLastPage();
+    expect(useAppStore.getState().notebooks[0].pages).toHaveLength(1);
+
+    // Draw a stroke on last page -> autoAppendLastPage appends 2nd page
+    store.addStroke(firstPageId, makeStroke('s1'));
+    store.autoAppendLastPage();
+    expect(useAppStore.getState().notebooks[0].pages).toHaveLength(2);
+
+    // addPage & duplicatePage
+    const thirdId = store.addPage(firstPageId, 'grid')!;
+    expect(useAppStore.getState().notebooks[0].pages).toHaveLength(3);
+    store.duplicatePage(firstPageId);
+    const pagesAfterDup = useAppStore.getState().notebooks[0].pages;
+    expect(pagesAfterDup).toHaveLength(4);
+    // Cloned page has independent strokes array (no shared ref)
+    expect(pagesAfterDup[1].strokes).not.toBe(pagesAfterDup[0].strokes);
+    expect(pagesAfterDup[1].strokes[0].id).toBe('s1');
+
+    // Bookmark, reorder, template & spacing
+    store.togglePageBookmark(thirdId);
+    expect(useAppStore.getState().notebooks[0].pages.find((p) => p.id === thirdId)?.bookmarked).toBe(true);
+
+    store.reorderPage(thirdId, 0);
+    expect(useAppStore.getState().notebooks[0].pages[0].id).toBe(thirdId);
+
+    store.setPageTemplate(thirdId, 'cornell');
+    store.setPageLineSpacing(thirdId, 36);
+    const updatedThird = useAppStore.getState().notebooks[0].pages[0];
+    expect(updatedThird.template).toBe('cornell');
+    expect(updatedThird.lineSpacing).toBe(36);
+
+    // Cannot delete down below 1 page
+    const allIds = useAppStore.getState().notebooks[0].pages.map((p) => p.id);
+    for (const id of allIds) {
+      store.deletePage(id);
+    }
+    expect(useAppStore.getState().notebooks[0].pages).toHaveLength(1);
+  });
+
+  it('maintains per-notebook undo/redo history, clears redo on new edit, and keeps structural independence', () => {
+    const store = useAppStore.getState();
+
+    store.createNotebook({
+      title: 'Notebook A',
+      folderId: null,
+      coverColor: '#111827',
+      template: 'blank',
+      pageSize: 'a4',
+    });
+    const nbA = useAppStore.getState().activeNotebookId!;
+    const pageA = useAppStore.getState().activePageId!;
+
+    store.createNotebook({
+      title: 'Notebook B',
+      folderId: null,
+      coverColor: '#1e293b',
+      template: 'blank',
+      pageSize: 'a4',
+    });
+    const nbB = useAppStore.getState().activeNotebookId!;
+    const pageB = useAppStore.getState().activePageId!;
+
+    // Edit Notebook B
+    store.addStroke(pageB, makeStroke('b1'));
+    store.addStroke(pageB, makeStroke('b2'));
+
+    // Switch to Notebook A and edit it
+    store.selectNotebook(nbA);
+    store.addStroke(pageA, makeStroke('a1'));
+    store.addStroke(pageA, makeStroke('a2'));
+
+    expect(useAppStore.getState().notebooks.find((n) => n.id === nbA)?.pages[0].strokes).toHaveLength(2);
+    expect(useAppStore.getState().notebooks.find((n) => n.id === nbB)?.pages[0].strokes).toHaveLength(2);
+
+    // Undo in A does not affect B
+    store.undo();
+    expect(useAppStore.getState().notebooks.find((n) => n.id === nbA)?.pages[0].strokes).toHaveLength(1);
+    expect(useAppStore.getState().notebooks.find((n) => n.id === nbB)?.pages[0].strokes).toHaveLength(2);
+
+    // Redo restores a2
+    store.redo();
+    expect(useAppStore.getState().notebooks.find((n) => n.id === nbA)?.pages[0].strokes).toHaveLength(2);
+
+    // Undo then new stroke clears redo stack
+    store.undo();
+    expect(useAppStore.getState().historyByNotebook[nbA].future).toHaveLength(1);
+    store.addStroke(pageA, makeStroke('a3'));
+    expect(useAppStore.getState().historyByNotebook[nbA].future).toHaveLength(0);
+
+    // Switching back to B retains B's independent undo stack
+    store.selectNotebook(nbB);
+    store.undo();
+    expect(useAppStore.getState().notebooks.find((n) => n.id === nbB)?.pages[0].strokes.map((s) => s.id)).toEqual([
+      'b1',
+    ]);
+
+    // Structural independence: snapshot in past was not mutated when b2 was added/moved
+    const bPastFirst = useAppStore.getState().historyByNotebook[nbB].past[0];
+    expect(bPastFirst[0].strokes).toHaveLength(0);
+  });
+
+  it('handles selection copy, paste, duplicate, and delete', () => {
+    const store = useAppStore.getState();
+    store.createNotebook({
+      title: 'Selection Test',
+      folderId: null,
+      coverColor: '#1e3a8a',
+      template: 'blank',
+      pageSize: 'a4',
+    });
+    const pageId = useAppStore.getState().activePageId!;
+    const s1 = makeStroke('s1', 50, 50, 100, 50);
+    store.addStroke(pageId, s1);
+    const t1Id = store.addTextBlock(pageId, {
+      x: 50,
+      y: 80,
+      width: 150,
+      height: 60,
+      content: 'Hello',
+      fontSize: 16,
+      color: '#18181b',
+      bgColor: 'transparent',
+    });
+
+    store.setSelection({
+      pageId,
+      strokeIds: ['s1'],
+      textIds: [t1Id],
+      imageIds: [],
+      bbox: { minX: 42, minY: 42, maxX: 200, maxY: 140 },
+    });
+
+    store.copySelection();
+    expect(useAppStore.getState().clipboard?.strokes).toHaveLength(1);
+    expect(useAppStore.getState().clipboard?.textBlocks).toHaveLength(1);
+
+    store.pasteClipboard(pageId);
+    let page = useAppStore.getState().notebooks[0].pages[0];
+    expect(page.strokes).toHaveLength(2);
+    expect(page.textBlocks).toHaveLength(2);
+
+    store.duplicateSelection();
+    page = useAppStore.getState().notebooks[0].pages[0];
+    expect(page.strokes).toHaveLength(3);
+    expect(page.textBlocks).toHaveLength(3);
+
+    store.deleteSelection();
+    page = useAppStore.getState().notebooks[0].pages[0];
+    expect(page.strokes).toHaveLength(2);
+    expect(page.textBlocks).toHaveLength(2);
+    expect(useAppStore.getState().selection).toBeNull();
+  });
+
+  it('saves, applies, and deletes pen presets', () => {
+    const store = useAppStore.getState();
+    store.setActiveTool('fountain');
+    store.updateToolConfig('fountain', { color: '#7c3aed', size: 5.5, opacity: 0.9 });
+    store.saveCurrentAsPreset('Tím ghi chú');
+
+    const presets = useAppStore.getState().penPresets;
+    const added = presets.find((p) => p.name === 'Tím ghi chú');
+    expect(added).toBeDefined();
+
+    store.setActiveTool('ballpoint');
+    store.applyPenPreset(added!.id);
+    expect(useAppStore.getState().activeTool).toBe('fountain');
+    expect(useAppStore.getState().toolConfigs.fountain.color).toBe('#7c3aed');
+
+    store.deletePenPreset(added!.id);
+    expect(useAppStore.getState().penPresets.find((p) => p.id === added!.id)).toBeUndefined();
+  });
+
+  it('supports image selection/copy, anchored paste at cursor, addSpaceAt, and clearPage', async () => {
+    const store = useAppStore.getState();
+    store.createNotebook({
+      title: 'Journal Menu Features',
+      folderId: null,
+      coverColor: '#1e3a8a',
+      template: 'ruled',
+      pageSize: 'a4',
+    });
+    const pageId = useAppStore.getState().activePageId!;
+
+    // Seed an image block, top stroke, and bottom stroke directly onto the page
+    useAppStore.setState((s) => ({
+      notebooks: s.notebooks.map((nb) => ({
+        ...nb,
+        pages: nb.pages.map((p) =>
+          p.id === pageId
+            ? {
+                ...p,
+                strokes: [makeStroke('top', 50, 80, 120, 80), makeStroke('bottom', 50, 300, 120, 300)],
+                imageBlocks: [{ id: 'ib-1', assetId: 'asset-img-1', x: 60, y: 120, width: 100, height: 80 }],
+              }
+            : p
+        ),
+      })),
+    }));
+
+    // Select & copy image block, then paste at exact cursor coordinates (320, 400)
+    store.selectImageBlock(pageId, 'ib-1');
+    expect(useAppStore.getState().selection?.imageIds).toEqual(['ib-1']);
+
+    await store.copyImageBlock(pageId, 'ib-1');
+    expect(useAppStore.getState().clipboard?.imageBlocks).toHaveLength(1);
+
+    store.pasteClipboard(pageId, { x: 320, y: 400 });
+    let page = useAppStore.getState().notebooks[0].pages[0];
+    expect(page.imageBlocks).toHaveLength(2);
+    expect(page.imageBlocks[1].x).toBe(320);
+    expect(page.imageBlocks[1].y).toBe(400);
+
+    // Add Space at y=200 shifts bottom items down by 120px while leaving top items unchanged
+    store.addSpaceAt(pageId, 200, 120);
+    page = useAppStore.getState().notebooks[0].pages[0];
+    expect(page.strokes.find((st) => st.id === 'top')?.bbox.minY).toBe(72);
+    expect(page.strokes.find((st) => st.id === 'bottom')?.bbox.minY).toBe(412);
+    expect(page.imageBlocks[1].y).toBe(520);
+
+    // Clear page wipes items and supports Undo
+    store.clearPage(pageId);
+    page = useAppStore.getState().notebooks[0].pages[0];
+    expect(page.strokes).toHaveLength(0);
+    expect(page.imageBlocks).toHaveLength(0);
+
+    store.undo();
+    page = useAppStore.getState().notebooks[0].pages[0];
+    expect(page.strokes).toHaveLength(2);
+    expect(page.imageBlocks).toHaveLength(2);
+  });
+});

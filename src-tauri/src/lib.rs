@@ -82,18 +82,7 @@ fn set_sync_dir(app: tauri::AppHandle, sync_dir: Option<String>) -> Result<Optio
     Ok(sync_dir)
 }
 
-#[tauri::command]
-fn sync_notebook_files(
-    app: tauri::AppHandle,
-    base_name: String,
-    json_content: String,
-    md_content: String,
-) -> Result<String, String> {
-    let cfg = read_sync_config(&app)?;
-    let sync_dir = cfg
-        .sync_dir
-        .ok_or_else(|| "Chưa cấu hình thư mục đồng bộ".to_string())?;
-
+pub(crate) fn validate_sync_base_name(base_name: &str) -> Result<(), String> {
     if base_name.is_empty()
         || !base_name
             .bytes()
@@ -101,25 +90,26 @@ fn sync_notebook_files(
     {
         return Err("Tên file không hợp lệ".to_string());
     }
+    Ok(())
+}
 
-    let dir_path = Path::new(&sync_dir);
+pub(crate) fn write_sync_pair(
+    dir_path: &Path,
+    base_name: &str,
+    json_content: &str,
+    md_content: &str,
+) -> Result<(), String> {
+    validate_sync_base_name(base_name)?;
     let json_path = dir_path.join(format!("{base_name}.inkfolio.json"));
     let md_path = dir_path.join(format!("{base_name}.md"));
 
     fs::write(&json_path, json_content).map_err(|e| format!("Lỗi ghi JSON: {e}"))?;
     fs::write(&md_path, md_content).map_err(|e| format!("Lỗi ghi Markdown: {e}"))?;
-
-    Ok(sync_dir)
+    Ok(())
 }
 
-#[tauri::command]
-fn list_synced_notebooks(app: tauri::AppHandle) -> Result<Vec<SyncedFile>, String> {
-    let cfg = read_sync_config(&app)?;
-    let Some(sync_dir) = cfg.sync_dir else {
-        return Ok(Vec::new());
-    };
-
-    let entries = fs::read_dir(&sync_dir).map_err(|e| e.to_string())?;
+pub(crate) fn read_synced_files_in_dir(dir_path: &Path) -> Result<Vec<SyncedFile>, String> {
+    let entries = fs::read_dir(dir_path).map_err(|e| e.to_string())?;
     let mut files = Vec::new();
 
     for entry in entries.flatten() {
@@ -144,6 +134,33 @@ fn list_synced_notebooks(app: tauri::AppHandle) -> Result<Vec<SyncedFile>, Strin
     Ok(files)
 }
 
+#[tauri::command]
+fn sync_notebook_files(
+    app: tauri::AppHandle,
+    base_name: String,
+    json_content: String,
+    md_content: String,
+) -> Result<String, String> {
+    let cfg = read_sync_config(&app)?;
+    let sync_dir = cfg
+        .sync_dir
+        .ok_or_else(|| "Chưa cấu hình thư mục đồng bộ".to_string())?;
+
+    write_sync_pair(Path::new(&sync_dir), &base_name, &json_content, &md_content)?;
+
+    Ok(sync_dir)
+}
+
+#[tauri::command]
+fn list_synced_notebooks(app: tauri::AppHandle) -> Result<Vec<SyncedFile>, String> {
+    let cfg = read_sync_config(&app)?;
+    let Some(sync_dir) = cfg.sync_dir else {
+        return Ok(Vec::new());
+    };
+
+    read_synced_files_in_dir(Path::new(&sync_dir))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -158,4 +175,56 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running InkFolio Tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{read_synced_files_in_dir, validate_sync_base_name, write_sync_pair};
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn accepts_valid_sync_base_names() {
+        assert!(validate_sync_base_name("so-tay-123").is_ok());
+        assert!(validate_sync_base_name("Note_ABC_01").is_ok());
+        assert!(validate_sync_base_name("a").is_ok());
+    }
+
+    #[test]
+    fn rejects_invalid_and_traversal_sync_base_names() {
+        assert!(validate_sync_base_name("").is_err());
+        assert!(validate_sync_base_name("../secret").is_err());
+        assert!(validate_sync_base_name("sub/file").is_err());
+        assert!(validate_sync_base_name("sub\\file").is_err());
+        assert!(validate_sync_base_name("has space").is_err());
+        assert!(validate_sync_base_name("note.json").is_err());
+    }
+
+    #[test]
+    fn writes_and_lists_synced_json_and_md_pair() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("inkfolio_rust_sync_test_{nonce}"));
+        fs::create_dir_all(&dir).expect("create temp sync dir");
+
+        write_sync_pair(
+            &dir,
+            "native-sync-demo",
+            "{\"format\":\"inkfolio-v1\"}",
+            "# Demo\n",
+        )
+        .expect("write sync pair");
+
+        assert!(dir.join("native-sync-demo.inkfolio.json").exists());
+        assert!(dir.join("native-sync-demo.md").exists());
+
+        let listed = read_synced_files_in_dir(&dir).expect("list synced files");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].name, "native-sync-demo.inkfolio.json");
+        assert_eq!(listed[0].content, "{\"format\":\"inkfolio-v1\"}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

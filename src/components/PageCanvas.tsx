@@ -1,6 +1,18 @@
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { BookmarkSimple, Copy, Plus, Trash } from '@phosphor-icons/react';
+import {
+  ArrowsDownUp,
+  BookmarkSimple,
+  Copy,
+  Eraser,
+  Export,
+  Image as ImageIcon,
+  Lasso,
+  Palette,
+  Plus,
+  TextT,
+  Trash,
+} from '@phosphor-icons/react';
 import { isScratchOutGesture, selectByLasso } from '../engine/gestures';
 import {
   PAPER_TEMPLATES,
@@ -107,6 +119,7 @@ function ImageBlockOverlay({
 
   const handleDrag = (e: React.PointerEvent) => {
     if (!interactive) return;
+    if (e.button !== 0 && e.pointerType !== 'pen') return;
     e.stopPropagation();
     const sx = e.clientX;
     const sy = e.clientY;
@@ -210,6 +223,7 @@ export const PageCanvas = memo(function PageCanvas({
     isActivePage,
     ruler,
     selection,
+    clipboard,
     setZoom,
     setSelection,
     clearSelection,
@@ -219,6 +233,13 @@ export const PageCanvas = memo(function PageCanvas({
     resizeSelectionStrokes,
     duplicateSelection,
     deleteSelection,
+    copySelection,
+    pasteClipboard,
+    selectImageBlock,
+    copyImageBlock,
+    deleteImageBlock,
+    addSpaceAt,
+    clearPage,
     setActivePage,
     addStroke,
     eraseStrokesByIds,
@@ -232,6 +253,7 @@ export const PageCanvas = memo(function PageCanvas({
     togglePageBookmark,
     setPageTemplate,
     setPageLineSpacing,
+    setExportOpen,
     markStylusDetected,
     snapshotHistory,
     showToast,
@@ -250,6 +272,7 @@ export const PageCanvas = memo(function PageCanvas({
       isActivePage: s.activePageId === page.id,
       ruler: s.ruler.visible && s.activePageId === page.id ? s.ruler : null,
       selection: s.selection && s.selection.pageId === page.id ? s.selection : null,
+      clipboard: s.clipboard,
       setZoom: s.setZoom,
       setSelection: s.setSelection,
       clearSelection: s.clearSelection,
@@ -259,6 +282,13 @@ export const PageCanvas = memo(function PageCanvas({
       resizeSelectionStrokes: s.resizeSelectionStrokes,
       duplicateSelection: s.duplicateSelection,
       deleteSelection: s.deleteSelection,
+      copySelection: s.copySelection,
+      pasteClipboard: s.pasteClipboard,
+      selectImageBlock: s.selectImageBlock,
+      copyImageBlock: s.copyImageBlock,
+      deleteImageBlock: s.deleteImageBlock,
+      addSpaceAt: s.addSpaceAt,
+      clearPage: s.clearPage,
       setActivePage: s.setActivePage,
       addStroke: s.addStroke,
       eraseStrokesByIds: s.eraseStrokesByIds,
@@ -272,6 +302,7 @@ export const PageCanvas = memo(function PageCanvas({
       togglePageBookmark: s.togglePageBookmark,
       setPageTemplate: s.setPageTemplate,
       setPageLineSpacing: s.setPageLineSpacing,
+      setExportOpen: s.setExportOpen,
       markStylusDetected: s.markStylusDetected,
       snapshotHistory: s.snapshotHistory,
       showToast: s.showToast,
@@ -285,11 +316,39 @@ export const PageCanvas = memo(function PageCanvas({
   const activeCtxRef = useRef<CanvasRenderingContext2D | null>(null);
   const prepaintedStrokeRef = useRef<Stroke | null>(null);
   const stylusMarkedRef = useRef(false);
+  const contextImageInputRef = useRef<HTMLInputElement>(null);
   const processEventsRef = useRef<(ev: PointerEvent, fromRawUpdate: boolean) => void>(() => {});
 
   const [isVisible, setIsVisible] = useState(pageIndex < 2);
   const [newlyCreatedTextId, setNewlyCreatedTextId] = useState<string | null>(null);
   const [renderZoom, setRenderZoom] = useState(zoom);
+  const [contextMenu, setContextMenu] = useState<{
+    clientX: number;
+    clientY: number;
+    pageX: number;
+    pageY: number;
+    imageId: string | null;
+    showTemplates: boolean;
+  } | null>(null);
+  const contextAnchorRef = useRef<{ x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const onDismiss = (ev: Event) => {
+      const target = ev.target as HTMLElement | null;
+      if (target && target.closest('[data-inkfolio-context-menu="true"]')) return;
+      setContextMenu(null);
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setContextMenu(null);
+    };
+    window.addEventListener('pointerdown', onDismiss, { capture: true });
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('pointerdown', onDismiss, { capture: true });
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [contextMenu]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => setRenderZoom(zoom), 110);
@@ -1437,9 +1496,98 @@ export const PageCanvas = memo(function PageCanvas({
     void addImageFromFile(page.id, imgFile, x, y);
   };
 
+  const handlePageContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null;
+    if (target && (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT')) {
+      return;
+    }
+    if (!containerRef.current) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    setActivePage(page.id);
+    const rect = containerRef.current.getBoundingClientRect();
+    const pageX = Math.max(0, Math.min(page.width - 16, (e.clientX - rect.left) / zoom));
+    const pageY = Math.max(0, Math.min(page.height - 16, (e.clientY - rect.top) / zoom));
+
+    let hitImageId: string | null = null;
+    for (let i = page.imageBlocks.length - 1; i >= 0; i--) {
+      const ib = page.imageBlocks[i];
+      if (pageX >= ib.x && pageX <= ib.x + ib.width && pageY >= ib.y && pageY <= ib.y + ib.height) {
+        hitImageId = ib.id;
+        break;
+      }
+    }
+
+    const menuW = 248;
+    const menuH = hitImageId ? 230 : 370;
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 820;
+    const clampedX = Math.max(8, Math.min(e.clientX, vw - menuW - 8));
+    const clampedY = Math.max(8, Math.min(e.clientY, vh - menuH - 8));
+
+    setContextMenu({
+      clientX: clampedX,
+      clientY: clampedY,
+      pageX,
+      pageY,
+      imageId: hitImageId,
+      showTemplates: false,
+    });
+  };
+
+  const handlePasteAtPosition = async (anchorX: number, anchorY: number) => {
+    const internalClip = useAppStore.getState().clipboard;
+    if (internalClip) {
+      let useInternal = true;
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
+        try {
+          const text = await navigator.clipboard.readText();
+          if (text && !text.startsWith('inkfolio:selection:') && internalClip.imageBlocks.length === 0) {
+            useInternal = true;
+          }
+        } catch {
+          // Permission denied or unavailable; proceed with internal clipboard
+        }
+      }
+      if (useInternal) {
+        pasteClipboard(page.id, { x: anchorX, y: anchorY });
+        setContextMenu(null);
+        return;
+      }
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.read) {
+      try {
+        const items = await navigator.clipboard.read();
+        for (const item of items) {
+          const imgType = item.types.find((t) => t.startsWith('image/'));
+          if (imgType) {
+            const blob = await item.getType(imgType);
+            const ext = imgType.split('/')[1] || 'png';
+            const file = new File([blob], `clipboard-${Date.now()}.${ext}`, { type: imgType });
+            await addImageFromFile(page.id, file, anchorX, anchorY);
+            setContextMenu(null);
+            return;
+          }
+        }
+      } catch {
+        // Fallback below
+      }
+    }
+
+    if (internalClip) {
+      pasteClipboard(page.id, { x: anchorX, y: anchorY });
+    } else {
+      showToast('Clipboard trống — dùng Ctrl+C vùng chọn hoặc Ctrl+V ảnh');
+    }
+    setContextMenu(null);
+  };
+
   const activeSelection = selection && selection.pageId === page.id ? selection : null;
 
   const handleSelectionMovePointerDown = (e: React.PointerEvent) => {
+    if (e.button !== 0 && e.pointerType !== 'pen') return;
     e.stopPropagation();
     if (!activeSelection) return;
     snapshotHistory();
@@ -1600,6 +1748,7 @@ export const PageCanvas = memo(function PageCanvas({
         ref={containerRef}
         onDragOver={(e) => e.preventDefault()}
         onDrop={handleDrop}
+        onContextMenu={handlePageContextMenu}
         style={{
           width: page.width * zoom,
           height: page.height * zoom,
@@ -1679,32 +1828,44 @@ export const PageCanvas = memo(function PageCanvas({
                   onPointerDown={(e) => e.stopPropagation()}
                   className="absolute -top-11 left-0 flex items-center gap-1 rounded-xl border border-zinc-200 bg-white/95 px-2 py-1 shadow-lg backdrop-blur-md dark:border-zinc-700 dark:bg-zinc-900/95 whitespace-nowrap"
                 >
-                  {INK_SWATCHES.slice(0, 5).map((sw) => (
-                    <button
-                      key={sw.hex}
-                      type="button"
-                      title={`Đổi sang ${sw.name}`}
-                      onClick={() => recolorSelection(sw.hex)}
-                      className="h-4 w-4 rounded-full border border-zinc-300 hover:scale-110 transition-transform"
-                      style={{ backgroundColor: sw.hex }}
-                    />
-                  ))}
-                  <div className="h-4 w-px bg-zinc-200 dark:bg-zinc-700 mx-0.5" />
+                  {activeSelection.strokeIds.length > 0 && (
+                    <>
+                      {INK_SWATCHES.slice(0, 5).map((sw) => (
+                        <button
+                          key={sw.hex}
+                          type="button"
+                          title={`Đổi sang ${sw.name}`}
+                          onClick={() => recolorSelection(sw.hex)}
+                          className="h-4 w-4 rounded-full border border-zinc-300 hover:scale-110 transition-transform"
+                          style={{ backgroundColor: sw.hex }}
+                        />
+                      ))}
+                      <div className="h-4 w-px bg-zinc-200 dark:bg-zinc-700 mx-0.5" />
+                      <button
+                        type="button"
+                        onClick={() => resizeSelectionStrokes(-1)}
+                        title="Nét mảnh hơn"
+                        className="rounded px-1.5 py-0.5 text-[11px] font-semibold text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                      >
+                        -
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => resizeSelectionStrokes(1)}
+                        title="Nét dày hơn"
+                        className="rounded px-1.5 py-0.5 text-[11px] font-semibold text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                      >
+                        +
+                      </button>
+                    </>
+                  )}
                   <button
                     type="button"
-                    onClick={() => resizeSelectionStrokes(-1)}
-                    title="Nét mảnh hơn"
-                    className="rounded px-1.5 py-0.5 text-[11px] font-semibold text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                    onClick={copySelection}
+                    title="Sao chép (Ctrl+C)"
+                    className="rounded p-1 text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
                   >
-                    -
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => resizeSelectionStrokes(1)}
-                    title="Nét dày hơn"
-                    className="rounded px-1.5 py-0.5 text-[11px] font-semibold text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
-                  >
-                    +
+                    <Copy size={13} />
                   </button>
                   <button
                     type="button"
@@ -1712,7 +1873,7 @@ export const PageCanvas = memo(function PageCanvas({
                     title="Nhân đôi (Ctrl+D)"
                     className="rounded p-1 text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
                   >
-                    <Copy size={13} />
+                    <Plus size={13} />
                   </button>
                   <button
                     type="button"
@@ -1730,6 +1891,279 @@ export const PageCanvas = memo(function PageCanvas({
                   title="Kéo để thu phóng vùng chọn"
                   className="absolute -bottom-1.5 -right-1.5 h-3.5 w-3.5 cursor-nwse-resize rounded-full border-2 border-white bg-blue-600 shadow"
                 />
+              </div>
+            )}
+
+            <input
+              ref={contextImageInputRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={(ev) => {
+                const file = ev.target.files?.[0];
+                const anchor = contextAnchorRef.current;
+                if (file) {
+                  void addImageFromFile(page.id, file, anchor?.x ?? 80, anchor?.y ?? 120);
+                }
+                ev.target.value = '';
+              }}
+            />
+
+            {contextMenu && (
+              <div
+                data-inkfolio-context-menu="true"
+                onContextMenu={(ev) => ev.preventDefault()}
+                onPointerDown={(ev) => ev.stopPropagation()}
+                style={{ left: contextMenu.clientX, top: contextMenu.clientY }}
+                className="fixed z-50 w-60 rounded-xl border border-zinc-200 bg-white/95 p-1.5 text-xs text-zinc-800 shadow-2xl backdrop-blur-md dark:border-zinc-700 dark:bg-zinc-900/95 dark:text-zinc-100"
+              >
+                {contextMenu.imageId ? (
+                  <>
+                    <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                      Tùy chọn hình ảnh
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        selectImageBlock(page.id, contextMenu.imageId!);
+                        setContextMenu(null);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-blue-950/60 dark:hover:text-blue-300"
+                    >
+                      <Lasso size={14} />
+                      <span>Chọn & Kéo ảnh</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void copyImageBlock(page.id, contextMenu.imageId!);
+                        setContextMenu(null);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                    >
+                      <Copy size={14} />
+                      <span>Sao chép ảnh</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        selectImageBlock(page.id, contextMenu.imageId!);
+                        duplicateSelection();
+                        setContextMenu(null);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                    >
+                      <Plus size={14} />
+                      <span>Nhân đôi ảnh</span>
+                    </button>
+                    <div className="my-1 h-px bg-zinc-200 dark:bg-zinc-700" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        deleteImageBlock(page.id, contextMenu.imageId!);
+                        setContextMenu(null);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/50"
+                    >
+                      <Trash size={14} />
+                      <span>Xóa ảnh</span>
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    {/* Quick Journal-style Pill Row */}
+                    <div className="mb-1 flex items-center gap-1 rounded-lg bg-zinc-100/90 p-1 dark:bg-zinc-800/90">
+                      <button
+                        type="button"
+                        onClick={() => void handlePasteAtPosition(contextMenu.pageX, contextMenu.pageY)}
+                        title="Dán tại vị trí chuột phải"
+                        className="flex flex-1 items-center justify-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium hover:bg-white dark:hover:bg-zinc-700"
+                      >
+                        <Copy size={13} />
+                        <span>Dán</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          addSpaceAt(page.id, contextMenu.pageY, 120);
+                          setContextMenu(null);
+                        }}
+                        title="Chèn khoảng trống tại đây"
+                        className="flex flex-1 items-center justify-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium hover:bg-white dark:hover:bg-zinc-700"
+                      >
+                        <ArrowsDownUp size={13} />
+                        <span>Chèn trống</span>
+                      </button>
+                      {totalPages > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            deletePage(page.id);
+                            setContextMenu(null);
+                          }}
+                          title="Xóa trang hiện tại"
+                          className="flex items-center justify-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-red-600 hover:bg-white dark:text-red-400 dark:hover:bg-zinc-700"
+                        >
+                          <Trash size={13} />
+                        </button>
+                      )}
+                    </div>
+
+                    {activeSelection && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            copySelection();
+                            setContextMenu(null);
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                        >
+                          <Copy size={14} />
+                          <span>Sao chép vùng chọn</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            duplicateSelection();
+                            setContextMenu(null);
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                        >
+                          <Plus size={14} />
+                          <span>Nhân đôi vùng chọn</span>
+                        </button>
+                        <div className="my-1 h-px bg-zinc-200 dark:bg-zinc-700" />
+                      </>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const id = addTextBlock(page.id, {
+                          x: Math.max(20, Math.min(page.width - 280, contextMenu.pageX)),
+                          y: Math.max(20, Math.min(page.height - 100, contextMenu.pageY)),
+                          width: 280,
+                          height: 90,
+                          content: '',
+                          fontSize: 15,
+                          color: '#18181b',
+                          bgColor: 'transparent',
+                        });
+                        setNewlyCreatedTextId(id);
+                        setContextMenu(null);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                    >
+                      <TextT size={14} />
+                      <span>Thêm văn bản tại đây</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        contextAnchorRef.current = { x: contextMenu.pageX, y: contextMenu.pageY };
+                        setContextMenu(null);
+                        contextImageInputRef.current?.click();
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                    >
+                      <ImageIcon size={14} />
+                      <span>Chèn ảnh tại đây...</span>
+                    </button>
+
+                    <div className="my-1 h-px bg-zinc-200 dark:bg-zinc-700" />
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        duplicatePage(page.id);
+                        setContextMenu(null);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                    >
+                      <Copy size={14} />
+                      <span>Nhân đôi trang</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        addPage(page.id);
+                        setContextMenu(null);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                    >
+                      <Plus size={14} />
+                      <span>Chèn trang mới bên dưới</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setContextMenu((prev) =>
+                          prev ? { ...prev, showTemplates: !prev.showTemplates } : null
+                        )
+                      }
+                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Palette size={14} />
+                        <span>Đổi kiểu giấy...</span>
+                      </span>
+                      <span className="text-[10px] text-zinc-400">
+                        {contextMenu.showTemplates ? '▲' : '▼'}
+                      </span>
+                    </button>
+                    {contextMenu.showTemplates && (
+                      <div className="mx-1 my-1 grid grid-cols-2 gap-1 rounded-lg bg-zinc-100 p-1 dark:bg-zinc-800">
+                        {PAPER_TEMPLATES.map((t) => (
+                          <button
+                            key={t.id}
+                            type="button"
+                            onClick={() => {
+                              setPageTemplate(page.id, t.id);
+                              setContextMenu(null);
+                            }}
+                            className={`rounded px-2 py-1 text-left text-[11px] ${
+                              page.template === t.id
+                                ? 'bg-blue-600 text-white'
+                                : 'hover:bg-white dark:hover:bg-zinc-700'
+                            }`}
+                          >
+                            {t.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setContextMenu(null);
+                        setExportOpen(true);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                    >
+                      <Export size={14} />
+                      <span>Xuất trang / Sổ tay...</span>
+                    </button>
+
+                    <div className="my-1 h-px bg-zinc-200 dark:bg-zinc-700" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearPage(page.id);
+                        setContextMenu(null);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/50"
+                    >
+                      <Eraser size={14} />
+                      <span>Xóa sạch trang</span>
+                    </button>
+                    {clipboard && (
+                      <div className="px-2.5 pt-1 text-[10px] text-zinc-400">
+                        Clipboard sẵn sàng ({clipboard.strokes.length + clipboard.textBlocks.length + clipboard.imageBlocks.length} mục)
+                      </div>
+                    )}
+                  </>
+                )}
               </div>
             )}
           </>

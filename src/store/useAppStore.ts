@@ -29,6 +29,7 @@ import {
   deleteNotebookFromDB,
   getAllFolders,
   getAllNotebooks,
+  getAsset,
   getMeta,
   pruneOrphanAssets,
   saveAsset,
@@ -76,6 +77,7 @@ interface HistoryStack {
 interface ClipboardData {
   strokes: Stroke[];
   textBlocks: TextBlock[];
+  imageBlocks: ImageBlock[];
 }
 
 export interface ToastItem {
@@ -205,7 +207,11 @@ interface AppState {
   duplicateSelection: () => void;
   deleteSelection: () => void;
   copySelection: () => void;
-  pasteClipboard: (pageId?: string) => void;
+  pasteClipboard: (pageId?: string, anchor?: { x: number; y: number }) => void;
+  selectImageBlock: (pageId: string, imageId: string) => void;
+  copyImageBlock: (pageId: string, imageId: string) => Promise<void>;
+  addSpaceAt: (pageId: string, splitY: number, deltaY?: number) => void;
+  clearPage: (pageId: string) => void;
 
   addTextBlock: (pageId: string, block: Omit<TextBlock, 'id'>) => string;
   updateTextBlock: (pageId: string, blockId: string, patch: Partial<TextBlock>, recordHistory?: boolean) => void;
@@ -1297,6 +1303,7 @@ export const useAppStore = create<AppState>((set, get) => {
       if (!sel) return;
       const newStrokeIds: string[] = [];
       const newTextIds: string[] = [];
+      const newImageIds: string[] = [];
       let newBBox: BBox | null = null;
       const offset = 24;
 
@@ -1337,23 +1344,32 @@ export const useAppStore = create<AppState>((set, get) => {
               return { ...tb, id, x: tb.x + offset, y: tb.y + offset };
             });
 
+          const dupImages: ImageBlock[] = p.imageBlocks
+            .filter((ib) => sel.imageIds.includes(ib.id))
+            .map((ib) => {
+              const id = `ib-${crypto.randomUUID()}`;
+              newImageIds.push(id);
+              return { ...ib, id, x: ib.x + offset, y: ib.y + offset };
+            });
+
           const updatedPage = {
             ...p,
             strokes: [...p.strokes, ...dupStrokes],
             textBlocks: [...p.textBlocks, ...dupTexts],
+            imageBlocks: [...p.imageBlocks, ...dupImages],
           };
-          newBBox = computeUnionBBox(updatedPage, newStrokeIds, newTextIds, []);
+          newBBox = computeUnionBBox(updatedPage, newStrokeIds, newTextIds, newImageIds);
           return updatedPage;
         })
       );
 
-      if (newBBox && (newStrokeIds.length > 0 || newTextIds.length > 0)) {
+      if (newBBox && (newStrokeIds.length > 0 || newTextIds.length > 0 || newImageIds.length > 0)) {
         set({
           selection: {
             pageId: sel.pageId,
             strokeIds: newStrokeIds,
             textIds: newTextIds,
-            imageIds: [],
+            imageIds: newImageIds,
             bbox: newBBox,
           },
         });
@@ -1389,19 +1405,55 @@ export const useAppStore = create<AppState>((set, get) => {
       if (!page) return;
       const strokes = structuredClone(page.strokes.filter((s) => sel.strokeIds.includes(s.id)));
       const textBlocks = structuredClone(page.textBlocks.filter((t) => sel.textIds.includes(t.id)));
-      set({ clipboard: { strokes, textBlocks } });
+      const imageBlocks = structuredClone(
+        page.imageBlocks.filter((ib) => sel.imageIds.includes(ib.id))
+      );
+      set({ clipboard: { strokes, textBlocks, imageBlocks } });
+
+      // Clear stale OS clipboard image so internal Ctrl+C -> Ctrl+V pastes this selection reliably
+      if (
+        strokes.length + textBlocks.length > 0 &&
+        typeof navigator !== 'undefined' &&
+        navigator.clipboard?.writeText
+      ) {
+        void navigator.clipboard.writeText(`inkfolio:selection:${Date.now()}`).catch(() => {});
+      }
+
       get().showToast('Đã sao chép vùng chọn');
     },
 
-    pasteClipboard: (targetPageId) => {
+    pasteClipboard: (targetPageId, anchor) => {
       const clip = get().clipboard;
-      if (!clip || (clip.strokes.length === 0 && clip.textBlocks.length === 0)) return;
+      if (
+        !clip ||
+        (clip.strokes.length === 0 && clip.textBlocks.length === 0 && clip.imageBlocks.length === 0)
+      ) {
+        return;
+      }
       const pageId = targetPageId ?? get().activePageId;
       if (!pageId) return;
       const newStrokeIds: string[] = [];
       const newTextIds: string[] = [];
+      const newImageIds: string[] = [];
       let newBBox: BBox | null = null;
-      const offset = 28;
+
+      let srcMinX = Infinity;
+      let srcMinY = Infinity;
+      for (const s of clip.strokes) {
+        srcMinX = Math.min(srcMinX, s.bbox.minX);
+        srcMinY = Math.min(srcMinY, s.bbox.minY);
+      }
+      for (const tb of clip.textBlocks) {
+        srcMinX = Math.min(srcMinX, tb.x);
+        srcMinY = Math.min(srcMinY, tb.y);
+      }
+      for (const ib of clip.imageBlocks) {
+        srcMinX = Math.min(srcMinX, ib.x);
+        srcMinY = Math.min(srcMinY, ib.y);
+      }
+
+      const dx = anchor && Number.isFinite(srcMinX) ? Math.max(-srcMinX, anchor.x - srcMinX) : 28;
+      const dy = anchor && Number.isFinite(srcMinY) ? Math.max(-srcMinY, anchor.y - srcMinY) : 28;
 
       mutateActiveNotebookPages((pages) =>
         pages.map((p) => {
@@ -1412,34 +1464,40 @@ export const useAppStore = create<AppState>((set, get) => {
             return {
               ...s,
               id,
-              points: s.points.map((pt) => ({ ...pt, x: pt.x + offset, y: pt.y + offset })),
+              points: s.points.map((pt) => ({ ...pt, x: pt.x + dx, y: pt.y + dy })),
               shape: s.shape
                 ? {
                     ...s.shape,
-                    points: s.shape.points.map((pt) => ({ x: pt.x + offset, y: pt.y + offset })),
-                    cx: s.shape.cx !== undefined ? s.shape.cx + offset : undefined,
-                    cy: s.shape.cy !== undefined ? s.shape.cy + offset : undefined,
+                    points: s.shape.points.map((pt) => ({ x: pt.x + dx, y: pt.y + dy })),
+                    cx: s.shape.cx !== undefined ? s.shape.cx + dx : undefined,
+                    cy: s.shape.cy !== undefined ? s.shape.cy + dy : undefined,
                   }
                 : undefined,
               bbox: {
-                minX: s.bbox.minX + offset,
-                minY: s.bbox.minY + offset,
-                maxX: s.bbox.maxX + offset,
-                maxY: s.bbox.maxY + offset,
+                minX: s.bbox.minX + dx,
+                minY: s.bbox.minY + dy,
+                maxX: s.bbox.maxX + dx,
+                maxY: s.bbox.maxY + dy,
               },
             };
           });
           const pastedTexts = clip.textBlocks.map((tb) => {
             const id = `txt-${crypto.randomUUID()}`;
             newTextIds.push(id);
-            return { ...tb, id, x: tb.x + offset, y: tb.y + offset };
+            return { ...tb, id, x: tb.x + dx, y: tb.y + dy };
+          });
+          const pastedImages = clip.imageBlocks.map((ib) => {
+            const id = `ib-${crypto.randomUUID()}`;
+            newImageIds.push(id);
+            return { ...ib, id, x: ib.x + dx, y: ib.y + dy };
           });
           const updated = {
             ...p,
             strokes: [...p.strokes, ...pastedStrokes],
             textBlocks: [...p.textBlocks, ...pastedTexts],
+            imageBlocks: [...p.imageBlocks, ...pastedImages],
           };
-          newBBox = computeUnionBBox(updated, newStrokeIds, newTextIds, []);
+          newBBox = computeUnionBBox(updated, newStrokeIds, newTextIds, newImageIds);
           return updated;
         })
       );
@@ -1451,11 +1509,131 @@ export const useAppStore = create<AppState>((set, get) => {
             pageId,
             strokeIds: newStrokeIds,
             textIds: newTextIds,
-            imageIds: [],
+            imageIds: newImageIds,
             bbox: newBBox,
           },
         });
       }
+    },
+
+    selectImageBlock: (pageId, imageId) => {
+      const nb = get().notebooks.find((n) => n.id === get().activeNotebookId);
+      const page = nb?.pages.find((p) => p.id === pageId);
+      const img = page?.imageBlocks.find((ib) => ib.id === imageId);
+      if (!img) return;
+      set({
+        activePageId: pageId,
+        selection: {
+          pageId,
+          strokeIds: [],
+          textIds: [],
+          imageIds: [img.id],
+          bbox: {
+            minX: img.x,
+            minY: img.y,
+            maxX: img.x + img.width,
+            maxY: img.y + img.height,
+          },
+        },
+      });
+    },
+
+    copyImageBlock: async (pageId, imageId) => {
+      const nb = get().notebooks.find((n) => n.id === get().activeNotebookId);
+      const page = nb?.pages.find((p) => p.id === pageId);
+      const img = page?.imageBlocks.find((ib) => ib.id === imageId);
+      if (!img) return;
+      const cloned = structuredClone(img);
+      set({
+        clipboard: { strokes: [], textBlocks: [], imageBlocks: [cloned] },
+      });
+
+      if (
+        typeof navigator !== 'undefined' &&
+        navigator.clipboard?.write &&
+        typeof ClipboardItem !== 'undefined'
+      ) {
+        try {
+          const asset = await getAsset(img.assetId);
+          if (asset?.blob && asset.blob.type.startsWith('image/')) {
+            const mime = asset.blob.type === 'image/png' ? 'image/png' : asset.blob.type;
+            await navigator.clipboard.write([new ClipboardItem({ [mime]: asset.blob })]);
+          }
+        } catch {
+          // Fallback silently when OS clipboard image write is restricted
+        }
+      }
+      get().showToast('Đã sao chép hình ảnh');
+    },
+
+    addSpaceAt: (pageId, splitY, deltaY = 120) => {
+      mutateActiveNotebookPages((pages) =>
+        pages.map((p) => {
+          if (p.id !== pageId) return p;
+          let maxContentY = p.height;
+          const strokes = p.strokes.map((s) => {
+            if (s.bbox.minY < splitY - 4) {
+              maxContentY = Math.max(maxContentY, s.bbox.maxY);
+              return s;
+            }
+            const nextBBox = {
+              ...s.bbox,
+              minY: s.bbox.minY + deltaY,
+              maxY: s.bbox.maxY + deltaY,
+            };
+            maxContentY = Math.max(maxContentY, nextBBox.maxY + 40);
+            return {
+              ...s,
+              points: s.points.map((pt) => ({ ...pt, y: pt.y + deltaY })),
+              shape: s.shape
+                ? {
+                    ...s.shape,
+                    points: s.shape.points.map((pt) => ({ x: pt.x, y: pt.y + deltaY })),
+                    cy: s.shape.cy !== undefined ? s.shape.cy + deltaY : undefined,
+                  }
+                : undefined,
+              bbox: nextBBox,
+            };
+          });
+          const textBlocks = p.textBlocks.map((tb) => {
+            if (tb.y < splitY - 4) {
+              maxContentY = Math.max(maxContentY, tb.y + tb.height);
+              return tb;
+            }
+            const ny = tb.y + deltaY;
+            maxContentY = Math.max(maxContentY, ny + tb.height + 40);
+            return { ...tb, y: ny };
+          });
+          const imageBlocks = p.imageBlocks.map((ib) => {
+            if (ib.y < splitY - 4) {
+              maxContentY = Math.max(maxContentY, ib.y + ib.height);
+              return ib;
+            }
+            const ny = ib.y + deltaY;
+            maxContentY = Math.max(maxContentY, ny + ib.height + 40);
+            return { ...ib, y: ny };
+          });
+          return {
+            ...p,
+            height: Math.min(2800, Math.max(p.height, Math.ceil(maxContentY))),
+            strokes,
+            textBlocks,
+            imageBlocks,
+          };
+        })
+      );
+      set({ selection: null });
+      get().showToast('Đã chèn khoảng trống');
+    },
+
+    clearPage: (pageId) => {
+      mutateActiveNotebookPages((pages) =>
+        pages.map((p) =>
+          p.id === pageId ? { ...p, strokes: [], textBlocks: [], imageBlocks: [] } : p
+        )
+      );
+      set((s) => ({ selection: s.selection?.pageId === pageId ? null : s.selection }));
+      get().showToast('Đã xóa toàn bộ nội dung trang (Ctrl+Z để hoàn tác)');
     },
 
     addTextBlock: (pageId, block) => {

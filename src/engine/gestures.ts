@@ -275,9 +275,9 @@ export function isScratchOutGesture(
   const isCandidateLongWave =
     !isClassicScribble &&
     majorAxis.span >= 140 &&
-    minorAxis.span >= 20 &&
-    minorAxis.reversals >= 5 &&
-    foldRatio >= 1.22;
+    minorAxis.span >= 22 &&
+    minorAxis.reversals >= 3 &&
+    foldRatio >= 1.18;
 
   if (!isClassicScribble && !isCandidateLongWave) {
     return { triggered: false, erasedIds: [] };
@@ -336,14 +336,38 @@ export function isScratchOutGesture(
     const confirmedLongWave =
       hitSpanRatio >= 0.35 &&
       (erasedSet.size >= 3 ||
-        avgSpeed >= 750 ||
-        (erasedSet.size >= 2 && avgSpeed >= 420) ||
-        (minorAxis.reversals >= 7 &&
-          minorAxis.span >= 26 &&
-          foldRatio >= 1.32 &&
-          matchedSamples >= 5));
+        (erasedSet.size >= 2 && (avgSpeed >= 380 || minorAxis.reversals >= 5)) ||
+        (minorAxis.reversals >= 5 &&
+          (avgSpeed >= 750 ||
+            (minorAxis.reversals >= 7 &&
+              minorAxis.span >= 26 &&
+              foldRatio >= 1.32 &&
+              matchedSamples >= 5))));
     if (!confirmedLongWave) {
       return { triggered: false, erasedIds: [] };
+    }
+  }
+
+  // Band enclosure consistency: when a multi-stroke scratch-out or dense scribble spans across a word/row,
+  // also erase untouched characters/strokes strictly enclosed inside the scratch-out band.
+  if (erasedSet.size >= 2 || (isClassicScribble && foldRatio >= 2.2)) {
+    const pad = 2;
+    const absUx = Math.abs(ux);
+    const absUy = Math.abs(uy);
+    for (const stroke of overlappingStrokes) {
+      if (erasedSet.has(stroke.id)) continue;
+      const tight = getTightStrokeBounds(stroke);
+      const sW = Math.max(1, tight.maxX - tight.minX);
+      const sH = Math.max(1, tight.maxY - tight.minY);
+      const encX =
+        Math.max(0, Math.min(maxX + pad, tight.maxX) - Math.max(minX - pad, tight.minX)) / sW;
+      const encY =
+        Math.max(0, Math.min(maxY + pad, tight.maxY) - Math.max(minY - pad, tight.minY)) / sH;
+      const sMajorSpan = sW * absUx + sH * absUy;
+
+      if (encX >= 0.75 && encY >= 0.75 && sMajorSpan <= majorAxis.span * 0.85) {
+        erasedSet.add(stroke.id);
+      }
     }
   }
 

@@ -564,3 +564,45 @@ pub fn read_local_file_bytes(path: String) -> Result<Vec<u8>, String> {
     }
     fs::read(&path).map_err(|e| format!("Không thể đọc tệp: {e}"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        is_jpeg, is_png, map_journal_template, parse_ms_journal_ink_blob, read_f32_le, read_varint,
+    };
+
+    #[test]
+    fn test_read_varint_single_and_multibyte() {
+        assert_eq!(read_varint(&[0x05, 0xff], 0), (5, 1));
+        assert_eq!(read_varint(&[0xac, 0x02], 0), (300, 2));
+        assert_eq!(read_varint(&[], 0), (0, 0));
+    }
+
+    #[test]
+    fn test_read_f32_le_valid_and_out_of_bounds() {
+        let bytes = 3.5f32.to_le_bytes();
+        assert!((read_f32_le(&bytes, 0) - 3.5).abs() < 1e-6);
+        assert_eq!(read_f32_le(&bytes[..2], 0), 0.0);
+        assert_eq!(read_f32_le(&bytes, 2), 0.0);
+    }
+
+    #[test]
+    fn test_image_magic_detectors() {
+        let png = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00];
+        assert!(is_png(&png));
+        assert!(!is_png(&[0x89, 0x50, 0x4e, 0x47]));
+
+        let jpg = [0xff, 0xd8, 0xff, 0xe0];
+        assert!(is_jpeg(&jpg));
+        assert!(!is_jpeg(&[0xff, 0xd8, 0x00, 0x00]));
+    }
+
+    #[test]
+    fn test_map_journal_template_and_corrupted_blob() {
+        assert_eq!(map_journal_template(2, "C01"), "blank");
+        assert_eq!(map_journal_template(1, "C07_DOT"), "dot");
+        assert_eq!(map_journal_template(1, "C03"), "ruled");
+        assert!(parse_ms_journal_ink_blob(&[], 0).is_empty());
+        assert!(parse_ms_journal_ink_blob(&[0xff; 30], 0).is_empty());
+    }
+}

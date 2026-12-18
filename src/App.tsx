@@ -414,8 +414,15 @@ export function App() {
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
 
       const items = Array.from(e.clipboardData?.items ?? []);
-      const imgItem = items.find((it) => it.type.startsWith('image/'));
+      const plainText = e.clipboardData?.getData('text/plain') || '';
       const targetPageId = activePageId ?? activeNb?.pages[0]?.id;
+      if (plainText.startsWith('inkfolio:selection:') && useAppStore.getState().clipboard && targetPageId) {
+        e.preventDefault();
+        pasteClipboard(targetPageId);
+        return;
+      }
+
+      const imgItem = items.find((it) => it.type.startsWith('image/'));
       if (imgItem && targetPageId) {
         const file = imgItem.getAsFile();
         if (file) {

@@ -471,6 +471,44 @@ describe('InkFolio engine', () => {
       }
       expect(isScratchOutGesture(slowWord, [underline]).triggered).toBe(false);
     });
+
+    it('erases an entire row of digits 1..10 including enclosed digits between sparse wave troughs', () => {
+      // Simulate 10 spaced character strokes across x=60..420, y=90..130 (like "1 2 3 4 5 6 7 8 9 10")
+      const digits: Stroke[] = Array.from({ length: 10 }, (_, idx) => {
+        const cx = 65 + idx * 40;
+        const p = pts([
+          [cx, 94],
+          [cx + 6, 110],
+          [cx + 2, 126],
+        ]);
+        return {
+          ...existing,
+          id: `digit-${idx + 1}`,
+          points: p,
+          bbox: computeBBox(p, 8),
+        };
+      });
+
+      // Sparse 2-cycle wave crossing over the row (passes over ~half directly, encloses all 10 vertically & horizontally)
+      const sparseWave: StrokePoint[] = [];
+      const steps = 40;
+      for (let i = 0; i <= steps; i++) {
+        const frac = i / steps;
+        sparseWave.push({
+          x: 45 + frac * 410,
+          y: 110 - Math.sin(frac * Math.PI * 3.5) * 38,
+          pressure: 0.5,
+          tiltX: 0,
+          tiltY: 0,
+          t: i * 14, // natural brisk swipe (~730 px/s)
+        });
+      }
+
+      const res = isScratchOutGesture(sparseWave, digits);
+      expect(res.triggered).toBe(true);
+      expect(res.erasedIds).toHaveLength(10);
+      expect(res.erasedIds).toEqual(expect.arrayContaining(digits.map((d) => d.id)));
+    });
   });
 
   describe('splitStrokeByEraser', () => {
