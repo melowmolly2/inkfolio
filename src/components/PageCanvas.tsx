@@ -1600,6 +1600,10 @@ export const PageCanvas = memo(function PageCanvas({
       }
     }
 
+    if (hitImageId) {
+      selectImageBlock(page.id, hitImageId);
+    }
+
     const menuW = 248;
     const menuH = hitImageId ? 230 : 480;
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
