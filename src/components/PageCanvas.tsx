@@ -480,6 +480,7 @@ export const PageCanvas = memo(function PageCanvas({
   const processEventsRef = useRef<(ev: PointerEvent, fromRawUpdate: boolean) => void>(() => {});
 
   const [isVisible, setIsVisible] = useState(pageIndex < 2);
+  const [canvasEpoch, setCanvasEpoch] = useState(0);
   const [newlyCreatedTextId, setNewlyCreatedTextId] = useState<string | null>(null);
   const [renderZoom, setRenderZoom] = useState(zoom);
   const [contextMenu, setContextMenu] = useState<{
@@ -630,10 +631,44 @@ export const PageCanvas = memo(function PageCanvas({
     if (activeCtxRef.current && activeCtxRef.current.canvas === canvas) {
       return activeCtxRef.current;
     }
-    const ctx = canvas.getContext('2d', { desynchronized: true }) ?? canvas.getContext('2d');
+    // Avoid `{ desynchronized: true }`: on Windows WebView2/DirectComposition,
+    // multiple transparent desynchronized canvases exceed the hardware overlay limit
+    // and evict to a solid black rectangle until scrolled/re-composited.
+    const ctx = canvas.getContext('2d', { alpha: true }) ?? canvas.getContext('2d');
     activeCtxRef.current = ctx;
     return ctx;
   }, []);
+
+  // Recover automatically if Chromium/WebView2 evicts or resets a 2D canvas GPU context
+  useEffect(() => {
+    if (!isVisible) return;
+    const canvases = [bgCanvasRef.current, committedCanvasRef.current, activeCanvasRef.current].filter(
+      (c): c is HTMLCanvasElement => Boolean(c)
+    );
+    if (canvases.length === 0) return;
+
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+      committedStateRef.current = null;
+      activeCtxRef.current = null;
+    };
+    const onContextRestored = () => {
+      committedStateRef.current = null;
+      activeCtxRef.current = null;
+      setCanvasEpoch((n) => n + 1);
+    };
+
+    for (const c of canvases) {
+      c.addEventListener('contextlost', onContextLost);
+      c.addEventListener('contextrestored', onContextRestored);
+    }
+    return () => {
+      for (const c of canvases) {
+        c.removeEventListener('contextlost', onContextLost);
+        c.removeEventListener('contextrestored', onContextRestored);
+      }
+    };
+  }, [isVisible]);
 
   // 1. Render Background Canvas (Paper + PDF)
   useEffect(() => {
@@ -686,7 +721,7 @@ export const PageCanvas = memo(function PageCanvas({
       cancelled = true;
       abortController.abort();
     };
-  }, [isVisible, page.width, page.height, page.template, page.lineSpacing, page.pdfAssetId, page.pdfPageIndex, themeId, darkMode, getPixelScale]);
+  }, [isVisible, canvasEpoch, page.width, page.height, page.template, page.lineSpacing, page.pdfAssetId, page.pdfPageIndex, themeId, darkMode, getPixelScale]);
 
   // 2. Render Committed Canvas (Cached Images + Incremental & Chunked Strokes)
   useEffect(() => {
@@ -867,7 +902,7 @@ export const PageCanvas = memo(function PageCanvas({
         committedRafRef.current = null;
       }
     };
-  }, [isVisible, page.width, page.height, page.strokes, page.imageBlocks, darkMode, getPixelScale]);
+  }, [isVisible, canvasEpoch, page.width, page.height, page.strokes, page.imageBlocks, darkMode, getPixelScale]);
 
   // 3. Size Active Canvas & initialize desynchronized context upfront
   useEffect(() => {
