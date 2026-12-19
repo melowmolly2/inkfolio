@@ -443,6 +443,27 @@ function computeUnionBBox(page: Page, strokeIds: string[], textIds: string[], im
   return bbox;
 }
 
+export function fitImageDimensions(
+  naturalWidth: number,
+  naturalHeight: number,
+  maxW = 360,
+  maxH = 480
+): { w: number; h: number } {
+  if (
+    !Number.isFinite(naturalWidth) ||
+    !Number.isFinite(naturalHeight) ||
+    naturalWidth <= 0 ||
+    naturalHeight <= 0
+  ) {
+    return { w: 280, h: 200 };
+  }
+  const scale = Math.min(1, maxW / naturalWidth, maxH / naturalHeight);
+  return {
+    w: Math.max(12, Math.round(naturalWidth * scale)),
+    h: Math.max(12, Math.round(naturalHeight * scale)),
+  };
+}
+
 export const useAppStore = create<AppState>((set, get) => {
   getStoreRef = get;
   const applyThemeDom = (themeId: ThemeId) => {
@@ -2097,12 +2118,7 @@ export const useAppStore = create<AppState>((set, get) => {
         const img = new Image();
         img.onload = () => {
           URL.revokeObjectURL(url);
-          const maxW = 360;
-          const scale = img.naturalWidth > maxW ? maxW / img.naturalWidth : 1;
-          resolve({
-            w: Math.max(80, Math.round(img.naturalWidth * scale)),
-            h: Math.max(60, Math.round(img.naturalHeight * scale)),
-          });
+          resolve(fitImageDimensions(img.naturalWidth, img.naturalHeight));
         };
         img.onerror = () => {
           URL.revokeObjectURL(url);

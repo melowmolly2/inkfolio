@@ -207,20 +207,21 @@ function ImageBlockOverlay({
     const computeSize = (clientX: number, clientY: number, shiftKey: boolean) => {
       const dx = (clientX - sx) / zoom;
       const dy = (clientY - sy) / zoom;
+      const minSide = 16;
       if (shiftKey) {
         return {
-          width: Math.max(48, Math.round(ow + dx)),
-          height: Math.max(48, Math.round(oh + dy)),
+          width: Math.max(minSide, Math.round(ow + dx)),
+          height: Math.max(minSide, Math.round(oh + dy)),
         };
       }
       if (Math.abs(dx) >= Math.abs(dy)) {
-        const nw = Math.max(48, Math.round(ow + dx));
-        const nh = Math.max(48, Math.round(nw / ratio));
-        return { width: Math.round(nh * ratio), height: nh };
+        const minW = Math.max(minSide, Math.round(minSide * ratio));
+        const nw = Math.max(minW, Math.round(ow + dx));
+        return { width: nw, height: Math.max(minSide, Math.round(nw / ratio)) };
       }
-      const nh = Math.max(48, Math.round(oh + dy));
-      const nw = Math.max(48, Math.round(nh * ratio));
-      return { width: nw, height: Math.round(nw / ratio) };
+      const minH = Math.max(minSide, Math.round(minSide / ratio));
+      const nh = Math.max(minH, Math.round(oh + dy));
+      return { width: Math.max(minSide, Math.round(nh * ratio)), height: nh };
     };
 
     const onMove = (mv: PointerEvent) => {

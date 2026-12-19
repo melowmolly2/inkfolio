@@ -56,7 +56,7 @@ vi.mock('../../storage/localSync', () => ({
 }));
 
 import { buildFolderTreeOptions, getDescendantFolderIds } from '../../engine/folders';
-import { useAppStore } from '../useAppStore';
+import { fitImageDimensions, useAppStore } from '../useAppStore';
 
 function makeStroke(id: string, x1 = 100, y1 = 100, x2 = 160, y2 = 100): Stroke {
   return {
@@ -204,6 +204,17 @@ describe('useAppStore', () => {
     expect(useAppStore.getState().folders.find((f) => f.id === midId)).toBeUndefined();
     expect(useAppStore.getState().folders.find((f) => f.id === leafId)?.parentId).toBe(rootId);
     expect(useAppStore.getState().notebooks.find((n) => n.id === nbId)?.folderId).toBe(rootId);
+  });
+
+  it('fitImageDimensions preserves exact crop aspect ratio for thin horizontal, tall vertical, and normal images', () => {
+    // Thin 1-line equation crop (600x40 -> 360x24, never stretched to 60px tall)
+    expect(fitImageDimensions(600, 40)).toEqual({ w: 360, h: 24 });
+    // Small crop stays 1:1
+    expect(fitImageDimensions(200, 30)).toEqual({ w: 200, h: 30 });
+    // Tall vertical crop scales down to maxH=480 proportionally (200x1600 -> 60x480)
+    expect(fitImageDimensions(200, 1600)).toEqual({ w: 60, h: 480 });
+    // Standard 4:3 photo
+    expect(fitImageDimensions(1200, 900)).toEqual({ w: 360, h: 270 });
   });
 
   it('handles page operations: add, autoAppend, duplicate, delete, bookmark, reorder, template & spacing', () => {
