@@ -132,13 +132,22 @@ function ImageBlockOverlay({
   const handleDrag = (e: React.PointerEvent) => {
     if (!interactive || block.locked) return;
     if (e.button !== 0 && e.pointerType !== 'pen') return;
+    e.preventDefault();
     e.stopPropagation();
+    const targetEl = e.currentTarget as HTMLElement;
+    const pointerId = e.pointerId;
+    try {
+      targetEl.setPointerCapture(pointerId);
+    } catch {
+      // Ignore if pointer capture unavailable
+    }
     const sx = e.clientX;
     const sy = e.clientY;
     const ox = block.x;
     const oy = block.y;
     let snapshotted = false;
     const onMove = (mv: PointerEvent) => {
+      if (mv.pointerId !== pointerId) return;
       const dx = (mv.clientX - sx) / zoom;
       const dy = (mv.clientY - sy) / zoom;
       if (!snapshotted && (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5)) {
@@ -153,9 +162,15 @@ function ImageBlockOverlay({
       );
     };
     const onUp = (up: PointerEvent) => {
+      if (up.pointerId !== pointerId) return;
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      try {
+        if (targetEl.hasPointerCapture(pointerId)) targetEl.releasePointerCapture(pointerId);
+      } catch {
+        // Ignore
+      }
       if (snapshotted) {
         updateImageBlock(
           pageId,
@@ -173,7 +188,15 @@ function ImageBlockOverlay({
   const handleResize = (e: React.PointerEvent) => {
     if (block.locked) return;
     if (e.button !== 0 && e.pointerType !== 'pen') return;
+    e.preventDefault();
     e.stopPropagation();
+    const targetEl = e.currentTarget as HTMLElement;
+    const pointerId = e.pointerId;
+    try {
+      targetEl.setPointerCapture(pointerId);
+    } catch {
+      // Ignore
+    }
     const sx = e.clientX;
     const sy = e.clientY;
     const ow = block.width;
@@ -201,6 +224,7 @@ function ImageBlockOverlay({
     };
 
     const onMove = (mv: PointerEvent) => {
+      if (mv.pointerId !== pointerId) return;
       if (!snapshotted && (Math.abs(mv.clientX - sx) > 0.5 || Math.abs(mv.clientY - sy) > 0.5)) {
         snapshotHistory();
         snapshotted = true;
@@ -208,9 +232,15 @@ function ImageBlockOverlay({
       updateImageBlock(pageId, block.id, computeSize(mv.clientX, mv.clientY, mv.shiftKey), false);
     };
     const onUp = (up: PointerEvent) => {
+      if (up.pointerId !== pointerId) return;
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      try {
+        if (targetEl.hasPointerCapture(pointerId)) targetEl.releasePointerCapture(pointerId);
+      } catch {
+        // Ignore
+      }
       if (snapshotted) {
         updateImageBlock(pageId, block.id, computeSize(up.clientX, up.clientY, up.shiftKey), false);
       }
@@ -245,6 +275,7 @@ function ImageBlockOverlay({
         height: block.height * zoom,
         transform: block.rotation ? `rotate(${block.rotation}deg)` : undefined,
         transformOrigin: 'center center',
+        touchAction: 'none',
       }}
       className={`group absolute z-[5] rounded transition-all ${
         !interactive
@@ -1833,13 +1864,22 @@ export const PageCanvas = memo(function PageCanvas({
 
   const handleSelectionMovePointerDown = (e: React.PointerEvent) => {
     if (e.button !== 0 && e.pointerType !== 'pen') return;
+    e.preventDefault();
     e.stopPropagation();
     if (!activeSelection) return;
+    const targetEl = e.currentTarget as HTMLElement;
+    const pointerId = e.pointerId;
+    try {
+      targetEl.setPointerCapture(pointerId);
+    } catch {
+      // Ignore
+    }
     snapshotHistory();
     let lastX = e.clientX;
     let lastY = e.clientY;
 
     const onMove = (mv: PointerEvent) => {
+      if (mv.pointerId !== pointerId) return;
       const dx = (mv.clientX - lastX) / zoom;
       const dy = (mv.clientY - lastY) / zoom;
       lastX = mv.clientX;
@@ -1847,10 +1887,16 @@ export const PageCanvas = memo(function PageCanvas({
       moveSelection(dx, dy, false);
     };
 
-    const onUp = () => {
+    const onUp = (up: PointerEvent) => {
+      if (up.pointerId !== pointerId) return;
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      try {
+        if (targetEl.hasPointerCapture(pointerId)) targetEl.releasePointerCapture(pointerId);
+      } catch {
+        // Ignore
+      }
     };
 
     window.addEventListener('pointermove', onMove);
@@ -1860,8 +1906,16 @@ export const PageCanvas = memo(function PageCanvas({
 
   const handleSelectionScalePointerDown = (e: React.PointerEvent) => {
     if (e.button !== 0 && e.pointerType !== 'pen') return;
+    e.preventDefault();
     e.stopPropagation();
     if (!activeSelection) return;
+    const targetEl = e.currentTarget as HTMLElement;
+    const pointerId = e.pointerId;
+    try {
+      targetEl.setPointerCapture(pointerId);
+    } catch {
+      // Ignore
+    }
     snapshotHistory();
     const anchorX = activeSelection.bbox.minX;
     const anchorY = activeSelection.bbox.minY;
@@ -1875,6 +1929,7 @@ export const PageCanvas = memo(function PageCanvas({
     let prevH = origH;
 
     const onMove = (mv: PointerEvent) => {
+      if (mv.pointerId !== pointerId) return;
       const dx = (mv.clientX - startX) / zoom;
       const dy = (mv.clientY - startY) / zoom;
       let targetW: number;
@@ -1897,10 +1952,16 @@ export const PageCanvas = memo(function PageCanvas({
       prevH = targetH;
     };
 
-    const onUp = () => {
+    const onUp = (up: PointerEvent) => {
+      if (up.pointerId !== pointerId) return;
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      try {
+        if (targetEl.hasPointerCapture(pointerId)) targetEl.releasePointerCapture(pointerId);
+      } catch {
+        // Ignore
+      }
     };
 
     window.addEventListener('pointermove', onMove);
@@ -2181,6 +2242,7 @@ export const PageCanvas = memo(function PageCanvas({
                   top: activeSelection.bbox.minY * zoom,
                   width: Math.max(24, (activeSelection.bbox.maxX - activeSelection.bbox.minX) * zoom),
                   height: Math.max(24, (activeSelection.bbox.maxY - activeSelection.bbox.minY) * zoom),
+                  touchAction: 'none',
                 }}
                 className="absolute z-20 cursor-move rounded border-2 border-dashed border-blue-600 bg-blue-500/5"
               >
@@ -2249,6 +2311,7 @@ export const PageCanvas = memo(function PageCanvas({
                 {/* Bottom-right scale handle */}
                 <div
                   onPointerDown={handleSelectionScalePointerDown}
+                  style={{ touchAction: 'none' }}
                   title="Kéo để thu phóng giữ tỷ lệ (giữ Shift để kéo giãn tự do)"
                   className="absolute -bottom-1.5 -right-1.5 h-3.5 w-3.5 cursor-nwse-resize rounded-full border-2 border-white bg-blue-600 shadow"
                 />
@@ -2273,7 +2336,7 @@ export const PageCanvas = memo(function PageCanvas({
                 )}
                 <div
                   data-inkfolio-add-space-bar="true"
-                  style={{ top: addSpaceBar.currentY * zoom }}
+                  style={{ top: addSpaceBar.currentY * zoom, touchAction: 'none' }}
                   onPointerDown={handleAddSpaceDragPointerDown}
                   className="absolute inset-x-0 z-25 -translate-y-1/2 cursor-ns-resize select-none"
                 >
