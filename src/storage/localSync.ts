@@ -270,28 +270,49 @@ export async function syncNotebookToFolder(
     }
   }
 
-  // Remove stale renamed copies for the same notebook ID suffix
+  // Recursively remove stale renamed or moved copies for the same notebook ID suffix
   if (idSuffix) {
-    try {
-      const entries = (dirHandle as unknown as {
-        values: () => AsyncIterable<FileSystemHandle>;
-      }).values();
-      const staleNames: string[] = [];
-      for await (const entry of entries) {
-        if (entry.kind !== 'file') continue;
-        if (
-          (entry.name.endsWith(`-${idSuffix}.inkfolio.json`) && entry.name !== jsonName) ||
-          (entry.name.endsWith(`-${idSuffix}.md`) && entry.name !== mdName)
-        ) {
-          staleNames.push(entry.name);
+    const targetPathKey = folderSegments.join('/');
+    const cleanupStaleRecursive = async (
+      currentDir: FileSystemDirectoryHandle,
+      pathPrefix: string[],
+      depth: number
+    ) => {
+      if (depth > 8) return;
+      try {
+        const entries = (currentDir as unknown as {
+          values: () => AsyncIterable<FileSystemHandle>;
+        }).values();
+        const curPathKey = pathPrefix.join('/');
+        const staleNames: string[] = [];
+        for await (const entry of entries) {
+          if (entry.kind === 'directory') {
+            if (entry.name === 'attachments' || entry.name.startsWith('.')) continue;
+            await cleanupStaleRecursive(
+              entry as FileSystemDirectoryHandle,
+              [...pathPrefix, entry.name],
+              depth + 1
+            );
+            continue;
+          }
+          if (entry.kind !== 'file') continue;
+          const isSameDir = curPathKey === targetPathKey;
+          if (
+            (entry.name.endsWith(`-${idSuffix}.inkfolio.json`) &&
+              (!isSameDir || entry.name !== jsonName)) ||
+            (entry.name.endsWith(`-${idSuffix}.md`) && (!isSameDir || entry.name !== mdName))
+          ) {
+            staleNames.push(entry.name);
+          }
         }
+        for (const stale of staleNames) {
+          await currentDir.removeEntry(stale).catch(() => {});
+        }
+      } catch {
+        // Directory iteration or removal unsupported
       }
-      for (const stale of staleNames) {
-        await dirHandle.removeEntry(stale).catch(() => {});
-      }
-    } catch {
-      // Directory iteration or removal unsupported
-    }
+    };
+    await cleanupStaleRecursive(dirHandle, [], 0);
   }
 }
 
@@ -318,29 +339,40 @@ export async function importNotebooksFromFolder(
   existingMap: Map<string, Notebook>
 ): Promise<Notebook[]> {
   const imported: Notebook[] = [];
-  const entries = (dirHandle as unknown as {
-    values: () => AsyncIterable<FileSystemHandle>;
-  }).values();
 
-  for await (const entry of entries) {
-    if (entry.kind !== 'file' || !entry.name.endsWith('.inkfolio.json')) continue;
-    const fileHandle = entry as FileSystemFileHandle;
-    const file = await fileHandle.getFile();
-    const raw = await file.text();
-    const pkg = JSON.parse(raw) as SerializedNotebookPackage;
-    if (pkg.format !== 'inkfolio-v1' || !pkg.notebook) continue;
+  const scanDir = async (currentDir: FileSystemDirectoryHandle, depth: number) => {
+    if (depth > 8) return;
+    const entries = (currentDir as unknown as {
+      values: () => AsyncIterable<FileSystemHandle>;
+    }).values();
 
-    const current = existingMap.get(pkg.notebook.id);
-    if (!current || pkg.notebook.updatedAt > current.updatedAt) {
-      if (current && hasDivergedNotebookContent(current, pkg.notebook)) {
-        const conflictCopy = buildConflictCopy(current);
-        await saveNotebook(conflictCopy);
-        imported.push(conflictCopy);
+    for await (const entry of entries) {
+      if (entry.kind === 'directory') {
+        if (entry.name === 'attachments' || entry.name.startsWith('.')) continue;
+        await scanDir(entry as FileSystemDirectoryHandle, depth + 1);
+        continue;
       }
-      const nb = await restoreSerializedPackage(pkg);
-      imported.push(nb);
+      if (entry.kind !== 'file' || !entry.name.endsWith('.inkfolio.json')) continue;
+      const fileHandle = entry as FileSystemFileHandle;
+      const file = await fileHandle.getFile();
+      const raw = await file.text();
+      const pkg = JSON.parse(raw) as SerializedNotebookPackage;
+      if (pkg.format !== 'inkfolio-v1' || !pkg.notebook) continue;
+
+      const current = existingMap.get(pkg.notebook.id);
+      if (!current || pkg.notebook.updatedAt > current.updatedAt) {
+        if (current && hasDivergedNotebookContent(current, pkg.notebook)) {
+          const conflictCopy = buildConflictCopy(current);
+          await saveNotebook(conflictCopy);
+          imported.push(conflictCopy);
+        }
+        const nb = await restoreSerializedPackage(pkg);
+        imported.push(nb);
+      }
     }
-  }
+  };
+
+  await scanDir(dirHandle, 0);
   return imported;
 }
 

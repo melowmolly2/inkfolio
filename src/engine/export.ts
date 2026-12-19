@@ -2,6 +2,7 @@ import fontkit from '@pdf-lib/fontkit';
 import { PDFDocument, type PDFFont, degrees, rgb } from 'pdf-lib';
 import type { Notebook, Page } from '../types/note';
 import { getAsset } from '../storage/db';
+import { renderMarkdownWithMath } from './markdownMath';
 import { renderPaperBackground } from './paperRenderer';
 import { renderPdfPageToCanvas } from './pdfImport';
 import { adaptInkColor } from './smartColor';
@@ -399,21 +400,23 @@ function hexToPdfRgb(hex: string) {
   return rgb(((num >> 16) & 255) / 255, ((num >> 8) & 255) / 255, (num & 255) / 255);
 }
 
-let cachedVietnameseFontBytes: Uint8Array | null = null;
+const cachedFontBytesMap = new Map<string, Uint8Array>();
 
-async function loadVietnameseFontBytes(): Promise<Uint8Array | null> {
-  if (cachedVietnameseFontBytes) return cachedVietnameseFontBytes;
+async function loadBundledFontBytes(fileName: string): Promise<Uint8Array | null> {
+  const cached = cachedFontBytesMap.get(fileName);
+  if (cached) return cached;
   if (typeof fetch === 'undefined') return null;
   const base = (import.meta.env?.BASE_URL ?? '/').replace(/\/?$/, '/');
-  const candidates = [`${base}fonts/BeVietnamPro-Regular.ttf`, './fonts/BeVietnamPro-Regular.ttf'];
+  const candidates = [`${base}fonts/${fileName}`, `./fonts/${fileName}`];
   for (const url of candidates) {
     try {
       const res = await fetch(url);
       if (!res.ok) continue;
       const buf = await res.arrayBuffer();
       if (buf.byteLength > 1000) {
-        cachedVietnameseFontBytes = new Uint8Array(buf);
-        return cachedVietnameseFontBytes;
+        const bytes = new Uint8Array(buf);
+        cachedFontBytesMap.set(fileName, bytes);
+        return bytes;
       }
     } catch {
       // Try next URL
@@ -437,33 +440,148 @@ function canFontEncodeText(font: PDFFont, text: string): boolean {
   }
 }
 
-function wrapTextForPdf(
+interface PdfStyledRun {
+  text: string;
+  bold: boolean;
+}
+
+interface PdfStyledLine {
+  runs: PdfStyledRun[];
+  fontSize: number;
+}
+
+function parseBoldRuns(line: string, forceBold: boolean): PdfStyledRun[] {
+  if (forceBold) {
+    return [{ text: line.replace(/\*\*/g, ''), bold: true }];
+  }
+  const runs: PdfStyledRun[] = [];
+  const regex = /\*\*([^*]+)\*\*/g;
+  let lastIdx = 0;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(line)) !== null) {
+    if (match.index > lastIdx) {
+      runs.push({ text: line.slice(lastIdx, match.index), bold: false });
+    }
+    runs.push({ text: match[1], bold: true });
+    lastIdx = regex.lastIndex;
+  }
+  if (lastIdx < line.length) {
+    runs.push({ text: line.slice(lastIdx), bold: false });
+  }
+  return runs.length > 0 ? runs : [{ text: line, bold: false }];
+}
+
+function wrapStyledTextForPdf(
   text: string,
-  font: PDFFont,
-  fontSize: number,
+  regularFont: PDFFont,
+  boldFont: PDFFont,
+  baseFontSize: number,
   maxWidth: number
-): string[] {
-  const lines: string[] = [];
+): PdfStyledLine[] {
+  const result: PdfStyledLine[] = [];
   for (const para of text.split('\n')) {
-    const clean = para.replace(/^#+\s*/, '').replace(/\*\*/g, '');
-    if (!clean.trim()) {
-      lines.push('');
+    const headingMatch = /^(#{1,3})\s+(.*)$/.exec(para);
+    const headingLevel = headingMatch ? headingMatch[1].length : 0;
+    const rawBody = headingMatch ? headingMatch[2] : para;
+    const fontSize =
+      headingLevel === 1
+        ? baseFontSize * 1.32
+        : headingLevel === 2
+          ? baseFontSize * 1.18
+          : headingLevel === 3
+            ? baseFontSize * 1.08
+            : baseFontSize;
+
+    if (!rawBody.trim()) {
+      result.push({ runs: [], fontSize });
       continue;
     }
-    const words = clean.split(/\s+/);
-    let current = '';
-    for (const word of words) {
-      const candidate = current ? `${current} ${word}` : word;
-      if (current && font.widthOfTextAtSize(candidate, fontSize) > maxWidth) {
-        lines.push(current);
-        current = word;
-      } else {
-        current = candidate;
+
+    const runs = parseBoldRuns(rawBody, headingLevel > 0);
+    // Tokenize into words preserving bold flag
+    const words: { word: string; bold: boolean }[] = [];
+    for (const run of runs) {
+      for (const w of run.text.split(/\s+/)) {
+        if (w) words.push({ word: w, bold: run.bold });
       }
     }
-    if (current) lines.push(current);
+
+    let lineRuns: PdfStyledRun[] = [];
+    let lineWidth = 0;
+    const spaceW = regularFont.widthOfTextAtSize(' ', fontSize);
+
+    const appendWord = (word: string, bold: boolean) => {
+      const f = bold ? boldFont : regularFont;
+      const wWidth = f.widthOfTextAtSize(word, fontSize);
+      const needsSpace = lineRuns.length > 0;
+      const addWidth = (needsSpace ? spaceW : 0) + wWidth;
+
+      if (needsSpace && lineWidth + addWidth > maxWidth) {
+        result.push({ runs: lineRuns, fontSize });
+        lineRuns = [{ text: word, bold }];
+        lineWidth = wWidth;
+        return;
+      }
+
+      const prev = lineRuns[lineRuns.length - 1];
+      if (prev && prev.bold === bold) {
+        prev.text = needsSpace ? `${prev.text} ${word}` : word;
+      } else {
+        lineRuns.push({ text: needsSpace ? ` ${word}` : word, bold });
+      }
+      lineWidth += addWidth;
+    };
+
+    for (const item of words) {
+      appendWord(item.word, item.bold);
+    }
+    if (lineRuns.length > 0) {
+      result.push({ runs: lineRuns, fontSize });
+    }
   }
-  return lines;
+  return result;
+}
+
+async function renderHtmlMathOverlayToCanvas(
+  ctx: CanvasRenderingContext2D,
+  content: string,
+  width: number,
+  height: number,
+  fontSize: number,
+  color: string,
+  fontFamily: 'sans' | 'mono' | 'serif'
+): Promise<boolean> {
+  if (typeof document === 'undefined' || typeof XMLSerializer === 'undefined') return false;
+  try {
+    const html = renderMarkdownWithMath(content, 'mathml');
+    const wrapper = document.createElement('div');
+    wrapper.setAttribute('xmlns', 'http://www.w3.org/1999/xhtml');
+    const familyCss =
+      fontFamily === 'mono'
+        ? "'Cascadia Code', Consolas, monospace"
+        : fontFamily === 'serif'
+          ? "Georgia, 'Times New Roman', serif"
+          : "'Segoe UI', system-ui, sans-serif";
+    wrapper.setAttribute(
+      'style',
+      `width:${width}px;height:${height}px;padding:6px 8px;box-sizing:border-box;color:${color};font-size:${fontSize}px;line-height:1.45;font-family:${familyCss};overflow:hidden;word-wrap:break-word;`
+    );
+    wrapper.innerHTML = html;
+    const serialized = new XMLSerializer().serializeToString(wrapper);
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${Math.max(1, Math.round(width))}" height="${Math.max(1, Math.round(height))}"><foreignObject width="100%" height="100%"><style xmlns="http://www.w3.org/1999/xhtml">p,ul,ol,pre,blockquote,h1,h2,h3{margin:0 0 0.35em 0;}h1{font-size:1.35em;font-weight:700;}h2{font-size:1.2em;font-weight:700;}h3{font-size:1.08em;font-weight:700;}strong{font-weight:700;}ul,ol{padding-left:1.25em;}math{font-family:'Cambria Math','Segoe UI Symbol',serif;}math[display="block"]{display:block;text-align:center;margin:0.35em 0;}</style>${serialized}</foreignObject></svg>`;
+    const dataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = reject;
+      el.src = dataUrl;
+    });
+    ctx.drawImage(img, 0, 0, width, height);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function renderTextBlockOverlayPng(
@@ -482,7 +600,19 @@ async function renderTextBlockOverlayPng(
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
   ctx.scale(scale, scale);
-  drawWrappedTextFallback(ctx, content, 0, 0, width, fontSize, color, fontFamily);
+
+  const renderedRich = await renderHtmlMathOverlayToCanvas(
+    ctx,
+    content,
+    width,
+    height,
+    fontSize,
+    color,
+    fontFamily
+  );
+  if (!renderedRich) {
+    drawWrappedTextFallback(ctx, content, 0, 0, width, fontSize, color, fontFamily);
+  }
   return new Promise<ArrayBuffer | null>((resolve) =>
     canvas.toBlob(
       (b) => (b ? b.arrayBuffer().then(resolve, () => resolve(null)) : resolve(null)),
@@ -494,7 +624,7 @@ async function renderTextBlockOverlayPng(
 export async function buildNotebookPdfBytes(
   notebook: Notebook,
   themeOrDark: boolean | ThemeId,
-  opts: { fontBytes?: Uint8Array } = {}
+  opts: { fontBytes?: Uint8Array; boldFontBytes?: Uint8Array } = {}
 ): Promise<Uint8Array> {
   const pdfDoc = await PDFDocument.create();
   pdfDoc.registerFontkit(fontkit);
@@ -504,13 +634,22 @@ export async function buildNotebookPdfBytes(
 
   const hasAnyText = notebook.pages.some((p) => p.textBlocks.length > 0);
   let embeddedFont: PDFFont | null = null;
+  let embeddedBoldFont: PDFFont | null = null;
   if (hasAnyText) {
-    const rawFont = opts.fontBytes ?? (await loadVietnameseFontBytes());
+    const rawFont = opts.fontBytes ?? (await loadBundledFontBytes('BeVietnamPro-Regular.ttf'));
     if (rawFont) {
       try {
         embeddedFont = await pdfDoc.embedFont(rawFont, { subset: true });
       } catch {
         embeddedFont = null;
+      }
+    }
+    const rawBold = opts.boldFontBytes ?? (await loadBundledFontBytes('BeVietnamPro-Bold.ttf'));
+    if (rawBold) {
+      try {
+        embeddedBoldFont = await pdfDoc.embedFont(rawBold, { subset: true });
+      } catch {
+        embeddedBoldFont = null;
       }
     }
   }
@@ -723,23 +862,34 @@ export async function buildNotebookPdfBytes(
           embeddedFont && !hasMath && canFontEncodeText(embeddedFont, tb.content)
         );
         if (canRenderNative && embeddedFont) {
-          const pdfFontSize = Math.max(6, tb.fontSize * sy);
-          const lineHeight = pdfFontSize * 1.45;
+          const basePdfFontSize = Math.max(6, tb.fontSize * sy);
+          const boldFont = embeddedBoldFont ?? embeddedFont;
           const maxTextW = Math.max(20, (tb.width - 16) * sx);
-          const lines = wrapTextForPdf(tb.content, embeddedFont, pdfFontSize, maxTextW);
-          let cursorY = pdfH - (tb.y + 8) * sy - pdfFontSize;
+          const styledLines = wrapStyledTextForPdf(
+            tb.content,
+            embeddedFont,
+            boldFont,
+            basePdfFontSize,
+            maxTextW
+          );
+          let cursorY = pdfH - (tb.y + 8) * sy;
           const textColor = hexToPdfRgb(textHex);
-          for (const line of lines) {
-            if (line) {
-              pdfPage.drawText(line, {
-                x: (tb.x + 8) * sx,
+          for (const line of styledLines) {
+            cursorY -= line.fontSize;
+            let cursorX = (tb.x + 8) * sx;
+            for (const run of line.runs) {
+              if (!run.text) continue;
+              const runFont = run.bold ? boldFont : embeddedFont;
+              pdfPage.drawText(run.text, {
+                x: cursorX,
                 y: cursorY,
-                size: pdfFontSize,
-                font: embeddedFont,
+                size: line.fontSize,
+                font: runFont,
                 color: textColor,
               });
+              cursorX += runFont.widthOfTextAtSize(run.text, line.fontSize);
             }
-            cursorY -= lineHeight;
+            cursorY -= line.fontSize * 0.45;
           }
         } else {
           const pngOverlay = await renderTextBlockOverlayPng(

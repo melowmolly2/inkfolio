@@ -128,7 +128,9 @@ describe('Conflict-Safe Local Sync & Infinite Page Size', () => {
 describe('Native Unicode PDF Export', () => {
   it('embeds Vietnamese text blocks natively with BeVietnamPro TTF alongside vector ink', async () => {
     const fontPath = path.resolve(process.cwd(), 'public/fonts/BeVietnamPro-Regular.ttf');
+    const boldFontPath = path.resolve(process.cwd(), 'public/fonts/BeVietnamPro-Bold.ttf');
     const fontBytes = new Uint8Array(fs.readFileSync(fontPath));
+    const boldFontBytes = new Uint8Array(fs.readFileSync(boldFontPath));
     const nb: Notebook = {
       id: 'nb-pdf-vn',
       folderId: null,
@@ -147,8 +149,9 @@ describe('Native Unicode PDF Export', () => {
               x: 80,
               y: 120,
               width: 420,
+              height: 120,
               content:
-                'Giải tích 1 — Định lý giá trị trung bình\nChứng minh: tồn tại điểm c thuộc khoảng (a, b) sao cho đạo hàm bằng độ dốc cát tuyến.',
+                '# Giải tích 1 — Định lý giá trị trung bình\n**Chứng minh:** tồn tại điểm c thuộc khoảng (a, b) sao cho đạo hàm bằng độ dốc cát tuyến.',
               fontSize: 18,
               color: '#1e293b',
             },
@@ -159,7 +162,7 @@ describe('Native Unicode PDF Export', () => {
       updatedAt: 2000,
     };
 
-    const bytes = await buildNotebookPdfBytes(nb, 'light', { fontBytes });
+    const bytes = await buildNotebookPdfBytes(nb, 'light', { fontBytes, boldFontBytes });
     expect(bytes.byteLength).toBeGreaterThan(2000);
 
     const loaded = await PDFDocument.load(bytes);
@@ -168,12 +171,13 @@ describe('Native Unicode PDF Export', () => {
     expect(Math.round(pdfPage.getWidth())).toBe(Math.round(794 * 0.75));
     expect(Math.round(pdfPage.getHeight())).toBe(Math.round(1123 * 0.75));
 
-    // Verify native Unicode Type0 font (BeVietnamPro) is embedded in the PDF object graph
+    // Verify both Regular and Bold BeVietnamPro Unicode Type0 fonts are embedded
     const objectStrings = loaded.context
       .enumerateIndirectObjects()
       .map(([, obj]) => obj.toString());
     expect(objectStrings.some((s) => s.includes('/Subtype /Type0'))).toBe(true);
-    expect(objectStrings.some((s) => s.includes('BeVietnamPro'))).toBe(true);
+    expect(objectStrings.some((s) => s.includes('BeVietnamPro-Regular'))).toBe(true);
+    expect(objectStrings.some((s) => s.includes('BeVietnamPro-Bold'))).toBe(true);
   });
 
   it('gracefully handles unsupported Unicode math/emoji symbols without crashing native Vietnamese blocks', async () => {

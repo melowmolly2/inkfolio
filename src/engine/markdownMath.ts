@@ -7,7 +7,10 @@ import { marked } from 'marked';
  * Extracts math expressions into placeholders before Marked parses Markdown
  * so underscores, asterisks, and LaTeX backslashes are never mangled.
  */
-export function renderMarkdownWithMath(raw: string): string {
+export function renderMarkdownWithMath(
+  raw: string,
+  mathOutput: 'htmlAndMathml' | 'mathml' = 'htmlAndMathml'
+): string {
   if (!raw) return '';
 
   const codeTokens: { token: string; raw: string }[] = [];
@@ -58,6 +61,7 @@ export function renderMarkdownWithMath(raw: string): string {
   for (const item of mathTokens) {
     const rendered = katex.renderToString(item.expr, {
       displayMode: item.display,
+      output: mathOutput,
       throwOnError: false,
       strict: false,
     });
