@@ -273,6 +273,17 @@ async function handleApiRequest(req, res, urlPath) {
       writeFileAtomic(jsonPath, jsonContent);
       writeFileAtomic(mdPath, mdContent);
 
+      if (Array.isArray(body?.svgAttachments) && body.svgAttachments.length > 0) {
+        const attDir = path.join(cfg.syncDir, 'attachments');
+        fs.mkdirSync(attDir, { recursive: true });
+        for (const att of body.svgAttachments) {
+          const attName = typeof att?.name === 'string' ? att.name.trim() : '';
+          const attContent = typeof att?.content === 'string' ? att.content : '';
+          if (!/^[a-zA-Z0-9_-]+\.svg$/.test(attName) || !attContent) continue;
+          writeFileAtomic(path.join(attDir, attName), attContent);
+        }
+      }
+
       // Remove stale renamed copies sharing the same notebook ID suffix (-<id6>)
       const suffixMatch = baseName.match(/-([a-zA-Z0-9_-]{4,12})$/);
       if (suffixMatch) {

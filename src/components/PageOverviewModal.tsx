@@ -30,6 +30,7 @@ function PageOverviewModalContent() {
     duplicatePage,
     deletePage,
     togglePageBookmark,
+    setPageBookmarkTitle,
     reorderPage,
     themeId,
     darkMode,
@@ -38,11 +39,16 @@ function PageOverviewModalContent() {
   const [onlyBookmarked, setOnlyBookmarked] = useState(false);
   const [draggedPageId, setDraggedPageId] = useState<string | null>(null);
   const [dragOverPageId, setDragOverPageId] = useState<string | null>(null);
+  const [editingBookmarkId, setEditingBookmarkId] = useState<string | null>(null);
+  const [bookmarkDraft, setBookmarkDraft] = useState('');
 
   const activeNb = notebooks.find((n) => n.id === activeNotebookId) ?? null;
   if (!activeNb) return null;
 
   const theme = getTheme(themeId);
+  const bookmarkedOutline = activeNb.pages
+    .map((p, idx) => ({ page: p, idx }))
+    .filter(({ page }) => Boolean(page.bookmarked || page.bookmarkTitle));
   const pagesToShow = activeNb.pages
     .map((p, idx) => ({ page: p, idx }))
     .filter(({ page }) => !onlyBookmarked || Boolean(page.bookmarked));
@@ -108,6 +114,27 @@ function PageOverviewModalContent() {
             </button>
           </div>
         </div>
+
+        {/* Clickable Bookmarked Outline */}
+        {bookmarkedOutline.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 border-b border-zinc-200 bg-amber-50/60 px-5 py-2 dark:border-zinc-800 dark:bg-amber-950/20">
+            <span className="text-[11px] font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-300 mr-1">
+              Mục lục:
+            </span>
+            {bookmarkedOutline.map(({ page, idx }) => (
+              <button
+                key={page.id}
+                type="button"
+                onClick={() => jumpToPage(page.id)}
+                className="inline-flex items-center gap-1 rounded-full border border-amber-300/80 bg-white px-2.5 py-0.5 text-xs font-medium text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-zinc-900 dark:text-amber-200 dark:hover:bg-amber-900/40"
+              >
+                <BookmarkSimple size={11} weight="fill" className="text-amber-500" />
+                <span>{page.bookmarkTitle || `Trang ${idx + 1}`}</span>
+                <span className="text-[10px] text-zinc-400">#{idx + 1}</span>
+              </button>
+            ))}
+          </div>
+        )}
 
         {/* Page Grid */}
         <div className="flex-1 overflow-y-auto p-5 inkfolio-scroll">
@@ -251,7 +278,41 @@ function PageOverviewModalContent() {
                       )}
                     </button>
 
-                    {/* Footer actions */}
+                    {/* Bookmark label & Footer actions */}
+                    <div className="border-t border-zinc-200/70 bg-white px-2 py-1 dark:border-zinc-800 dark:bg-zinc-900/80">
+                      {editingBookmarkId === page.id ? (
+                        <input
+                          autoFocus
+                          value={bookmarkDraft}
+                          onChange={(e) => setBookmarkDraft(e.target.value)}
+                          onBlur={() => {
+                            setPageBookmarkTitle(page.id, bookmarkDraft);
+                            setEditingBookmarkId(null);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              setPageBookmarkTitle(page.id, bookmarkDraft);
+                              setEditingBookmarkId(null);
+                            }
+                            if (e.key === 'Escape') setEditingBookmarkId(null);
+                          }}
+                          placeholder="Tên mục / chương..."
+                          className="w-full rounded border border-amber-400 bg-white px-1.5 py-0.5 text-[11px] outline-none dark:bg-zinc-800 dark:text-zinc-100"
+                        />
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBookmarkDraft(page.bookmarkTitle ?? '');
+                            setEditingBookmarkId(page.id);
+                          }}
+                          title="Nhấp để đặt tên mục lục cho trang này"
+                          className="w-full truncate text-left text-[11px] font-medium text-zinc-600 hover:text-amber-600 dark:text-zinc-300 dark:hover:text-amber-400"
+                        >
+                          {page.bookmarkTitle ? `🔖 ${page.bookmarkTitle}` : '+ Đặt tên mục lục...'}
+                        </button>
+                      )}
+                    </div>
                     <div className="flex items-center justify-between bg-zinc-50 px-2 py-1.5 text-[11px] dark:bg-zinc-900">
                       <span className="text-zinc-500 truncate">
                         {page.strokes.length} nét · {page.textBlocks.length} chữ

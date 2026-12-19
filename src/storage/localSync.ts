@@ -1,3 +1,4 @@
+import { buildPageSvgString } from '../engine/export';
 import type { AssetRecord, Notebook } from '../types/note';
 import { getAsset, saveAsset, saveNotebook } from './db';
 
@@ -61,6 +62,11 @@ export async function serializeNotebookPackage(notebook: Notebook): Promise<Seri
     for (const img of page.imageBlocks) {
       assetIds.add(img.assetId);
     }
+    if (page.audioRecordings) {
+      for (const rec of page.audioRecordings) {
+        assetIds.add(rec.assetId);
+      }
+    }
   }
 
   const assets: SerializedAsset[] = [];
@@ -93,7 +99,12 @@ function escapeYamlDoubleQuoted(value: string): string {
     .replace(/\r?\n/g, ' ');
 }
 
-export function notebookToObsidianMarkdown(notebook: Notebook): string {
+export function notebookToObsidianMarkdown(
+  notebook: Notebook,
+  opts: { includeSvgEmbeds?: boolean } = {}
+): string {
+  const { includeSvgEmbeds = true } = opts;
+  const base = notebookBaseName(notebook);
   const tagsYaml =
     notebook.tags.length > 0
       ? `[${notebook.tags.map((t) => `"${escapeYamlDoubleQuoted(t)}"`).join(', ')}]`
@@ -111,8 +122,16 @@ export function notebookToObsidianMarkdown(notebook: Notebook): string {
   ];
 
   notebook.pages.forEach((page, idx) => {
-    lines.push(`## Trang ${idx + 1}`);
+    const heading = page.bookmarkTitle
+      ? `## Trang ${idx + 1} — ${page.bookmarkTitle}`
+      : `## Trang ${idx + 1}`;
+    lines.push(heading);
     lines.push('');
+    const hasVisualContent = page.strokes.length > 0 || page.imageBlocks.length > 0;
+    if (includeSvgEmbeds && hasVisualContent) {
+      lines.push(`![[attachments/${base}-p${idx + 1}.svg]]`);
+      lines.push('');
+    }
     if (page.textBlocks.length > 0) {
       const sorted = [...page.textBlocks].sort((a, b) => a.y - b.y || a.x - b.x);
       for (const block of sorted) {
@@ -126,6 +145,64 @@ export function notebookToObsidianMarkdown(notebook: Notebook): string {
   });
 
   return lines.join('\n');
+}
+
+export async function buildObsidianSvgAttachments(
+  notebook: Notebook
+): Promise<{ name: string; content: string }[]> {
+  const base = notebookBaseName(notebook);
+  const attachments: { name: string; content: string }[] = [];
+  for (let idx = 0; idx < notebook.pages.length; idx++) {
+    const page = notebook.pages[idx];
+    if (page.strokes.length === 0 && page.imageBlocks.length === 0) continue;
+    try {
+      const svg = await buildPageSvgString(page, 'light', {
+        includePdfBg: false,
+        includeImages: true,
+      });
+      attachments.push({
+        name: `${base}-p${idx + 1}.svg`,
+        content: svg,
+      });
+    } catch {
+      // Skip page if SVG generation fails
+    }
+  }
+  return attachments;
+}
+
+export function hasDivergedNotebookContent(local: Notebook, incoming: Notebook): boolean {
+  if (local.updatedAt === incoming.updatedAt) return false;
+  const incomingStrokeIds = new Set<string>();
+  const incomingTextIds = new Set<string>();
+  const incomingImageIds = new Set<string>();
+  for (const p of incoming.pages) {
+    for (const s of p.strokes) incomingStrokeIds.add(s.id);
+    for (const t of p.textBlocks) incomingTextIds.add(t.id);
+    for (const img of p.imageBlocks) incomingImageIds.add(img.id);
+  }
+  for (const p of local.pages) {
+    for (const s of p.strokes) {
+      if (!incomingStrokeIds.has(s.id)) return true;
+    }
+    for (const t of p.textBlocks) {
+      if (!incomingTextIds.has(t.id)) return true;
+    }
+    for (const img of p.imageBlocks) {
+      if (!incomingImageIds.has(img.id)) return true;
+    }
+  }
+  return false;
+}
+
+function buildConflictCopy(local: Notebook): Notebook {
+  const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
+  return {
+    ...local,
+    id: `nb-conflict-${crypto.randomUUID()}`,
+    title: `${local.title} (Conflict ${stamp})`,
+    updatedAt: Date.now(),
+  };
 }
 
 export function isDirectoryPickerSupported(): boolean {
@@ -157,8 +234,23 @@ export async function syncNotebookToFolder(
 
   const mdHandle = await dirHandle.getFileHandle(mdName, { create: true });
   const mdWritable = await mdHandle.createWritable();
-  await mdWritable.write(notebookToObsidianMarkdown(notebook));
+  await mdWritable.write(notebookToObsidianMarkdown(notebook, { includeSvgEmbeds: true }));
   await mdWritable.close();
+
+  const svgAttachments = await buildObsidianSvgAttachments(notebook);
+  if (svgAttachments.length > 0) {
+    try {
+      const attDir = await dirHandle.getDirectoryHandle('attachments', { create: true });
+      for (const att of svgAttachments) {
+        const svgHandle = await attDir.getFileHandle(att.name, { create: true });
+        const svgWritable = await svgHandle.createWritable();
+        await svgWritable.write(att.content);
+        await svgWritable.close();
+      }
+    } catch {
+      // Directory creation unsupported in this browser handle
+    }
+  }
 
   // Remove stale renamed copies for the same notebook ID suffix
   if (idSuffix) {
@@ -222,6 +314,11 @@ export async function importNotebooksFromFolder(
 
     const current = existingMap.get(pkg.notebook.id);
     if (!current || pkg.notebook.updatedAt > current.updatedAt) {
+      if (current && hasDivergedNotebookContent(current, pkg.notebook)) {
+        const conflictCopy = buildConflictCopy(current);
+        await saveNotebook(conflictCopy);
+        imported.push(conflictCopy);
+      }
       const nb = await restoreSerializedPackage(pkg);
       imported.push(nb);
     }
@@ -317,7 +414,10 @@ export async function syncNotebookViaLocalServer(notebook: Notebook): Promise<vo
   const pkg = await serializeNotebookPackage(notebook);
   const baseName = notebookBaseName(notebook);
   const jsonContent = JSON.stringify(pkg, null, 2);
-  const mdContent = notebookToObsidianMarkdown(notebook);
+  const svgAttachments = await buildObsidianSvgAttachments(notebook);
+  const mdContent = notebookToObsidianMarkdown(notebook, {
+    includeSvgEmbeds: svgAttachments.length > 0,
+  });
 
   if (isTauriRuntime()) {
     const { invoke } = await import('@tauri-apps/api/core');
@@ -325,6 +425,7 @@ export async function syncNotebookViaLocalServer(notebook: Notebook): Promise<vo
       baseName,
       jsonContent,
       mdContent,
+      svgAttachments,
     });
     return;
   }
@@ -336,6 +437,7 @@ export async function syncNotebookViaLocalServer(notebook: Notebook): Promise<vo
       baseName,
       jsonContent,
       mdContent,
+      svgAttachments,
     }),
   });
   if (!res.ok) {
@@ -369,6 +471,11 @@ export async function importNotebooksViaLocalServer(
       if (pkg.format !== 'inkfolio-v1' || !pkg.notebook) continue;
       const current = existingMap.get(pkg.notebook.id);
       if (!current || pkg.notebook.updatedAt > current.updatedAt) {
+        if (current && hasDivergedNotebookContent(current, pkg.notebook)) {
+          const conflictCopy = buildConflictCopy(current);
+          await saveNotebook(conflictCopy);
+          imported.push(conflictCopy);
+        }
         const nb = await restoreSerializedPackage(pkg);
         imported.push(nb);
       }

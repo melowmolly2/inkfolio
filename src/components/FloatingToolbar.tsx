@@ -139,6 +139,11 @@ export function FloatingToolbar() {
     { id: 'numberline', label: 'Trục số' },
     { id: 'oxyz', label: 'Không gian Oxyz' },
     { id: 'unit-circle', label: 'Đường tròn lượng giác' },
+    { id: 'parabola', label: 'Đồ thị Parabol y = x²' },
+    { id: 'sine-wave', label: 'Sóng lượng giác sin(x)' },
+    { id: 'matrix-3x3', label: 'Ma trận 3×3' },
+    { id: 'binary-tree', label: 'Cây nhị phân (Tree)' },
+    { id: 'flowchart', label: 'Lưu đồ thuật toán' },
   ];
 
   return (

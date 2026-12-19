@@ -1,4 +1,4 @@
-import { PDFDocument } from 'pdf-lib';
+import { PDFDocument, degrees, rgb } from 'pdf-lib';
 import type { Notebook, Page } from '../types/note';
 import { getAsset } from '../storage/db';
 import { renderPaperBackground } from './paperRenderer';
@@ -139,7 +139,20 @@ export async function renderPageCompositeCanvas(
     if (!asset) continue;
     try {
       const img = await loadImageFromBlob(asset.blob);
-      ctx.drawImage(img, ib.x, ib.y, ib.width, ib.height);
+      ctx.save();
+      if (ib.opacity !== undefined && ib.opacity < 1) {
+        ctx.globalAlpha = ib.opacity;
+      }
+      if (ib.rotation) {
+        const cx = ib.x + ib.width / 2;
+        const cy = ib.y + ib.height / 2;
+        ctx.translate(cx, cy);
+        ctx.rotate((ib.rotation * Math.PI) / 180);
+        ctx.drawImage(img, -ib.width / 2, -ib.height / 2, ib.width, ib.height);
+      } else {
+        ctx.drawImage(img, ib.x, ib.y, ib.width, ib.height);
+      }
+      ctx.restore();
     } catch {
       // Skip unreadable image
     }
@@ -197,11 +210,12 @@ function escapeXml(str: string): string {
     .replace(/"/g, '&quot;');
 }
 
-export async function exportPageToSVG(
+export async function buildPageSvgString(
   page: Page,
-  filename: string,
-  themeOrDark: boolean | ThemeId
-): Promise<void> {
+  themeOrDark: boolean | ThemeId,
+  opts: { includePdfBg?: boolean; includeImages?: boolean } = {}
+): Promise<string> {
+  const { includePdfBg = true, includeImages = true } = opts;
   const theme = resolveTheme(themeOrDark);
   const darkMode = theme.isDark;
   const bg = theme.paperBg;
@@ -231,7 +245,7 @@ export async function exportPageToSVG(
     }
   }
 
-  if (page.pdfAssetId && page.pdfPageIndex && typeof document !== 'undefined') {
+  if (includePdfBg && page.pdfAssetId && page.pdfPageIndex && typeof document !== 'undefined') {
     try {
       const pdfCanvas = document.createElement('canvas');
       pdfCanvas.width = Math.round(page.width * 2);
@@ -253,13 +267,19 @@ export async function exportPageToSVG(
     }
   }
 
-  for (const ib of page.imageBlocks) {
-    const asset = await getAsset(ib.assetId);
-    if (!asset) continue;
-    const dataUrl = await blobToDataUrl(asset.blob);
-    elements.push(
-      `<image href="${dataUrl}" x="${ib.x}" y="${ib.y}" width="${ib.width}" height="${ib.height}" preserveAspectRatio="none" />`
-    );
+  if (includeImages) {
+    for (const ib of page.imageBlocks) {
+      const asset = await getAsset(ib.assetId);
+      if (!asset) continue;
+      const dataUrl = await blobToDataUrl(asset.blob);
+      const opAttr = ib.opacity !== undefined && ib.opacity < 1 ? ` opacity="${ib.opacity}"` : '';
+      const rotAttr = ib.rotation
+        ? ` transform="rotate(${ib.rotation} ${(ib.x + ib.width / 2).toFixed(1)} ${(ib.y + ib.height / 2).toFixed(1)})"`
+        : '';
+      elements.push(
+        `<image href="${dataUrl}" x="${ib.x}" y="${ib.y}" width="${ib.width}" height="${ib.height}"${opAttr}${rotAttr} preserveAspectRatio="none" />`
+      );
+    }
   }
 
   for (const stroke of page.strokes) {
@@ -352,13 +372,34 @@ export async function exportPageToSVG(
     });
   }
 
-  const svg = `<?xml version="1.0" encoding="UTF-8"?>
+  return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${page.width} ${page.height}" width="${page.width}" height="${page.height}">
 ${elements.join('\n')}
 </svg>`;
+}
 
+export async function exportPageToSVG(
+  page: Page,
+  filename: string,
+  themeOrDark: boolean | ThemeId
+): Promise<void> {
+  const svg = await buildPageSvgString(page, themeOrDark);
   const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
   triggerDownload(blob, filename.endsWith('.svg') ? filename : `${filename}.svg`);
+}
+
+function hexToPdfRgb(hex: string) {
+  const cleaned = hex.trim().replace(/^#/, '');
+  const full =
+    cleaned.length === 3
+      ? cleaned
+          .split('')
+          .map((c) => c + c)
+          .join('')
+      : cleaned;
+  const num = parseInt(full.slice(0, 6), 16);
+  if (Number.isNaN(num)) return rgb(0.1, 0.1, 0.1);
+  return rgb(((num >> 16) & 255) / 255, ((num >> 8) & 255) / 255, (num & 255) / 255);
 }
 
 export async function exportNotebookToPDF(
@@ -366,7 +407,11 @@ export async function exportNotebookToPDF(
   themeOrDark: boolean | ThemeId
 ): Promise<void> {
   const pdfDoc = await PDFDocument.create();
-  for (const page of notebook.pages) {
+  const theme = resolveTheme(themeOrDark);
+  const darkMode = theme.isDark;
+  const loadedSourcePdfs = new Map<string, PDFDocument>();
+
+  const drawRasterFallback = async (page: Page) => {
     const canvas = await renderPageCompositeCanvas(page, themeOrDark, 2);
     const pngBytes = await new Promise<ArrayBuffer>((resolve, reject) =>
       canvas.toBlob(
@@ -382,7 +427,191 @@ export async function exportNotebookToPDF(
       width: page.width * 0.75,
       height: page.height * 0.75,
     });
+  };
+
+  for (const page of notebook.pages) {
+    // Pages with rich Markdown/KaTeX/Vietnamese text blocks use high-DPI raster to guarantee full Unicode & math fidelity
+    if (page.textBlocks.length > 0) {
+      await drawRasterFallback(page);
+      continue;
+    }
+
+    try {
+      let pdfPage: ReturnType<PDFDocument['addPage']>;
+      let sx = 0.75;
+      let sy = 0.75;
+      let pdfW = page.width * sx;
+      let pdfH = page.height * sy;
+
+      if (page.pdfAssetId && page.pdfPageIndex) {
+        let srcDoc = loadedSourcePdfs.get(page.pdfAssetId);
+        if (!srcDoc) {
+          const asset = await getAsset(page.pdfAssetId);
+          if (!asset) throw new Error('Missing PDF asset');
+          srcDoc = await PDFDocument.load(await asset.blob.arrayBuffer(), { ignoreEncryption: true });
+          loadedSourcePdfs.set(page.pdfAssetId, srcDoc);
+        }
+        const [copied] = await pdfDoc.copyPages(srcDoc, [page.pdfPageIndex - 1]);
+        pdfPage = pdfDoc.addPage(copied);
+        const size = pdfPage.getSize();
+        pdfW = size.width;
+        pdfH = size.height;
+        sx = pdfW / Math.max(1, page.width);
+        sy = pdfH / Math.max(1, page.height);
+      } else {
+        pdfPage = pdfDoc.addPage([pdfW, pdfH]);
+        // Vector paper background
+        pdfPage.drawRectangle({
+          x: 0,
+          y: 0,
+          width: pdfW,
+          height: pdfH,
+          color: hexToPdfRgb(theme.paperBg),
+        });
+        const spacing = Math.max(14, page.lineSpacing || 28);
+        const lineRgb = hexToPdfRgb(theme.lineColor);
+        if (page.template === 'ruled') {
+          for (let y = 84; y < page.height - 36; y += spacing) {
+            pdfPage.drawLine({
+              start: { x: 28 * sx, y: pdfH - y * sy },
+              end: { x: (page.width - 28) * sx, y: pdfH - y * sy },
+              thickness: 0.65,
+              color: lineRgb,
+            });
+          }
+        } else if (page.template === 'grid') {
+          for (let x = spacing; x < page.width; x += spacing) {
+            pdfPage.drawLine({
+              start: { x: x * sx, y: 0 },
+              end: { x: x * sx, y: pdfH },
+              thickness: 0.55,
+              color: lineRgb,
+            });
+          }
+          for (let y = spacing; y < page.height; y += spacing) {
+            pdfPage.drawLine({
+              start: { x: 0, y: pdfH - y * sy },
+              end: { x: pdfW, y: pdfH - y * sy },
+              thickness: 0.55,
+              color: lineRgb,
+            });
+          }
+        } else if (page.template === 'dot') {
+          const dotRgb = hexToPdfRgb(theme.dotColor);
+          for (let y = spacing; y < page.height - spacing / 2; y += spacing) {
+            for (let x = spacing; x < page.width - spacing / 2; x += spacing) {
+              pdfPage.drawCircle({
+                x: x * sx,
+                y: pdfH - y * sy,
+                size: 0.7,
+                color: dotRgb,
+              });
+            }
+          }
+        }
+      }
+
+      // Embedded images
+      for (const ib of page.imageBlocks) {
+        const asset = await getAsset(ib.assetId);
+        if (!asset) continue;
+        const buf = await asset.blob.arrayBuffer();
+        const isJpg = asset.mimeType.includes('jpeg') || asset.mimeType.includes('jpg');
+        const img = isJpg ? await pdfDoc.embedJpg(buf) : await pdfDoc.embedPng(buf);
+        const w = ib.width * sx;
+        const h = ib.height * sy;
+        const x = ib.x * sx;
+        const y = pdfH - (ib.y + ib.height) * sy;
+        pdfPage.drawImage(img, {
+          x,
+          y,
+          width: w,
+          height: h,
+          opacity: ib.opacity ?? 1,
+          rotate: ib.rotation ? degrees(-ib.rotation) : undefined,
+        });
+      }
+
+      // Native vector strokes & shapes
+      for (const stroke of page.strokes) {
+        const colorHex =
+          stroke.tool === 'highlighter' ? stroke.color : adaptInkColor(stroke.color, darkMode);
+        const pdfColor = hexToPdfRgb(colorHex);
+        const opacity = stroke.tool === 'highlighter' ? 0.35 : stroke.opacity;
+
+        if (stroke.shape) {
+          const s = stroke.shape;
+          const thickness = Math.max(0.9, stroke.size * 0.72 * sx);
+          if (s.kind === 'circle' || s.kind === 'ellipse') {
+            pdfPage.drawEllipse({
+              x: (s.cx ?? 0) * sx,
+              y: pdfH - (s.cy ?? 0) * sy,
+              xScale: (s.rx ?? 10) * sx,
+              yScale: (s.ry ?? 10) * sy,
+              borderColor: pdfColor,
+              borderWidth: thickness,
+              borderOpacity: opacity,
+            });
+          } else if (s.points.length >= 2) {
+            const pts = s.points;
+            const closed = s.kind === 'rectangle' || s.kind === 'triangle';
+            const count = closed ? pts.length : pts.length - 1;
+            for (let i = 0; i < count; i++) {
+              const a = pts[i];
+              const b = pts[(i + 1) % pts.length];
+              pdfPage.drawLine({
+                start: { x: a.x * sx, y: pdfH - a.y * sy },
+                end: { x: b.x * sx, y: pdfH - b.y * sy },
+                thickness,
+                color: pdfColor,
+                opacity,
+              });
+            }
+            if (s.kind === 'arrow') {
+              const p1 = pts[pts.length - 2];
+              const p2 = pts[pts.length - 1];
+              const angle = Math.atan2(p2.y - p1.y, p2.x - p1.x);
+              const headLen = Math.max(11, stroke.size * 3.1);
+              const spread = Math.PI / 6.5;
+              const ax = p2.x - headLen * Math.cos(angle - spread);
+              const ay = p2.y - headLen * Math.sin(angle - spread);
+              const bx = p2.x - headLen * Math.cos(angle + spread);
+              const by = p2.y - headLen * Math.sin(angle + spread);
+              pdfPage.drawLine({
+                start: { x: ax * sx, y: pdfH - ay * sy },
+                end: { x: p2.x * sx, y: pdfH - p2.y * sy },
+                thickness,
+                color: pdfColor,
+                opacity,
+              });
+              pdfPage.drawLine({
+                start: { x: bx * sx, y: pdfH - by * sy },
+                end: { x: p2.x * sx, y: pdfH - p2.y * sy },
+                thickness,
+                color: pdfColor,
+                opacity,
+              });
+            }
+          }
+          continue;
+        }
+
+        const svgPath = getSvgPathFromStrokeOutline(buildStrokeOutline(stroke));
+        if (svgPath) {
+          pdfPage.drawSvgPath(svgPath, {
+            x: 0,
+            y: pdfH,
+            scale: sx,
+            color: pdfColor,
+            opacity,
+          });
+        }
+      }
+    } catch {
+      await drawRasterFallback(page);
+    }
   }
+
   const pdfBytes = await pdfDoc.save();
   const blob = new Blob([pdfBytes as unknown as BlobPart], { type: 'application/pdf' });
   triggerDownload(blob, `${notebook.title || 'InkFolio'}.pdf`);

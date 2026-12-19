@@ -1,13 +1,17 @@
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import {
+  ArrowClockwise,
   ArrowsDownUp,
   BookmarkSimple,
   Copy,
   Eraser,
   Export,
+  Eye,
   Image as ImageIcon,
   Lasso,
+  Lock,
+  LockOpen,
   Palette,
   Plus,
   Printer,
@@ -126,7 +130,7 @@ function ImageBlockOverlay({
   const { updateImageBlock, deleteImageBlock, snapshotHistory } = useAppStore();
 
   const handleDrag = (e: React.PointerEvent) => {
-    if (!interactive) return;
+    if (!interactive || block.locked) return;
     if (e.button !== 0 && e.pointerType !== 'pen') return;
     e.stopPropagation();
     const sx = e.clientX;
@@ -167,6 +171,7 @@ function ImageBlockOverlay({
   };
 
   const handleResize = (e: React.PointerEvent) => {
+    if (block.locked) return;
     if (e.button !== 0 && e.pointerType !== 'pen') return;
     e.stopPropagation();
     const sx = e.clientX;
@@ -215,6 +220,21 @@ function ImageBlockOverlay({
     window.addEventListener('pointercancel', onUp);
   };
 
+  const cycleOpacity = () => {
+    const cur = block.opacity ?? 1;
+    const next = cur > 0.75 ? 0.6 : cur > 0.4 ? 0.3 : 1;
+    updateImageBlock(pageId, block.id, { opacity: next });
+  };
+
+  const rotate90 = () => {
+    const next = ((block.rotation ?? 0) + 90) % 360;
+    updateImageBlock(pageId, block.id, { rotation: next });
+  };
+
+  const toggleLock = () => {
+    updateImageBlock(pageId, block.id, { locked: !block.locked });
+  };
+
   return (
     <div
       onPointerDown={handleDrag}
@@ -223,29 +243,74 @@ function ImageBlockOverlay({
         top: block.y * zoom,
         width: block.width * zoom,
         height: block.height * zoom,
+        transform: block.rotation ? `rotate(${block.rotation}deg)` : undefined,
+        transformOrigin: 'center center',
       }}
       className={`group absolute z-[5] rounded transition-all ${
         !interactive
           ? 'pointer-events-none'
-          : isSelected
-            ? 'pointer-events-auto cursor-move ring-2 ring-blue-500'
-            : 'pointer-events-auto cursor-move hover:ring-1 hover:ring-blue-400/70'
+          : block.locked
+            ? isSelected
+              ? 'pointer-events-auto cursor-default ring-2 ring-amber-500/90'
+              : 'pointer-events-none'
+            : isSelected
+              ? 'pointer-events-auto cursor-move ring-2 ring-blue-500'
+              : 'pointer-events-auto cursor-move hover:ring-1 hover:ring-blue-400/70'
       }`}
     >
-      <button
-        type="button"
-        onPointerDown={(e) => e.stopPropagation()}
-        onClick={() => deleteImageBlock(pageId, block.id)}
-        title="Xóa ảnh"
-        className="absolute -top-3 -right-3 hidden group-hover:flex h-6 w-6 items-center justify-center rounded-full bg-zinc-900 text-white shadow hover:bg-red-600"
-      >
-        <Trash size={12} />
-      </button>
       <div
-        onPointerDown={handleResize}
-        title="Kéo để đổi cỡ giữ tỷ lệ (giữ Shift để kéo giãn tự do)"
-        className="absolute bottom-0 right-0 hidden group-hover:block h-3.5 w-3.5 cursor-nwse-resize rounded-tl bg-blue-600"
-      />
+        onPointerDown={(e) => e.stopPropagation()}
+        className={`absolute -top-9 right-0 items-center gap-1 rounded-lg border border-zinc-200 bg-white/95 px-1.5 py-1 shadow-md backdrop-blur-md dark:border-zinc-700 dark:bg-zinc-900/95 ${
+          isSelected ? 'flex' : 'hidden group-hover:flex'
+        }`}
+      >
+        <button
+          type="button"
+          onClick={rotate90}
+          title="Xoay ảnh 90°"
+          className="flex h-6 w-6 items-center justify-center rounded text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+        >
+          <ArrowClockwise size={13} />
+        </button>
+        <button
+          type="button"
+          onClick={cycleOpacity}
+          title={`Độ mờ ảnh: ${Math.round((block.opacity ?? 1) * 100)}% (nhấp để đổi 100% / 60% / 30%)`}
+          className="flex h-6 items-center gap-0.5 rounded px-1 text-[10px] font-semibold text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+        >
+          <Eye size={12} />
+          <span>{Math.round((block.opacity ?? 1) * 100)}%</span>
+        </button>
+        <button
+          type="button"
+          onClick={toggleLock}
+          title={block.locked ? 'Mở khóa ảnh' : 'Khóa làm nền (không bị lasso chọn nhầm)'}
+          className={`flex h-6 w-6 items-center justify-center rounded transition-colors ${
+            block.locked
+              ? 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
+              : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800'
+          }`}
+        >
+          {block.locked ? <Lock size={13} weight="fill" /> : <LockOpen size={13} />}
+        </button>
+        <button
+          type="button"
+          onClick={() => deleteImageBlock(pageId, block.id)}
+          title="Xóa ảnh"
+          className="flex h-6 w-6 items-center justify-center rounded text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/50"
+        >
+          <Trash size={13} />
+        </button>
+      </div>
+      {!block.locked && (
+        <div
+          onPointerDown={handleResize}
+          title="Kéo để đổi cỡ giữ tỷ lệ (giữ Shift để kéo giãn tự do)"
+          className={`absolute bottom-0 right-0 h-3.5 w-3.5 cursor-nwse-resize rounded-tl bg-blue-600 ${
+            isSelected ? 'block' : 'hidden group-hover:block'
+          }`}
+        />
+      )}
     </div>
   );
 }
@@ -286,6 +351,7 @@ export const PageCanvas = memo(function PageCanvas({
     pasteClipboard,
     selectImageBlock,
     copyImageBlock,
+    updateImageBlock,
     deleteImageBlock,
     addSpaceAt,
     splitPageAt,
@@ -297,6 +363,7 @@ export const PageCanvas = memo(function PageCanvas({
     addTextBlock,
     addImageFromFile,
     autoAppendLastPage,
+    expandInfinitePage,
     addPage,
     addPageBefore,
     duplicatePage,
@@ -308,6 +375,8 @@ export const PageCanvas = memo(function PageCanvas({
     markStylusDetected,
     snapshotHistory,
     showToast,
+    isInfiniteNotebook,
+    audioPlaybackTime,
   } = useAppStore(
     useShallow((s) => ({
       activeTool: s.activeTool,
@@ -338,6 +407,7 @@ export const PageCanvas = memo(function PageCanvas({
       pasteClipboard: s.pasteClipboard,
       selectImageBlock: s.selectImageBlock,
       copyImageBlock: s.copyImageBlock,
+      updateImageBlock: s.updateImageBlock,
       deleteImageBlock: s.deleteImageBlock,
       addSpaceAt: s.addSpaceAt,
       splitPageAt: s.splitPageAt,
@@ -349,6 +419,7 @@ export const PageCanvas = memo(function PageCanvas({
       addTextBlock: s.addTextBlock,
       addImageFromFile: s.addImageFromFile,
       autoAppendLastPage: s.autoAppendLastPage,
+      expandInfinitePage: s.expandInfinitePage,
       addPage: s.addPage,
       addPageBefore: s.addPageBefore,
       duplicatePage: s.duplicatePage,
@@ -360,6 +431,9 @@ export const PageCanvas = memo(function PageCanvas({
       markStylusDetected: s.markStylusDetected,
       snapshotHistory: s.snapshotHistory,
       showToast: s.showToast,
+      isInfiniteNotebook:
+        s.notebooks.find((n) => n.id === s.activeNotebookId)?.defaultPageSize === 'infinite',
+      audioPlaybackTime: s.audioPlaybackTime,
     }))
   );
 
@@ -462,6 +536,7 @@ export const PageCanvas = memo(function PageCanvas({
     liveAnchorY: number;
     usedRawUpdate: boolean;
     lastRawTime: number;
+    isBarrelLasso: boolean;
   }>({
     active: false,
     pointerId: null,
@@ -480,6 +555,7 @@ export const PageCanvas = memo(function PageCanvas({
     liveAnchorY: 0,
     usedRawUpdate: false,
     lastRawTime: 0,
+    isBarrelLasso: false,
   });
 
   // Mount/unmount canvases smoothly with IntersectionObserver
@@ -652,7 +728,21 @@ export const PageCanvas = memo(function PageCanvas({
         ctx.scale(scale, scale);
         page.imageBlocks.forEach((ib, idx) => {
           const img = imgs[idx];
-          if (img) ctx.drawImage(img, ib.x, ib.y, ib.width, ib.height);
+          if (!img) return;
+          ctx.save();
+          if (ib.opacity !== undefined && ib.opacity < 1) {
+            ctx.globalAlpha = ib.opacity;
+          }
+          if (ib.rotation) {
+            const cx = ib.x + ib.width / 2;
+            const cy = ib.y + ib.height / 2;
+            ctx.translate(cx, cy);
+            ctx.rotate((ib.rotation * Math.PI) / 180);
+            ctx.drawImage(img, -ib.width / 2, -ib.height / 2, ib.width, ib.height);
+          } else {
+            ctx.drawImage(img, ib.x, ib.y, ib.width, ib.height);
+          }
+          ctx.restore();
         });
         ctx.restore();
       }
@@ -1303,6 +1393,7 @@ export const PageCanvas = memo(function PageCanvas({
     d.liveAnchorY = pt.y;
     d.usedRawUpdate = false;
     d.lastRawTime = 0;
+    d.isBarrelLasso = isStylusBarrelLasso;
 
     if (activeTool === 'pan') {
       d.mode = 'pan';
@@ -1437,6 +1528,8 @@ export const PageCanvas = memo(function PageCanvas({
     const snappedShape = d.snappedShape;
     const lockedRulerEdge = d.lockedRulerEdge;
     const tool = d.tool;
+    const pathLen = d.pathLen;
+    const wasBarrelLasso = d.isBarrelLasso;
 
     if (mode === 'erase') {
       flushPendingErase();
@@ -1450,6 +1543,7 @@ export const PageCanvas = memo(function PageCanvas({
     d.lockedRulerEdge = null;
     d.rect = null;
     d.pathLen = 0;
+    d.isBarrelLasso = false;
     liveDrawnCountRef.current = 0;
     setPointerDrawingActive(false);
 
@@ -1466,13 +1560,42 @@ export const PageCanvas = memo(function PageCanvas({
 
     if (mode === 'lasso') {
       clearActiveOverlay();
-      if (points.length >= 3) {
-        const sel = selectByLasso(points, page);
-        if (sel) {
-          setSelection(sel);
-        } else {
-          showToast('Không có đối tượng nào trong vùng khoanh');
+      if (points.length < 3 || pathLen < 14) {
+        const tap = points[0];
+        if (tap) {
+          let hitImageId: string | null = null;
+          for (let i = page.imageBlocks.length - 1; i >= 0; i--) {
+            const ib = page.imageBlocks[i];
+            if (tap.x >= ib.x && tap.x <= ib.x + ib.width && tap.y >= ib.y && tap.y <= ib.y + ib.height) {
+              hitImageId = ib.id;
+              break;
+            }
+          }
+          if (hitImageId) {
+            selectImageBlock(page.id, hitImageId);
+          }
+          if (wasBarrelLasso) {
+            const menuW = 248;
+            const menuH = hitImageId ? 310 : 480;
+            const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+            const vh = typeof window !== 'undefined' ? window.innerHeight : 820;
+            setContextMenu({
+              clientX: Math.max(8, Math.min(e.clientX, vw - menuW - 8)),
+              clientY: Math.max(8, Math.min(e.clientY, vh - menuH - 8)),
+              pageX: Math.max(0, Math.min(page.width - 16, tap.x)),
+              pageY: Math.max(0, Math.min(page.height - 16, tap.y)),
+              imageId: hitImageId,
+              showTemplates: false,
+            });
+          }
         }
+        return;
+      }
+      const sel = selectByLasso(points, page);
+      if (sel) {
+        setSelection(sel);
+      } else {
+        showToast('Không có đối tượng nào trong vùng khoanh');
       }
       return;
     }
@@ -1576,8 +1699,12 @@ export const PageCanvas = memo(function PageCanvas({
       clearActiveOverlay();
       addStroke(page.id, stroke);
 
-      // Auto-append new page if writing in the bottom 15% of the last page
-      if (isLastPage && bbox.maxY >= page.height * 0.85) {
+      // Infinite canvas auto-expand vs standard page auto-append
+      if (isInfiniteNotebook) {
+        if (bbox.maxX >= page.width - 180 || bbox.maxY >= page.height - 220) {
+          expandInfinitePage(page.id, bbox.maxX + 400, bbox.maxY + 500);
+        }
+      } else if (isLastPage && bbox.maxY >= page.height * 0.85) {
         autoAppendLastPage();
       }
     }
@@ -1646,44 +1773,54 @@ export const PageCanvas = memo(function PageCanvas({
 
   const handlePasteAtPosition = async (anchorX: number, anchorY: number) => {
     const internalClip = useAppStore.getState().clipboard;
-    if (internalClip) {
-      let useInternal = true;
-      if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
-        try {
-          const text = await navigator.clipboard.readText();
-          if (text && !text.startsWith('inkfolio:selection:') && internalClip.imageBlocks.length === 0) {
-            useInternal = true;
-          }
-        } catch {
-          // Permission denied or unavailable; proceed with internal clipboard
-        }
-      }
-      if (useInternal) {
-        pasteClipboard(page.id, { x: anchorX, y: anchorY });
-        setContextMenu(null);
-        return;
-      }
-    }
 
+    // 1. Inspect the live system clipboard first so newly copied screenshots/images always win over stale in-app clipboard
     if (typeof navigator !== 'undefined' && navigator.clipboard?.read) {
       try {
         const items = await navigator.clipboard.read();
+        let hasInkfolioMarker = false;
+        let imageItem: { item: ClipboardItem; type: string } | null = null;
+
         for (const item of items) {
-          const imgType = item.types.find((t) => t.startsWith('image/'));
-          if (imgType) {
-            const blob = await item.getType(imgType);
-            const ext = imgType.split('/')[1] || 'png';
-            const file = new File([blob], `clipboard-${Date.now()}.${ext}`, { type: imgType });
-            await addImageFromFile(page.id, file, anchorX, anchorY);
-            setContextMenu(null);
-            return;
+          if (item.types.includes('text/plain')) {
+            try {
+              const textBlob = await item.getType('text/plain');
+              const text = await textBlob.text();
+              if (text.startsWith('inkfolio:selection:')) {
+                hasInkfolioMarker = true;
+              }
+            } catch {
+              // Ignore unreadable text flavor
+            }
+          }
+          if (!imageItem) {
+            const imgType = item.types.find((t) => t.startsWith('image/'));
+            if (imgType) {
+              imageItem = { item, type: imgType };
+            }
           }
         }
+
+        if (hasInkfolioMarker && internalClip) {
+          pasteClipboard(page.id, { x: anchorX, y: anchorY });
+          setContextMenu(null);
+          return;
+        }
+
+        if (imageItem) {
+          const blob = await imageItem.item.getType(imageItem.type);
+          const ext = imageItem.type.split('/')[1] || 'png';
+          const file = new File([blob], `clipboard-${Date.now()}.${ext}`, { type: imageItem.type });
+          await addImageFromFile(page.id, file, anchorX, anchorY);
+          setContextMenu(null);
+          return;
+        }
       } catch {
-        // Fallback below
+        // Permission denied or ClipboardItem read unsupported; fall back to internal clipboard below
       }
     }
 
+    // 2. Fallback to internal InkFolio clipboard (strokes / text / copied blocks)
     if (internalClip) {
       pasteClipboard(page.id, { x: anchorX, y: anchorY });
     } else {
@@ -1973,6 +2110,34 @@ export const PageCanvas = memo(function PageCanvas({
               className={`absolute inset-0 h-full w-full ${cursorClass}`}
             />
 
+            {/* Audio-synced ink highlight overlay */}
+            {audioPlaybackTime !== null && (
+              <svg
+                viewBox={`0 0 ${page.width} ${page.height}`}
+                className="pointer-events-none absolute inset-0 z-[4] h-full w-full"
+              >
+                {page.strokes.map((s) => {
+                  const t0 = s.points[0]?.t ?? 0;
+                  if (t0 <= 0) return null;
+                  const diff = Math.abs(audioPlaybackTime - t0);
+                  if (diff > 2500) return null;
+                  const pts = s.points.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+                  return (
+                    <polyline
+                      key={`aud-${s.id}`}
+                      points={pts}
+                      fill="none"
+                      stroke="#3b82f6"
+                      strokeWidth={Math.max(6, s.size * 3)}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      opacity={0.35}
+                    />
+                  );
+                })}
+              </svg>
+            )}
+
             {/* Image interaction overlays */}
             {page.imageBlocks.map((ib) => (
               <ImageBlockOverlay
@@ -2207,6 +2372,66 @@ export const PageCanvas = memo(function PageCanvas({
                     >
                       <Plus size={14} />
                       <span>Nhân đôi ảnh</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const ib = page.imageBlocks.find((item) => item.id === contextMenu.imageId);
+                        if (ib) {
+                          updateImageBlock(page.id, ib.id, { rotation: ((ib.rotation ?? 0) + 90) % 360 });
+                        }
+                        setContextMenu(null);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                    >
+                      <ArrowClockwise size={14} />
+                      <span>Xoay ảnh 90°</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const ib = page.imageBlocks.find((item) => item.id === contextMenu.imageId);
+                        if (ib) {
+                          const cur = ib.opacity ?? 1;
+                          const next = cur > 0.75 ? 0.6 : cur > 0.4 ? 0.3 : 1;
+                          updateImageBlock(page.id, ib.id, { opacity: next });
+                        }
+                        setContextMenu(null);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                    >
+                      <Eye size={14} />
+                      <span>
+                        Độ mờ:{' '}
+                        {Math.round(
+                          ((page.imageBlocks.find((item) => item.id === contextMenu.imageId)?.opacity ?? 1) *
+                            100)
+                        )}
+                        % (đổi)
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const ib = page.imageBlocks.find((item) => item.id === contextMenu.imageId);
+                        if (ib) {
+                          updateImageBlock(page.id, ib.id, { locked: !ib.locked });
+                        }
+                        setContextMenu(null);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                    >
+                      {page.imageBlocks.find((item) => item.id === contextMenu.imageId)?.locked ? (
+                        <>
+                          <LockOpen size={14} />
+                          <span>Mở khóa ảnh</span>
+                        </>
+                      ) : (
+                        <>
+                          <Lock size={14} />
+                          <span>Khóa làm nền</span>
+                        </>
+                      )}
                     </button>
                     <div className="my-1 h-px bg-zinc-200 dark:bg-zinc-700" />
                     <button

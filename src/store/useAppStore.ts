@@ -51,6 +51,7 @@ import {
 import { createSeedData } from '../storage/seed';
 import type {
   ActiveTool,
+  AudioRecording,
   BBox,
   EraserMode,
   Folder,
@@ -109,7 +110,9 @@ interface AppState {
   themeId: ThemeId;
   darkMode: boolean;
   focusMode: boolean;
+  alwaysOnTop: boolean;
   stylusDetected: boolean;
+  audioPlaybackTime: number | null;
 
   sidebarOpen: boolean;
   searchOpen: boolean;
@@ -146,6 +149,8 @@ interface AppState {
   setTheme: (themeId: ThemeId) => void;
   toggleDarkMode: () => void;
   setFocusMode: (enabled: boolean) => void;
+  toggleAlwaysOnTop: () => Promise<void>;
+  setAudioPlaybackTime: (ts: number | null) => void;
   markStylusDetected: () => void;
 
   setSidebarOpen: (open: boolean) => void;
@@ -180,6 +185,10 @@ interface AppState {
   duplicatePage: (pageId: string) => void;
   deletePage: (pageId: string) => void;
   togglePageBookmark: (pageId: string) => void;
+  setPageBookmarkTitle: (pageId: string, title: string) => void;
+  expandInfinitePage: (pageId: string, minWidth: number, minHeight: number) => void;
+  addAudioRecording: (pageId: string, recording: AudioRecording) => void;
+  deleteAudioRecording: (pageId: string, recordingId: string) => void;
   reorderPage: (pageId: string, toIndex: number) => void;
   setPageTemplate: (pageId: string, template: PaperTemplate) => void;
   setPageLineSpacing: (pageId: string, lineSpacing: number) => void;
@@ -290,6 +299,11 @@ function collectNotebookAssetIds(nb: Notebook): string[] {
     if (p.pdfAssetId) ids.push(p.pdfAssetId);
     for (const ib of p.imageBlocks) {
       ids.push(ib.assetId);
+    }
+    if (p.audioRecordings) {
+      for (const rec of p.audioRecordings) {
+        ids.push(rec.assetId);
+      }
     }
   }
   return ids;
@@ -497,7 +511,9 @@ export const useAppStore = create<AppState>((set, get) => {
     themeId: 'light',
     darkMode: false,
     focusMode: false,
+    alwaysOnTop: false,
     stylusDetected: false,
+    audioPlaybackTime: null,
 
     sidebarOpen: typeof window !== 'undefined' ? window.innerWidth >= 1024 : true,
     searchOpen: false,
@@ -788,6 +804,27 @@ export const useAppStore = create<AppState>((set, get) => {
     },
 
     setFocusMode: (enabled) => set({ focusMode: enabled }),
+
+    toggleAlwaysOnTop: async () => {
+      const next = !get().alwaysOnTop;
+      const isTauri =
+        typeof window !== 'undefined' &&
+        ('__TAURI_INTERNALS__' in window || '__TAURI__' in window);
+      if (!isTauri) {
+        get().showToast('Ghim cửa sổ nổi chỉ khả dụng trên ứng dụng Desktop (Tauri)');
+        return;
+      }
+      try {
+        const { getCurrentWindow } = await import('@tauri-apps/api/window');
+        await getCurrentWindow().setAlwaysOnTop(next);
+        set({ alwaysOnTop: next });
+        get().showToast(next ? 'Đã ghim cửa sổ luôn nổi trên cùng' : 'Đã bỏ ghim cửa sổ');
+      } catch {
+        get().showToast('Không thể thay đổi trạng thái ghim cửa sổ');
+      }
+    },
+
+    setAudioPlaybackTime: (ts) => set({ audioPlaybackTime: ts }),
 
     markStylusDetected: () => {
       if (!get().stylusDetected) {
@@ -1106,6 +1143,73 @@ export const useAppStore = create<AppState>((set, get) => {
         })
       );
       get().showToast(marked ? 'Đã đánh dấu trang quan trọng' : 'Đã bỏ đánh dấu trang');
+    },
+
+    setPageBookmarkTitle: (pageId, title) => {
+      const cleaned = title.trim();
+      mutateActiveNotebookPages((pages) =>
+        pages.map((p) =>
+          p.id === pageId
+            ? {
+                ...p,
+                bookmarked: cleaned ? true : p.bookmarked,
+                bookmarkTitle: cleaned || undefined,
+              }
+            : p
+        )
+      );
+    },
+
+    expandInfinitePage: (pageId, minWidth, minHeight) => {
+      mutateActiveNotebookPages(
+        (pages, nb) => {
+          if (nb.defaultPageSize !== 'infinite') return null;
+          let changed = false;
+          const next = pages.map((p) => {
+            if (p.id !== pageId) return p;
+            const nextW = Math.min(8000, Math.max(p.width, Math.ceil(minWidth / 200) * 200));
+            const nextH = Math.min(12000, Math.max(p.height, Math.ceil(minHeight / 200) * 200));
+            if (nextW === p.width && nextH === p.height) return p;
+            changed = true;
+            return { ...p, width: nextW, height: nextH };
+          });
+          return changed ? next : null;
+        },
+        false
+      );
+    },
+
+    addAudioRecording: (pageId, recording) => {
+      mutateActiveNotebookPages((pages) =>
+        pages.map((p) =>
+          p.id === pageId
+            ? { ...p, audioRecordings: [...(p.audioRecordings ?? []), recording] }
+            : p
+        )
+      );
+      get().showToast(`Đã lưu bản ghi âm "${recording.name}"`);
+    },
+
+    deleteAudioRecording: (pageId, recordingId) => {
+      let removedAssetId: string | null = null;
+      mutateActiveNotebookPages((pages) =>
+        pages.map((p) => {
+          if (p.id !== pageId) return p;
+          const target = (p.audioRecordings ?? []).find((r) => r.id === recordingId);
+          if (target) removedAssetId = target.assetId;
+          return {
+            ...p,
+            audioRecordings: (p.audioRecordings ?? []).filter((r) => r.id !== recordingId),
+          };
+        })
+      );
+      if (removedAssetId) {
+        const stillUsed = collectReferencedAssetIds(get().notebooks);
+        if (!stillUsed.has(removedAssetId)) {
+          void deleteAssetsBatch([removedAssetId]);
+        }
+      }
+      get().showToast('Đã xóa bản ghi âm');
     },
 
     reorderPage: (pageId, toIndex) => {

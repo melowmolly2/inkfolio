@@ -134,12 +134,19 @@ pub(crate) fn read_synced_files_in_dir(dir_path: &Path) -> Result<Vec<SyncedFile
     Ok(files)
 }
 
+#[derive(Deserialize)]
+struct SvgAttachment {
+    name: String,
+    content: String,
+}
+
 #[tauri::command]
 fn sync_notebook_files(
     app: tauri::AppHandle,
     base_name: String,
     json_content: String,
     md_content: String,
+    svg_attachments: Option<Vec<SvgAttachment>>,
 ) -> Result<String, String> {
     let cfg = read_sync_config(&app)?;
     let sync_dir = cfg
@@ -147,6 +154,27 @@ fn sync_notebook_files(
         .ok_or_else(|| "Chưa cấu hình thư mục đồng bộ".to_string())?;
 
     write_sync_pair(Path::new(&sync_dir), &base_name, &json_content, &md_content)?;
+
+    if let Some(attachments) = svg_attachments {
+        if !attachments.is_empty() {
+            let att_dir = Path::new(&sync_dir).join("attachments");
+            fs::create_dir_all(&att_dir).map_err(|e| e.to_string())?;
+            for att in attachments {
+                let valid = att.name.ends_with(".svg")
+                    && !att.name.is_empty()
+                    && att
+                        .name
+                        .trim_end_matches(".svg")
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+                if !valid || att.content.is_empty() {
+                    continue;
+                }
+                let target = att_dir.join(&att.name);
+                fs::write(target, att.content.as_bytes()).map_err(|e| e.to_string())?;
+            }
+        }
+    }
 
     Ok(sync_dir)
 }

@@ -687,6 +687,7 @@ export function selectByLasso(
   }
 
   for (const ib of page.imageBlocks) {
+    if (ib.locked) continue;
     const cx = ib.x + ib.width / 2;
     const cy = ib.y + ib.height / 2;
     if (pointInPolygon(cx, cy, polygon)) {

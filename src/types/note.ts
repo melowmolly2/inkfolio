@@ -13,12 +13,13 @@ export type EraserMode = 'stroke' | 'partial' | 'highlighter';
 export type TextFontFamily = 'sans' | 'mono' | 'serif';
 
 export type PaperTemplate = 'blank' | 'ruled' | 'grid' | 'dot' | 'cornell';
-export type PageSize = 'a4' | 'letter' | 'wide';
+export type PageSize = 'a4' | 'letter' | 'wide' | 'infinite';
 
 export const PAGE_DIMENSIONS: Record<PageSize, { width: number; height: number; label: string }> = {
   a4: { width: 794, height: 1123, label: 'A4 Dọc (794 × 1123)' },
   letter: { width: 816, height: 1056, label: 'Letter (816 × 1056)' },
   wide: { width: 1123, height: 794, label: 'A4 Ngang (1123 × 794)' },
+  infinite: { width: 1600, height: 2000, label: 'Canvas mở rộng (1600 × 2000+)' },
 };
 
 export interface ShapeData {
@@ -70,6 +71,17 @@ export interface ImageBlock {
   y: number;
   width: number;
   height: number;
+  locked?: boolean;
+  opacity?: number;
+  rotation?: number;
+}
+
+export interface AudioRecording {
+  id: string;
+  assetId: string;
+  name: string;
+  startedAt: number;
+  durationMs: number;
 }
 
 export interface Page {
@@ -79,11 +91,13 @@ export interface Page {
   template: PaperTemplate;
   lineSpacing: number;
   bookmarked?: boolean;
+  bookmarkTitle?: string;
   pdfAssetId?: string;
   pdfPageIndex?: number;
   strokes: Stroke[];
   textBlocks: TextBlock[];
   imageBlocks: ImageBlock[];
+  audioRecordings?: AudioRecording[];
 }
 
 export interface Notebook {
