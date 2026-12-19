@@ -57,7 +57,7 @@ async function waitForServer(timeoutMs = 8000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     try {
-      const res = await rawRequest('/manifest.webmanifest');
+      const res = await rawRequest('/api/local-sync/status');
       if (res.status === 200) return;
     } catch {
       // Wait for listen
