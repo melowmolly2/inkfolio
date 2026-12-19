@@ -426,6 +426,21 @@ async function loadVietnameseFontBytes(): Promise<Uint8Array | null> {
   return null;
 }
 
+function canFontEncodeText(font: PDFFont, text: string): boolean {
+  try {
+    for (const para of text.split('\n')) {
+      const clean = para.replace(/^#+\s*/, '').replace(/\*\*/g, '');
+      if (!clean) continue;
+      // Throws if any codepoint is missing from the embedded TTF glyph table
+      // (e.g., emoji or rare math Unicode symbols outside BeVietnamPro).
+      font.encodeText(clean);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function wrapTextForPdf(
   text: string,
   font: PDFFont,
@@ -708,7 +723,10 @@ export async function buildNotebookPdfBytes(
         }
         const textHex = adaptInkColor(tb.color, darkMode);
         const hasMath = tb.content.includes('$');
-        if (embeddedFont && !hasMath) {
+        const canRenderNative = Boolean(
+          embeddedFont && !hasMath && canFontEncodeText(embeddedFont, tb.content)
+        );
+        if (canRenderNative && embeddedFont) {
           const pdfFontSize = Math.max(6, tb.fontSize * sy);
           const lineHeight = pdfFontSize * 1.45;
           const maxTextW = Math.max(20, (tb.width - 16) * sx);

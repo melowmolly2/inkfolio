@@ -265,11 +265,32 @@ async function handleApiRequest(req, res, urlPath) {
       }
       const jsonContent = typeof body?.jsonContent === 'string' ? body.jsonContent : '';
       const mdContent = typeof body?.mdContent === 'string' ? body.mdContent : '';
+      const rawSegments = Array.isArray(body?.folderSegments) ? body.folderSegments : [];
+      const safeSegments = rawSegments
+        .slice(0, 8)
+        .map((s) => (typeof s === 'string' ? s.trim() : ''))
+        .filter(
+          (s) =>
+            s.length > 0 &&
+            s.length <= 60 &&
+            s !== '.' &&
+            s !== '..' &&
+            !/[<>:"/\\|?*]/.test(s) &&
+            !Array.from(s).some((ch) => ch.charCodeAt(0) < 32)
+        );
+
+      const resolvedRoot = path.resolve(cfg.syncDir);
+      const targetDir = path.resolve(resolvedRoot, ...safeSegments);
+      if (targetDir !== resolvedRoot && !targetDir.startsWith(`${resolvedRoot}${path.sep}`)) {
+        sendJson(res, 400, { ok: false, error: 'Invalid folderSegments' });
+        return true;
+      }
+      fs.mkdirSync(targetDir, { recursive: true });
 
       const jsonName = `${baseName}.inkfolio.json`;
       const mdName = `${baseName}.md`;
-      const jsonPath = path.join(cfg.syncDir, jsonName);
-      const mdPath = path.join(cfg.syncDir, mdName);
+      const jsonPath = path.join(targetDir, jsonName);
+      const mdPath = path.join(targetDir, mdName);
       writeFileAtomic(jsonPath, jsonContent);
       writeFileAtomic(mdPath, mdContent);
 
@@ -284,24 +305,33 @@ async function handleApiRequest(req, res, urlPath) {
         }
       }
 
-      // Remove stale renamed copies sharing the same notebook ID suffix (-<id6>)
+      // Remove stale renamed or moved copies sharing the same notebook ID suffix (-<id6>)
       const suffixMatch = baseName.match(/-([a-zA-Z0-9_-]{4,12})$/);
       if (suffixMatch) {
         const idSuffix = suffixMatch[1];
-        try {
-          const entries = fs.readdirSync(cfg.syncDir, { withFileTypes: true });
-          for (const entry of entries) {
-            if (!entry.isFile()) continue;
-            if (
-              (entry.name.endsWith(`-${idSuffix}.inkfolio.json`) && entry.name !== jsonName) ||
-              (entry.name.endsWith(`-${idSuffix}.md`) && entry.name !== mdName)
-            ) {
-              fs.unlinkSync(path.join(cfg.syncDir, entry.name));
+        const cleanupStale = (dir, depth) => {
+          if (depth > 8) return;
+          try {
+            const entries = fs.readdirSync(dir, { withFileTypes: true });
+            for (const entry of entries) {
+              const full = path.join(dir, entry.name);
+              if (entry.isDirectory()) {
+                if (entry.name === 'attachments' || entry.name.startsWith('.')) continue;
+                cleanupStale(full, depth + 1);
+              } else if (entry.isFile()) {
+                if (
+                  (entry.name.endsWith(`-${idSuffix}.inkfolio.json`) && full !== jsonPath) ||
+                  (entry.name.endsWith(`-${idSuffix}.md`) && full !== mdPath)
+                ) {
+                  fs.unlinkSync(full);
+                }
+              }
             }
+          } catch {
+            // Ignore cleanup failure
           }
-        } catch {
-          // Ignore cleanup failure
-        }
+        };
+        cleanupStale(resolvedRoot, 0);
       }
 
       sendJson(res, 200, { ok: true, syncDir: cfg.syncDir });
@@ -318,20 +348,34 @@ async function handleApiRequest(req, res, urlPath) {
         sendJson(res, 200, { ok: true, syncDir: null, files: [] });
         return true;
       }
-      const entries = fs.readdirSync(cfg.syncDir, { withFileTypes: true });
       const files = [];
-      for (const entry of entries) {
-        if (!entry.isFile() || !entry.name.endsWith('.inkfolio.json')) continue;
-        const fullPath = path.join(cfg.syncDir, entry.name);
+      const collectSyncedFiles = (dir, depth) => {
+        if (depth > 8) return;
+        let entries = [];
         try {
-          files.push({
-            name: entry.name,
-            content: fs.readFileSync(fullPath, 'utf8'),
-          });
+          entries = fs.readdirSync(dir, { withFileTypes: true });
         } catch {
-          // Skip unreadable file
+          return;
         }
-      }
+        for (const entry of entries) {
+          const fullPath = path.join(dir, entry.name);
+          if (entry.isDirectory()) {
+            if (entry.name === 'attachments' || entry.name.startsWith('.')) continue;
+            collectSyncedFiles(fullPath, depth + 1);
+            continue;
+          }
+          if (!entry.isFile() || !entry.name.endsWith('.inkfolio.json')) continue;
+          try {
+            files.push({
+              name: entry.name,
+              content: fs.readFileSync(fullPath, 'utf8'),
+            });
+          } catch {
+            // Skip unreadable file
+          }
+        }
+      };
+      collectSyncedFiles(cfg.syncDir, 0);
       sendJson(res, 200, { ok: true, syncDir: cfg.syncDir, files });
     } catch (err) {
       sendJson(res, 500, { ok: false, error: String(err) });

@@ -378,7 +378,7 @@ function scheduleNotebookSave(notebook: Notebook, getState: () => AppState, setS
     if (dirPath) {
       setState({ syncStatus: 'syncing' });
       try {
-        await syncNotebookViaLocalServer(latest);
+        await syncNotebookViaLocalServer(latest, getState().folders);
         setState({ syncStatus: 'synced' });
       } catch {
         setState({ syncStatus: 'error' });
@@ -386,7 +386,7 @@ function scheduleNotebookSave(notebook: Notebook, getState: () => AppState, setS
     } else if (dir) {
       setState({ syncStatus: 'syncing' });
       try {
-        await syncNotebookToFolder(dir, latest);
+        await syncNotebookToFolder(dir, latest, getState().folders);
         setState({ syncStatus: 'synced' });
       } catch {
         setState({ syncStatus: 'error' });
@@ -2468,7 +2468,7 @@ export const useAppStore = create<AppState>((set, get) => {
           }
 
           for (const nb of get().notebooks) {
-            await syncNotebookViaLocalServer(nb);
+            await syncNotebookViaLocalServer(nb, get().folders);
           }
 
           set({ syncStatus: 'synced' });
@@ -2503,7 +2503,7 @@ export const useAppStore = create<AppState>((set, get) => {
 
         const active = get().notebooks.find((n) => n.id === get().activeNotebookId);
         if (active) {
-          await syncNotebookToFolder(dir, active);
+          await syncNotebookToFolder(dir, active, get().folders);
         }
         set({ syncStatus: 'synced' });
         get().showToast('Đã kết nối thư mục đồng bộ (.json + .md)');

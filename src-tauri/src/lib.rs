@@ -109,29 +109,87 @@ pub(crate) fn write_sync_pair(
 }
 
 pub(crate) fn read_synced_files_in_dir(dir_path: &Path) -> Result<Vec<SyncedFile>, String> {
-    let entries = fs::read_dir(dir_path).map_err(|e| e.to_string())?;
-    let mut files = Vec::new();
-
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
+    fn walk(dir: &Path, depth: usize, out: &mut Vec<SyncedFile>) {
+        if depth > 8 {
+            return;
         }
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-            continue;
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
         };
-        if !name.ends_with(".inkfolio.json") {
-            continue;
-        }
-        if let Ok(content) = fs::read_to_string(&path) {
-            files.push(SyncedFile {
-                name: name.to_string(),
-                content,
-            });
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if path.is_dir() {
+                if name == "attachments" || name.starts_with('.') {
+                    continue;
+                }
+                walk(&path, depth + 1, out);
+                continue;
+            }
+            if !path.is_file() || !name.ends_with(".inkfolio.json") {
+                continue;
+            }
+            if let Ok(content) = fs::read_to_string(&path) {
+                out.push(SyncedFile {
+                    name: name.to_string(),
+                    content,
+                });
+            }
         }
     }
 
+    if !dir_path.exists() {
+        return Err("Thư mục đồng bộ không tồn tại".to_string());
+    }
+    let mut files = Vec::new();
+    walk(dir_path, 0, &mut files);
     Ok(files)
+}
+
+fn is_safe_folder_segment(seg: &str) -> bool {
+    let trimmed = seg.trim();
+    if trimmed.is_empty() || trimmed.len() > 60 || trimmed == "." || trimmed == ".." {
+        return false;
+    }
+    !trimmed.chars().any(|c| {
+        matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control()
+    })
+}
+
+fn cleanup_stale_synced_copies(
+    root: &Path,
+    id_suffix: &str,
+    keep_json: &Path,
+    keep_md: &Path,
+    depth: usize,
+) {
+    if depth > 8 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    let json_tail = format!("-{id_suffix}.inkfolio.json");
+    let md_tail = format!("-{id_suffix}.md");
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if path.is_dir() {
+            if name == "attachments" || name.starts_with('.') {
+                continue;
+            }
+            cleanup_stale_synced_copies(&path, id_suffix, keep_json, keep_md, depth + 1);
+        } else if path.is_file()
+            && ((name.ends_with(&json_tail) && path != keep_json)
+                || (name.ends_with(&md_tail) && path != keep_md))
+        {
+            let _ = fs::remove_file(&path);
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -147,17 +205,42 @@ fn sync_notebook_files(
     json_content: String,
     md_content: String,
     svg_attachments: Option<Vec<SvgAttachment>>,
+    folder_segments: Option<Vec<String>>,
 ) -> Result<String, String> {
     let cfg = read_sync_config(&app)?;
     let sync_dir = cfg
         .sync_dir
         .ok_or_else(|| "Chưa cấu hình thư mục đồng bộ".to_string())?;
 
-    write_sync_pair(Path::new(&sync_dir), &base_name, &json_content, &md_content)?;
+    let sync_root = Path::new(&sync_dir);
+    let mut target_dir = sync_root.to_path_buf();
+    if let Some(segments) = folder_segments {
+        for seg in segments.into_iter().take(8) {
+            let clean = seg.trim();
+            if is_safe_folder_segment(clean) {
+                target_dir.push(clean);
+            }
+        }
+    }
+    fs::create_dir_all(&target_dir).map_err(|e| e.to_string())?;
+
+    write_sync_pair(&target_dir, &base_name, &json_content, &md_content)?;
+
+    if let Some((_, id_suffix)) = base_name.rsplit_once('-') {
+        if (4..=12).contains(&id_suffix.len())
+            && id_suffix
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            let keep_json = target_dir.join(format!("{base_name}.inkfolio.json"));
+            let keep_md = target_dir.join(format!("{base_name}.md"));
+            cleanup_stale_synced_copies(sync_root, id_suffix, &keep_json, &keep_md, 0);
+        }
+    }
 
     if let Some(attachments) = svg_attachments {
         if !attachments.is_empty() {
-            let att_dir = Path::new(&sync_dir).join("attachments");
+            let att_dir = sync_root.join("attachments");
             fs::create_dir_all(&att_dir).map_err(|e| e.to_string())?;
             for att in attachments {
                 let valid = att.name.ends_with(".svg")

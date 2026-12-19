@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import {
+  ArrowsOutCardinal,
   BookOpen,
   CaretDown,
   CaretRight,
@@ -97,7 +98,11 @@ export function Sidebar() {
   const [folderDraft, setFolderDraft] = useState('');
   const [editingFolderId, setEditingFolderId] = useState<string | null>(null);
   const [editingFolderDraft, setEditingFolderDraft] = useState('');
+  const [movingFolderId, setMovingFolderId] = useState<string | null>(null);
   const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>({});
+  const [draggingItem, setDraggingItem] = useState<
+    { type: 'folder'; id: string } | { type: 'notebook'; id: string } | null
+  >(null);
   const [dropTargetFolderId, setDropTargetFolderId] = useState<string | null | undefined>(
     undefined
   );
@@ -175,12 +180,48 @@ export function Sidebar() {
     setCollapsedFolders((prev) => ({ ...prev, [folderId]: !prev[folderId] }));
   };
 
+  const canDropOnFolder = (targetParentId: string | null): boolean => {
+    if (!draggingItem) return true;
+    if (draggingItem.type === 'folder') {
+      const dragged = folders.find((f) => f.id === draggingItem.id);
+      if (!dragged) return false;
+      if ((dragged.parentId ?? null) === targetParentId) return false;
+      return !wouldCreateFolderCycle(draggingItem.id, targetParentId, folders);
+    }
+    const nb = notebooks.find((n) => n.id === draggingItem.id);
+    if (!nb) return false;
+    return (nb.folderId ?? null) !== targetParentId;
+  };
+
+  const handleFolderDragOver = (e: React.DragEvent, targetParentId: string | null) => {
+    if (!canDropOnFolder(targetParentId)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = 'move';
+    if (dropTargetFolderId !== targetParentId) {
+      setDropTargetFolderId(targetParentId);
+    }
+  };
+
+  const handleFolderDragLeave = (e: React.DragEvent, targetParentId: string | null) => {
+    const related = e.relatedTarget as Node | null;
+    if (related && e.currentTarget.contains(related)) return;
+    if (dropTargetFolderId === targetParentId) {
+      setDropTargetFolderId(undefined);
+    }
+  };
+
   const handleFolderDrop = (e: React.DragEvent, targetParentId: string | null) => {
     e.preventDefault();
     e.stopPropagation();
     setDropTargetFolderId(undefined);
 
-    const draggedFolderId = e.dataTransfer.getData('application/x-inkfolio-folder');
+    const rawText = e.dataTransfer.getData('text/plain');
+    const draggedFolderId =
+      e.dataTransfer.getData('application/x-inkfolio-folder') ||
+      (rawText.startsWith('folder:') ? rawText.slice('folder:'.length) : '') ||
+      (draggingItem?.type === 'folder' ? draggingItem.id : '');
+
     if (draggedFolderId) {
       if (!wouldCreateFolderCycle(draggedFolderId, targetParentId, folders)) {
         moveFolder(draggedFolderId, targetParentId);
@@ -188,13 +229,19 @@ export function Sidebar() {
           setCollapsedFolders((prev) => ({ ...prev, [targetParentId]: false }));
         }
       }
+      setDraggingItem(null);
       return;
     }
 
-    const draggedNotebookId = e.dataTransfer.getData('application/x-inkfolio-notebook');
+    const draggedNotebookId =
+      e.dataTransfer.getData('application/x-inkfolio-notebook') ||
+      (rawText.startsWith('notebook:') ? rawText.slice('notebook:'.length) : '') ||
+      (draggingItem?.type === 'notebook' ? draggingItem.id : '');
+
     if (draggedNotebookId) {
       moveNotebookToFolder(draggedNotebookId, targetParentId);
     }
+    setDraggingItem(null);
   };
 
   return (
@@ -302,13 +349,8 @@ export function Sidebar() {
         {/* Folders */}
         <div className="space-y-1">
           <div
-            onDragOver={(e) => {
-              e.preventDefault();
-              setDropTargetFolderId(null);
-            }}
-            onDragLeave={() => {
-              if (dropTargetFolderId === null) setDropTargetFolderId(undefined);
-            }}
+            onDragOver={(e) => handleFolderDragOver(e, null)}
+            onDragLeave={(e) => handleFolderDragLeave(e, null)}
             onDrop={(e) => handleFolderDrop(e, null)}
             className={`flex items-center justify-between rounded-md px-1 py-0.5 transition-colors ${
               dropTargetFolderId === null
@@ -354,34 +396,42 @@ export function Sidebar() {
           {visibleFolderTree.map(({ folder, depth, pathLabel, hasChildren }) => {
             const count = folderSubtreeCounts.get(folder.id) ?? 0;
             const isEditing = editingFolderId === folder.id;
+            const isMoving = movingFolderId === folder.id;
+            const isSelected = filterMode === folder.id;
             const isCollapsed = !!collapsedFolders[folder.id];
             const isDropTarget = dropTargetFolderId === folder.id;
+            const isDraggingSelf = draggingItem?.type === 'folder' && draggingItem.id === folder.id;
             const indentPx = 6 + Math.min(depth, 5) * 14;
+            const validMoveTargets = isMoving
+              ? folderTree.filter(
+                  (opt) => !wouldCreateFolderCycle(folder.id, opt.folder.id, folders)
+                )
+              : [];
             return (
               <div key={folder.id} className="space-y-1">
                 <div
-                  draggable={!isEditing}
+                  draggable={!isEditing && !isMoving}
                   onDragStart={(e) => {
-                    e.dataTransfer.setData('application/x-inkfolio-folder', folder.id);
-                    e.dataTransfer.effectAllowed = 'move';
-                  }}
-                  onDragEnd={() => setDropTargetFolderId(undefined)}
-                  onDragOver={(e) => {
-                    e.preventDefault();
                     e.stopPropagation();
-                    if (dropTargetFolderId !== folder.id) {
-                      setDropTargetFolderId(folder.id);
-                    }
+                    e.dataTransfer.setData('application/x-inkfolio-folder', folder.id);
+                    e.dataTransfer.setData('text/plain', `folder:${folder.id}`);
+                    e.dataTransfer.effectAllowed = 'move';
+                    setDraggingItem({ type: 'folder', id: folder.id });
                   }}
-                  onDragLeave={() => {
-                    if (dropTargetFolderId === folder.id) setDropTargetFolderId(undefined);
+                  onDragEnd={() => {
+                    setDraggingItem(null);
+                    setDropTargetFolderId(undefined);
                   }}
+                  onDragOver={(e) => handleFolderDragOver(e, folder.id)}
+                  onDragLeave={(e) => handleFolderDragLeave(e, folder.id)}
                   onDrop={(e) => handleFolderDrop(e, folder.id)}
                   style={{ paddingLeft: `${indentPx}px` }}
                   className={`group flex items-center justify-between rounded-lg pr-2 py-1.5 text-xs font-medium transition-colors ${
+                    isDraggingSelf ? 'opacity-50' : ''
+                  } ${
                     isDropTarget
                       ? 'bg-blue-50 ring-1 ring-blue-500 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
-                      : filterMode === folder.id
+                      : isSelected
                         ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
                         : 'text-zinc-700 hover:bg-zinc-200/60 dark:text-zinc-300 dark:hover:bg-zinc-800'
                   }`}
@@ -426,7 +476,7 @@ export function Sidebar() {
                             setEditingFolderId(folder.id);
                             setEditingFolderDraft(folder.name);
                           }}
-                          title={`${pathLabel} — Bấm đúp để đổi tên, kéo thả để lồng thư mục`}
+                          title={`${pathLabel} — Bấm đúp để đổi tên, kéo thả hoặc bấm nút di chuyển để lồng thư mục`}
                           className="flex flex-1 items-center gap-1.5 text-left min-w-0"
                         >
                           <FolderSimple
@@ -446,10 +496,11 @@ export function Sidebar() {
                             e.stopPropagation();
                             setCollapsedFolders((prev) => ({ ...prev, [folder.id]: false }));
                             setFolderDraft('');
+                            setMovingFolderId(null);
                             setCreatingFolderParentId(folder.id);
                           }}
                           title="Tạo thư mục con"
-                          className="hidden group-hover:inline-flex rounded p-0.5 text-zinc-400 hover:text-blue-600"
+                          className={`${isSelected ? 'inline-flex' : 'hidden group-hover:inline-flex'} rounded p-0.5 text-zinc-400 hover:text-blue-600`}
                         >
                           <FolderPlus size={12} />
                         </button>
@@ -457,11 +508,24 @@ export function Sidebar() {
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
+                            setCreatingFolderParentId(undefined);
+                            setMovingFolderId(isMoving ? null : folder.id);
+                          }}
+                          title="Di chuyển thư mục (hỗ trợ cảm ứng & bút)"
+                          className={`${isSelected || isMoving ? 'inline-flex' : 'hidden group-hover:inline-flex'} rounded p-0.5 ${isMoving ? 'text-blue-600' : 'text-zinc-400 hover:text-blue-600'}`}
+                        >
+                          <ArrowsOutCardinal size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setMovingFolderId(null);
                             setEditingFolderId(folder.id);
                             setEditingFolderDraft(folder.name);
                           }}
                           title="Đổi tên thư mục"
-                          className="hidden group-hover:inline-flex rounded p-0.5 text-zinc-400 hover:text-blue-600"
+                          className={`${isSelected ? 'inline-flex' : 'hidden group-hover:inline-flex'} rounded p-0.5 text-zinc-400 hover:text-blue-600`}
                         >
                           <PencilSimple size={12} />
                         </button>
@@ -469,13 +533,14 @@ export function Sidebar() {
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
+                            setMovingFolderId(null);
                             if (filterMode === folder.id) {
                               setFilterMode(folder.parentId ?? 'all');
                             }
                             deleteFolder(folder.id);
                           }}
                           title="Xóa thư mục (giữ lại thư mục con & sổ tay ở cấp cha)"
-                          className="hidden group-hover:inline-flex rounded p-0.5 text-zinc-400 hover:text-red-500"
+                          className={`${isSelected ? 'inline-flex' : 'hidden group-hover:inline-flex'} rounded p-0.5 text-zinc-400 hover:text-red-500`}
                         >
                           <Trash size={12} />
                         </button>
@@ -483,6 +548,36 @@ export function Sidebar() {
                     </>
                   )}
                 </div>
+
+                {isMoving && (
+                  <div
+                    style={{ paddingLeft: `${indentPx + 14}px` }}
+                    className="pr-2 pb-1 flex items-center gap-1"
+                  >
+                    <select
+                      autoFocus
+                      value={folder.parentId ?? ''}
+                      onChange={(e) => {
+                        const targetParent = e.target.value || null;
+                        moveFolder(folder.id, targetParent);
+                        if (targetParent) {
+                          setCollapsedFolders((prev) => ({ ...prev, [targetParent]: false }));
+                        }
+                        setMovingFolderId(null);
+                      }}
+                      onBlur={() => setMovingFolderId(null)}
+                      aria-label={`Di chuyển thư mục ${folder.name}`}
+                      className="w-full rounded-md border border-blue-500 bg-white px-2 py-1 text-[11px] text-zinc-700 outline-none dark:bg-zinc-800 dark:text-zinc-200"
+                    >
+                      <option value="">↳ Đưa về cấp gốc</option>
+                      {validMoveTargets.map((opt) => (
+                        <option key={opt.folder.id} value={opt.folder.id}>
+                          {`↳ ${'— '.repeat(opt.depth)}${opt.folder.name}`}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
 
                 {creatingFolderParentId === folder.id && (
                   <div style={{ paddingLeft: `${6 + Math.min(depth + 1, 5) * 14}px` }}>
@@ -553,10 +648,19 @@ export function Sidebar() {
                     draggable
                     onDragStart={(e) => {
                       e.dataTransfer.setData('application/x-inkfolio-notebook', nb.id);
+                      e.dataTransfer.setData('text/plain', `notebook:${nb.id}`);
                       e.dataTransfer.effectAllowed = 'move';
+                      setDraggingItem({ type: 'notebook', id: nb.id });
                     }}
-                    onDragEnd={() => setDropTargetFolderId(undefined)}
+                    onDragEnd={() => {
+                      setDraggingItem(null);
+                      setDropTargetFolderId(undefined);
+                    }}
                     className={`group relative rounded-xl border p-2.5 transition-all cursor-pointer ${
+                      draggingItem?.type === 'notebook' && draggingItem.id === nb.id
+                        ? 'opacity-50'
+                        : ''
+                    } ${
                       isActive
                         ? 'border-blue-500 bg-white shadow-sm dark:border-blue-500/80 dark:bg-zinc-800'
                         : 'border-zinc-200/90 bg-white/70 hover:border-zinc-300 hover:bg-white dark:border-zinc-800 dark:bg-zinc-800/40 dark:hover:bg-zinc-800'
@@ -595,7 +699,9 @@ export function Sidebar() {
                           <span>{formatRelativeTime(nb.updatedAt)}</span>
                         </div>
 
-                        <div className="mt-1.5 hidden group-hover:flex items-center justify-between gap-1 pt-1 border-t border-zinc-100 dark:border-zinc-700/60">
+                        <div
+                          className={`mt-1.5 ${isActive ? 'flex' : 'hidden group-hover:flex'} items-center justify-between gap-1 pt-1 border-t border-zinc-100 dark:border-zinc-700/60`}
+                        >
                           <select
                             value={nb.folderId ?? ''}
                             onClick={(e) => e.stopPropagation()}

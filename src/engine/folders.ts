@@ -108,3 +108,52 @@ export function buildFolderTreeOptions(folders: Folder[]): FolderTreeItem[] {
 
   return result;
 }
+
+function sanitizeFolderSegment(name: string): string {
+  const withoutControls = Array.from(name, (ch) => (ch.charCodeAt(0) < 32 ? ' ' : ch)).join('');
+  const cleaned = withoutControls
+    .replace(/[<>:"/\\|?*]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^\.+|\.+$/g, '')
+    .slice(0, 60)
+    .trim();
+  if (!cleaned || cleaned === '.' || cleaned === '..') return 'Folder';
+  return cleaned;
+}
+
+/**
+ * Returns the ordered array of sanitized folder name segments from root to `folderId`
+ * suitable for creating nested subdirectories during local / Obsidian sync.
+ */
+export function getFolderPathSegments(
+  folderId: string | null | undefined,
+  folders: Folder[]
+): string[] {
+  if (!folderId) return [];
+  const byId = new Map<string, Folder>();
+  for (const f of folders) byId.set(f.id, f);
+
+  const segments: string[] = [];
+  const visited = new Set<string>();
+  let cur: string | null | undefined = folderId;
+  while (cur && !visited.has(cur)) {
+    visited.add(cur);
+    const folder = byId.get(cur);
+    if (!folder) break;
+    segments.push(sanitizeFolderSegment(folder.name));
+    cur = folder.parentId ?? null;
+  }
+  return segments.reverse();
+}
+
+/**
+ * Returns a human-readable slash-separated folder path (e.g. "Học kỳ 1 / Giải tích")
+ * or empty string if the folder does not exist.
+ */
+export function getFolderPathLabel(
+  folderId: string | null | undefined,
+  folders: Folder[]
+): string {
+  return getFolderPathSegments(folderId, folders).join(' / ');
+}

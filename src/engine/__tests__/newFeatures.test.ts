@@ -3,6 +3,7 @@ import path from 'node:path';
 import { PDFDocument } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import { buildNotebookPdfBytes, buildPageSvgString } from '../export';
+import { getFolderPathLabel, getFolderPathSegments } from '../folders';
 import { selectByLasso } from '../gestures';
 import { createStampStrokes, type StampKind } from '../stamps';
 import {
@@ -173,5 +174,81 @@ describe('Native Unicode PDF Export', () => {
       .map(([, obj]) => obj.toString());
     expect(objectStrings.some((s) => s.includes('/Subtype /Type0'))).toBe(true);
     expect(objectStrings.some((s) => s.includes('BeVietnamPro'))).toBe(true);
+  });
+
+  it('gracefully handles unsupported Unicode math/emoji symbols without crashing native Vietnamese blocks', async () => {
+    const fontPath = path.resolve(process.cwd(), 'public/fonts/BeVietnamPro-Regular.ttf');
+    const fontBytes = new Uint8Array(fs.readFileSync(fontPath));
+    const nb: Notebook = {
+      id: 'nb-pdf-mixed',
+      folderId: null,
+      title: 'Ký hiệu đặc biệt',
+      coverColor: '#2563eb',
+      tags: [],
+      defaultTemplate: 'blank',
+      defaultPageSize: 'a4',
+      pages: [
+        makePage({
+          template: 'blank',
+          textBlocks: [
+            {
+              id: 'tb-vn-ok',
+              x: 60,
+              y: 80,
+              width: 360,
+              height: 60,
+              content: 'Định lý cơ bản của giải tích',
+              fontSize: 16,
+              color: '#1e293b',
+            },
+            {
+              id: 'tb-rare',
+              x: 60,
+              y: 180,
+              width: 360,
+              height: 60,
+              content: '∀x ∈ ℝ, ∃y : x + y = 0 🔥',
+              fontSize: 16,
+              color: '#1e293b',
+            },
+          ],
+        }),
+      ],
+      createdAt: 1000,
+      updatedAt: 2000,
+    };
+
+    const bytes = await buildNotebookPdfBytes(nb, 'light', { fontBytes });
+    const loaded = await PDFDocument.load(bytes);
+    expect(loaded.getPageCount()).toBe(1);
+    const objectStrings = loaded.context
+      .enumerateIndirectObjects()
+      .map(([, obj]) => obj.toString());
+    expect(objectStrings.some((s) => s.includes('BeVietnamPro'))).toBe(true);
+  });
+
+  it('resolves sanitized nested folder path segments and includes folder in Obsidian frontmatter', () => {
+    const folders = [
+      { id: 'f1', name: 'Năm 2 / HK1', color: '#2563eb', parentId: null, createdAt: 1 },
+      { id: 'f2', name: 'Giải tích: Chương 1', color: '#16a34a', parentId: 'f1', createdAt: 2 },
+    ];
+    expect(getFolderPathSegments('f2', folders)).toEqual(['Năm 2 HK1', 'Giải tích Chương 1']);
+    const folderPath = getFolderPathLabel('f2', folders);
+    expect(folderPath).toBe('Năm 2 HK1 / Giải tích Chương 1');
+
+    const nb: Notebook = {
+      id: 'nb-folder-sync',
+      folderId: 'f2',
+      title: 'Bài tập tuần 1',
+      coverColor: '#2563eb',
+      tags: ['math'],
+      defaultTemplate: 'grid',
+      defaultPageSize: 'a4',
+      pages: [makePage()],
+      createdAt: 1000,
+      updatedAt: 2000,
+    };
+    const md = notebookToObsidianMarkdown(nb, { includeSvgEmbeds: false, folderPath });
+    expect(md).toContain('folder: "Năm 2 HK1 / Giải tích Chương 1"');
   });
 });

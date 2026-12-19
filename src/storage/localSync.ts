@@ -1,5 +1,6 @@
 import { buildPageSvgString } from '../engine/export';
-import type { AssetRecord, Notebook } from '../types/note';
+import { getFolderPathLabel, getFolderPathSegments } from '../engine/folders';
+import type { AssetRecord, Folder, Notebook } from '../types/note';
 import { getAsset, saveAsset, saveNotebook } from './db';
 
 interface SerializedAsset {
@@ -101,9 +102,9 @@ function escapeYamlDoubleQuoted(value: string): string {
 
 export function notebookToObsidianMarkdown(
   notebook: Notebook,
-  opts: { includeSvgEmbeds?: boolean } = {}
+  opts: { includeSvgEmbeds?: boolean; folderPath?: string } = {}
 ): string {
-  const { includeSvgEmbeds = true } = opts;
+  const { includeSvgEmbeds = true, folderPath } = opts;
   const base = notebookBaseName(notebook);
   const tagsYaml =
     notebook.tags.length > 0
@@ -112,6 +113,7 @@ export function notebookToObsidianMarkdown(
   const lines: string[] = [
     '---',
     `title: "${escapeYamlDoubleQuoted(notebook.title)}"`,
+    ...(folderPath ? [`folder: "${escapeYamlDoubleQuoted(folderPath)}"`] : []),
     `tags: ${tagsYaml}`,
     `updated: ${new Date(notebook.updatedAt).toISOString()}`,
     `pages: ${notebook.pages.length}`,
@@ -218,23 +220,38 @@ export async function pickSyncFolder(): Promise<FileSystemDirectoryHandle> {
 
 export async function syncNotebookToFolder(
   dirHandle: FileSystemDirectoryHandle,
-  notebook: Notebook
+  notebook: Notebook,
+  folders: Folder[] = []
 ): Promise<void> {
   const base = notebookBaseName(notebook);
   const idSuffix = notebook.id.slice(0, 6);
   const pkg = await serializeNotebookPackage(notebook);
+  const folderSegments = getFolderPathSegments(notebook.folderId, folders);
+  const folderPath = getFolderPathLabel(notebook.folderId, folders);
+
+  let targetDir = dirHandle;
+  for (const seg of folderSegments) {
+    try {
+      targetDir = await targetDir.getDirectoryHandle(seg, { create: true });
+    } catch {
+      targetDir = dirHandle;
+      break;
+    }
+  }
 
   const jsonName = `${base}.inkfolio.json`;
   const mdName = `${base}.md`;
 
-  const jsonHandle = await dirHandle.getFileHandle(jsonName, { create: true });
+  const jsonHandle = await targetDir.getFileHandle(jsonName, { create: true });
   const jsonWritable = await jsonHandle.createWritable();
   await jsonWritable.write(JSON.stringify(pkg, null, 2));
   await jsonWritable.close();
 
-  const mdHandle = await dirHandle.getFileHandle(mdName, { create: true });
+  const mdHandle = await targetDir.getFileHandle(mdName, { create: true });
   const mdWritable = await mdHandle.createWritable();
-  await mdWritable.write(notebookToObsidianMarkdown(notebook, { includeSvgEmbeds: true }));
+  await mdWritable.write(
+    notebookToObsidianMarkdown(notebook, { includeSvgEmbeds: true, folderPath })
+  );
   await mdWritable.close();
 
   const svgAttachments = await buildObsidianSvgAttachments(notebook);
@@ -410,13 +427,19 @@ export async function pickFolderViaLocalServer(): Promise<{
   return (await res.json()) as { ok: boolean; cancelled?: boolean; syncDir: string | null };
 }
 
-export async function syncNotebookViaLocalServer(notebook: Notebook): Promise<void> {
+export async function syncNotebookViaLocalServer(
+  notebook: Notebook,
+  folders: Folder[] = []
+): Promise<void> {
   const pkg = await serializeNotebookPackage(notebook);
   const baseName = notebookBaseName(notebook);
   const jsonContent = JSON.stringify(pkg, null, 2);
   const svgAttachments = await buildObsidianSvgAttachments(notebook);
+  const folderSegments = getFolderPathSegments(notebook.folderId, folders);
+  const folderPath = getFolderPathLabel(notebook.folderId, folders);
   const mdContent = notebookToObsidianMarkdown(notebook, {
     includeSvgEmbeds: svgAttachments.length > 0,
+    folderPath,
   });
 
   if (isTauriRuntime()) {
@@ -426,6 +449,7 @@ export async function syncNotebookViaLocalServer(notebook: Notebook): Promise<vo
       jsonContent,
       mdContent,
       svgAttachments,
+      folderSegments,
     });
     return;
   }
@@ -438,6 +462,7 @@ export async function syncNotebookViaLocalServer(notebook: Notebook): Promise<vo
       jsonContent,
       mdContent,
       svgAttachments,
+      folderSegments,
     }),
   });
   if (!res.ok) {
