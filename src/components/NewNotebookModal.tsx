@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { X } from '@phosphor-icons/react';
+import { buildFolderTreeOptions } from '../engine/folders';
 import { PAPER_TEMPLATES } from '../engine/paperRenderer';
 import { useAppStore } from '../store/useAppStore';
 import type { PageSize, PaperTemplate } from '../types/note';
@@ -80,9 +81,9 @@ function NewNotebookModalContent() {
               className="w-full rounded-xl border border-zinc-300 bg-white px-2.5 py-2 text-xs text-zinc-800 outline-none dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
             >
               <option value="">Chưa phân loại</option>
-              {folders.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.name}
+              {buildFolderTreeOptions(folders).map(({ folder, depth }) => (
+                <option key={folder.id} value={folder.id}>
+                  {`${'— '.repeat(depth)}${folder.name}`}
                 </option>
               ))}
             </select>

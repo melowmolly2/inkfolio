@@ -13,6 +13,7 @@ import { importObsidianCanvasJson } from '../engine/formats/obsidianCanvas';
 import { importSamsungNotesBuffer } from '../engine/formats/samsungNotes';
 import { importSvgString } from '../engine/formats/svgImport';
 import { importXoppBuffer } from '../engine/formats/xournalpp';
+import { wouldCreateFolderCycle } from '../engine/folders';
 import { createStampStrokes, type StampKind } from '../engine/stamps';
 import {
   computeBBox,
@@ -174,8 +175,9 @@ interface AppState {
   addTagToNotebook: (notebookId: string, tag: string) => void;
   removeTagFromNotebook: (notebookId: string, tag: string) => void;
 
-  createFolder: (name: string, color?: string) => void;
+  createFolder: (name: string, color?: string, parentId?: string | null) => void;
   renameFolder: (folderId: string, name: string) => void;
+  moveFolder: (folderId: string, newParentId: string | null) => void;
   deleteFolder: (folderId: string) => void;
 
   setActivePage: (pageId: string) => void;
@@ -988,13 +990,16 @@ export const useAppStore = create<AppState>((set, get) => {
       if (nb) scheduleNotebookSave(nb, get, set);
     },
 
-    createFolder: (name, color = '#2563eb') => {
+    createFolder: (name, color = '#2563eb', parentId = null) => {
       const clean = name.trim();
       if (!clean) return;
+      const validParentId =
+        parentId && get().folders.some((f) => f.id === parentId) ? parentId : null;
       const folder: Folder = {
         id: `folder-${crypto.randomUUID()}`,
         name: clean,
         color,
+        parentId: validParentId,
         createdAt: Date.now(),
       };
       set((s) => ({ folders: [...s.folders, folder] }));
@@ -1011,19 +1016,50 @@ export const useAppStore = create<AppState>((set, get) => {
       if (updated) void saveFolder(updated);
     },
 
+    moveFolder: (folderId, newParentId) => {
+      const folders = get().folders;
+      const target = folders.find((f) => f.id === folderId);
+      if (!target) return;
+      const validParentId =
+        newParentId && folders.some((f) => f.id === newParentId) ? newParentId : null;
+      if ((target.parentId ?? null) === validParentId) return;
+      if (wouldCreateFolderCycle(folderId, validParentId, folders)) return;
+      set((s) => ({
+        folders: s.folders.map((f) =>
+          f.id === folderId ? { ...f, parentId: validParentId } : f
+        ),
+      }));
+      const updated = get().folders.find((f) => f.id === folderId);
+      if (updated) void saveFolder(updated);
+    },
+
     deleteFolder: (folderId) => {
-      const affectedIds = new Set(
+      const target = get().folders.find((f) => f.id === folderId);
+      const fallbackParentId = target?.parentId ?? null;
+      const affectedNotebookIds = new Set(
         get()
           .notebooks.filter((n) => n.folderId === folderId)
           .map((n) => n.id)
       );
+      const affectedChildFolderIds = new Set(
+        get()
+          .folders.filter((f) => f.parentId === folderId)
+          .map((f) => f.id)
+      );
       set((s) => ({
-        folders: s.folders.filter((f) => f.id !== folderId),
-        notebooks: s.notebooks.map((n) => (n.folderId === folderId ? { ...n, folderId: null } : n)),
+        folders: s.folders
+          .filter((f) => f.id !== folderId)
+          .map((f) => (f.parentId === folderId ? { ...f, parentId: fallbackParentId } : f)),
+        notebooks: s.notebooks.map((n) =>
+          n.folderId === folderId ? { ...n, folderId: fallbackParentId } : n
+        ),
       }));
       void deleteFolderFromDB(folderId);
       get()
-        .notebooks.filter((n) => affectedIds.has(n.id))
+        .folders.filter((f) => affectedChildFolderIds.has(f.id))
+        .forEach((f) => void saveFolder(f));
+      get()
+        .notebooks.filter((n) => affectedNotebookIds.has(n.id))
         .forEach((n) => scheduleNotebookSave(n, get, set));
     },
 

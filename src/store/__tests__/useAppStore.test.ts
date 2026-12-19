@@ -55,6 +55,7 @@ vi.mock('../../storage/localSync', () => ({
   syncNotebookViaLocalServer: vi.fn(),
 }));
 
+import { buildFolderTreeOptions, getDescendantFolderIds } from '../../engine/folders';
 import { useAppStore } from '../useAppStore';
 
 function makeStroke(id: string, x1 = 100, y1 = 100, x2 = 160, y2 = 100): Stroke {
@@ -156,6 +157,53 @@ describe('useAppStore', () => {
     store.deleteNotebook(nb.id);
     expect(useAppStore.getState().notebooks).toHaveLength(0);
     expect(useAppStore.getState().activeNotebookId).toBeNull();
+  });
+
+  it('supports multi-level nested folders, cycle prevention, and safe re-parenting on delete', () => {
+    const store = useAppStore.getState();
+
+    store.createFolder('Học kỳ 1', '#2563eb');
+    const rootId = useAppStore.getState().folders[0].id;
+
+    store.createFolder('Giải tích', '#16a34a', rootId);
+    const midId = useAppStore.getState().folders[1].id;
+
+    store.createFolder('Chương 1', '#d97706', midId);
+    const leafId = useAppStore.getState().folders[2].id;
+
+    const tree = buildFolderTreeOptions(useAppStore.getState().folders);
+    expect(tree.map((t) => ({ name: t.folder.name, depth: t.depth, path: t.pathLabel }))).toEqual([
+      { name: 'Học kỳ 1', depth: 0, path: 'Học kỳ 1' },
+      { name: 'Giải tích', depth: 1, path: 'Học kỳ 1 / Giải tích' },
+      { name: 'Chương 1', depth: 2, path: 'Học kỳ 1 / Giải tích / Chương 1' },
+    ]);
+
+    const descendants = getDescendantFolderIds(rootId, useAppStore.getState().folders);
+    expect(Array.from(descendants).sort()).toEqual([rootId, midId, leafId].sort());
+
+    // Cycle prevention: moving root into its own descendant must be ignored
+    store.moveFolder(rootId, leafId);
+    expect(useAppStore.getState().folders.find((f) => f.id === rootId)?.parentId).toBeNull();
+
+    // Moving leaf directly to root works
+    store.moveFolder(leafId, null);
+    expect(useAppStore.getState().folders.find((f) => f.id === leafId)?.parentId).toBeNull();
+
+    // Move leaf back under mid, put a notebook in mid, then delete mid -> leaf & notebook promote to rootId
+    store.moveFolder(leafId, midId);
+    store.createNotebook({
+      title: 'Đề cương giữa kỳ',
+      folderId: midId,
+      coverColor: '#2563eb',
+      template: 'grid',
+      pageSize: 'a4',
+    });
+    const nbId = useAppStore.getState().notebooks[0].id;
+
+    store.deleteFolder(midId);
+    expect(useAppStore.getState().folders.find((f) => f.id === midId)).toBeUndefined();
+    expect(useAppStore.getState().folders.find((f) => f.id === leafId)?.parentId).toBe(rootId);
+    expect(useAppStore.getState().notebooks.find((n) => n.id === nbId)?.folderId).toBe(rootId);
   });
 
   it('handles page operations: add, autoAppend, duplicate, delete, bookmark, reorder, template & spacing', () => {
