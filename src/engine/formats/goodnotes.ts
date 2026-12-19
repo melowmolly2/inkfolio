@@ -145,10 +145,14 @@ function lz4BlockDecompress(src: Uint8Array, expectedSize: number): Uint8Array {
   return out.subarray(0, outPos);
 }
 
+const MAX_LZ4_BLOCK_BYTES = 32 * 1024 * 1024;
+const MAX_LZ4_TOTAL_BYTES = 64 * 1024 * 1024;
+
 function appleLz4Decompress(buf: Uint8Array): Uint8Array {
   const chunks: Uint8Array[] = [];
   const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
   let pos = 0;
+  let totalDecoded = 0;
 
   while (pos + 4 <= buf.length) {
     const m0 = buf[pos];
@@ -168,22 +172,34 @@ function appleLz4Decompress(buf: Uint8Array): Uint8Array {
       if (pos + 12 > buf.length) break;
       const decSize = view.getUint32(pos + 4, true);
       const compSize = view.getUint32(pos + 8, true);
+      if (
+        decSize > MAX_LZ4_BLOCK_BYTES ||
+        totalDecoded + decSize > MAX_LZ4_TOTAL_BYTES ||
+        pos + 12 + compSize > buf.length
+      ) {
+        throw new Error('Khối dữ liệu LZ4 Apple bị lỗi hoặc vượt giới hạn kích thước.');
+      }
       const src = buf.subarray(pos + 12, pos + 12 + compSize);
-      chunks.push(lz4BlockDecompress(src, decSize));
+      const decoded = lz4BlockDecompress(src, decSize);
+      chunks.push(decoded);
+      totalDecoded += decoded.length;
       pos += 12 + compSize;
     } else if (m3 === 0x2d) {
       // bv4- raw uncompressed block
       if (pos + 8 > buf.length) break;
       const size = view.getUint32(pos + 4, true);
+      if (totalDecoded + size > MAX_LZ4_TOTAL_BYTES || pos + 8 + size > buf.length) {
+        throw new Error('Khối dữ liệu LZ4 thô bị lỗi hoặc vượt giới hạn kích thước.');
+      }
       chunks.push(buf.subarray(pos + 8, pos + 8 + size));
+      totalDecoded += size;
       pos += 8 + size;
     } else {
       throw new Error(`Magic LZ4 lạ: bv4${String.fromCharCode(m3)}`);
     }
   }
 
-  const totalLen = chunks.reduce((acc, c) => acc + c.length, 0);
-  const out = new Uint8Array(totalLen);
+  const out = new Uint8Array(totalDecoded);
   let off = 0;
   for (const c of chunks) {
     out.set(c, off);
@@ -282,16 +298,24 @@ function parseTpl(blob: Uint8Array): TplSection[] {
   const sections: TplSection[] = [];
   for (const tok of parseTplSignature(sig)) {
     if (tok.kind === 'scalar') {
+      const byteSize = tok.spec === 'v' ? 2 : 4;
+      if (pos + byteSize > blob.length) {
+        throw new Error('Dữ liệu scalar tpl bị cắt.');
+      }
       if (tok.spec === 'v') {
         sections.push({ kind: 'scalar', spec: 'v', numbers: [view.getUint16(pos, true)] });
-        pos += 2;
       } else {
         sections.push({ kind: 'scalar', spec: tok.spec, numbers: [view.getFloat32(pos, true)] });
-        pos += 4;
       }
+      pos += byteSize;
     } else if (tok.kind === 'array') {
+      if (pos + 4 > blob.length) throw new Error('Thiếu độ dài mảng tpl.');
       const count = view.getUint32(pos, true);
       pos += 4;
+      const elemBytes = tok.spec === 'v' ? 2 : 4;
+      if (count > 1_000_000 || count * elemBytes > blob.length - pos) {
+        throw new Error('Độ dài mảng tpl vượt quá kích thước dữ liệu.');
+      }
       const vals = new Array<number>(count);
       if (tok.spec === 'v') {
         for (let i = 0; i < count; i++) {
@@ -306,9 +330,17 @@ function parseTpl(blob: Uint8Array): TplSection[] {
       }
       sections.push({ kind: 'array', spec: tok.spec, numbers: vals });
     } else {
+      if (pos + 4 > blob.length) throw new Error('Thiếu độ dài struct_array tpl.');
       const count = view.getUint32(pos, true);
       pos += 4;
       const width = tok.spec.length;
+      let strideBytes = 0;
+      for (let j = 0; j < width; j++) {
+        strideBytes += tok.spec[j] === 'v' ? 2 : 4;
+      }
+      if (count > 1_000_000 || strideBytes === 0 || count * strideBytes > blob.length - pos) {
+        throw new Error('Độ dài struct_array tpl vượt quá kích thước dữ liệu.');
+      }
       const structs: number[][] = new Array(count);
       for (let i = 0; i < count; i++) {
         const tuple = new Array<number>(width);

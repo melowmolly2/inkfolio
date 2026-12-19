@@ -845,7 +845,7 @@ export const useAppStore = create<AppState>((set, get) => {
         selection: null,
         newNotebookOpen: false,
       }));
-      void saveNotebook(nb);
+      scheduleNotebookSave(nb, get, set);
       void setMeta('activeNotebookId', nb.id);
       get().showToast(`Đã tạo "${nb.title}"`);
     },
@@ -888,11 +888,31 @@ export const useAppStore = create<AppState>((set, get) => {
       const activeId =
         get().activeNotebookId === notebookId ? (remaining[0]?.id ?? null) : get().activeNotebookId;
       const activeNb = remaining.find((n) => n.id === activeId);
-      set({
-        notebooks: remaining,
-        activeNotebookId: activeId,
-        activePageId: activeNb?.pages[0]?.id ?? null,
-        selection: null,
+
+      // Cancel any pending debounced/idle save for the deleted notebook
+      const timer = saveTimers.get(notebookId);
+      if (timer !== undefined) {
+        window.clearTimeout(timer);
+        saveTimers.delete(notebookId);
+      }
+      const idleHandle = saveIdleHandles.get(notebookId);
+      if (idleHandle !== undefined) {
+        if (typeof window.cancelIdleCallback === 'function') {
+          window.cancelIdleCallback(idleHandle);
+        }
+        saveIdleHandles.delete(notebookId);
+      }
+
+      set((s) => {
+        const nextHistory = { ...s.historyByNotebook };
+        delete nextHistory[notebookId];
+        return {
+          notebooks: remaining,
+          activeNotebookId: activeId,
+          activePageId: activeNb?.pages[0]?.id ?? null,
+          selection: null,
+          historyByNotebook: nextHistory,
+        };
       });
       void deleteNotebookFromDB(notebookId);
       if (targetNb) {
@@ -955,14 +975,19 @@ export const useAppStore = create<AppState>((set, get) => {
     },
 
     deleteFolder: (folderId) => {
+      const affectedIds = new Set(
+        get()
+          .notebooks.filter((n) => n.folderId === folderId)
+          .map((n) => n.id)
+      );
       set((s) => ({
         folders: s.folders.filter((f) => f.id !== folderId),
         notebooks: s.notebooks.map((n) => (n.folderId === folderId ? { ...n, folderId: null } : n)),
       }));
       void deleteFolderFromDB(folderId);
       get()
-        .notebooks.filter((n) => n.folderId === null)
-        .forEach((n) => void saveNotebook(n));
+        .notebooks.filter((n) => affectedIds.has(n.id))
+        .forEach((n) => scheduleNotebookSave(n, get, set));
     },
 
     setActivePage: (pageId) => set({ activePageId: pageId }),
@@ -1329,8 +1354,8 @@ export const useAppStore = create<AppState>((set, get) => {
                   ...tb,
                   x: tx(tb.x),
                   y: ty(tb.y),
-                  width: Math.max(120, tb.width * scaleX),
-                  height: Math.max(50, tb.height * scaleY),
+                  width: Math.max(120, tb.width * Math.abs(scaleX)),
+                  height: Math.max(50, tb.height * Math.abs(scaleY)),
                 }
               : tb
           );
@@ -1341,8 +1366,8 @@ export const useAppStore = create<AppState>((set, get) => {
                   ...ib,
                   x: tx(ib.x),
                   y: ty(ib.y),
-                  width: Math.max(48, ib.width * scaleX),
-                  height: Math.max(48, ib.height * scaleY),
+                  width: Math.max(48, ib.width * Math.abs(scaleX)),
+                  height: Math.max(48, ib.height * Math.abs(scaleY)),
                 }
               : ib
           );
@@ -2025,6 +2050,7 @@ export const useAppStore = create<AppState>((set, get) => {
         selection: null,
       }));
       await saveNotebook(nb);
+      scheduleNotebookSave(nb, get, set);
       await setMeta('activeNotebookId', nb.id);
       get().showToast(`Đã nhập ${pages.length} trang PDF`);
     },
@@ -2054,6 +2080,7 @@ export const useAppStore = create<AppState>((set, get) => {
           activePageId: nb.pages[0]?.id ?? null,
         };
       });
+      scheduleNotebookSave(nb, get, set);
       get().showToast(`Đã nhập sổ tay "${nb.title}"`);
     },
 
@@ -2078,6 +2105,7 @@ export const useAppStore = create<AppState>((set, get) => {
           };
         });
         await saveNotebook(nb);
+        scheduleNotebookSave(nb, get, set);
         await setMeta('activeNotebookId', nb.id);
       };
 
@@ -2227,6 +2255,7 @@ export const useAppStore = create<AppState>((set, get) => {
           selection: null,
         }));
         await saveNotebook(notebook);
+        scheduleNotebookSave(notebook, get, set);
         await setMeta('activeNotebookId', notebook.id);
         const totalStrokes = notebook.pages.reduce((acc, p) => acc + p.strokes.length, 0);
         const warn =

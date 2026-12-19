@@ -24,8 +24,21 @@ function openDB(): Promise<IDBDatabase> {
         db.createObjectStore('meta', { keyPath: 'key' });
       }
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onclose = () => {
+        dbPromise = null;
+      };
+      db.onversionchange = () => {
+        db.close();
+        dbPromise = null;
+      };
+      resolve(db);
+    };
+    req.onerror = () => {
+      dbPromise = null;
+      reject(req.error);
+    };
   });
   return dbPromise;
 }
@@ -41,8 +54,19 @@ function txPromise<T>(
         const tx = db.transaction(storeName, mode);
         const store = tx.objectStore(storeName);
         const req = fn(store);
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
+        let result: T;
+        if (mode === 'readwrite') {
+          req.onsuccess = () => {
+            result = req.result;
+          };
+          req.onerror = () => reject(req.error);
+          tx.oncomplete = () => resolve(result);
+        } else {
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error);
+        }
+        tx.onerror = () => reject(tx.error ?? req.error);
+        tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
       })
   );
 }

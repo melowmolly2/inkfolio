@@ -21,6 +21,7 @@ function parseHex(hex: string): [number, number, number] | null {
     const r = parseInt(clean[0] + clean[0], 16);
     const g = parseInt(clean[1] + clean[1], 16);
     const b = parseInt(clean[2] + clean[2], 16);
+    if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return null;
     return [r, g, b];
   }
   if (clean.length === 6) {

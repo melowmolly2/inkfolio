@@ -16,13 +16,14 @@ function readVarint(buf: Uint8Array, startPos: number): { val: number; pos: numb
   let val = 0n;
   let shift = 0n;
   let pos = startPos;
-  while (pos < buf.length) {
+  while (pos < buf.length && shift <= 56n) {
     const byte = buf[pos++];
     val |= BigInt(byte & 0x7f) << shift;
     if ((byte & 0x80) === 0) break;
     shift += 7n;
   }
-  return { val: Number(val), pos };
+  const num = Number(val);
+  return { val: Number.isSafeInteger(num) ? num : 0, pos };
 }
 
 function readFloat32LE(buf: Uint8Array, view: DataView, pos: number): number {
@@ -148,7 +149,9 @@ export function parseMsJournalInkBlob(raw: Uint8Array): Stroke[] {
     pos = ptCountRes.pos;
 
     const ptCount = ptCountRes.val;
-    const stride = pointFormat === 3 ? 28 : 28;
+    // Standard Microsoft Journal ink point payload stride (28 bytes per point)
+    void pointFormat;
+    const stride = 28;
     if (ptCount <= 0 || ptCount > 50000 || pos + ptCount * stride > clean.length) {
       break;
     }
@@ -384,8 +387,9 @@ export async function importMsJournalInkBuffer(
           const imgBytes = readRasterBytes(ownerId);
           if (!imgBytes || (!isPngBytes(imgBytes) && !isJpegBytes(imgBytes))) return;
           const mime = isPngBytes(imgBytes) ? 'image/png' : 'image/jpeg';
+          const ext = mime === 'image/png' ? 'png' : 'jpg';
           const assetId = `ink-img-${crypto.randomUUID()}`;
-          pendingAssets.push(makeAssetRecord(assetId, mime, `${ownerId}.png`, imgBytes));
+          pendingAssets.push(makeAssetRecord(assetId, mime, `${ownerId}.${ext}`, imgBytes));
           imageBlocks.push({
             id: `ib-${crypto.randomUUID()}`,
             assetId,

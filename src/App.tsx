@@ -323,11 +323,33 @@ export function App() {
       }
     };
 
+    const onWindowBlur = () => {
+      if (spaceHeldRef.current) {
+        spaceHeldRef.current = false;
+        setActiveTool(previousToolRef.current);
+      }
+    };
+
+    const onFullscreenChange = () => {
+      if (!document.fullscreenElement && useAppStore.getState().focusMode) {
+        setFocusMode(false);
+        if (preFocusRef.current) {
+          setSidebarOpen(preFocusRef.current.sidebarOpen);
+          setZoom(preFocusRef.current.zoom);
+          preFocusRef.current = null;
+        }
+      }
+    };
+
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onWindowBlur);
+    document.addEventListener('fullscreenchange', onFullscreenChange);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onWindowBlur);
+      document.removeEventListener('fullscreenchange', onFullscreenChange);
     };
   }, [
     clearSelection,
@@ -336,6 +358,7 @@ export function App() {
     duplicateSelection,
     redo,
     setActiveTool,
+    setFocusMode,
     setNewNotebookOpen,
     setPageOverviewOpen,
     setSearchOpen,

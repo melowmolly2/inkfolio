@@ -582,6 +582,186 @@ describe('InkFolio engine', () => {
       expect(res.erasedIds).toHaveLength(10);
       expect(res.erasedIds).toEqual(expect.arrayContaining(digits.map((d) => d.id)));
     });
+
+    it('detects a short sharp zig-zag scratch-out (< 140px) over a short word', () => {
+      const shortWord: Stroke = {
+        ...existing,
+        id: 'short-word',
+        points: pts([
+          [110, 100],
+          [145, 100],
+          [180, 100],
+        ]),
+        bbox: computeBBox(
+          [
+            { x: 110, y: 100 },
+            { x: 180, y: 100 },
+          ],
+          8
+        ),
+      };
+
+      // 90px wide, 28px tall sharp zig-zag (\/\/\/) with majorAxis.reversals === 0
+      const shortZigZag = pts([
+        [102, 86],
+        [117, 114],
+        [132, 86],
+        [147, 114],
+        [162, 86],
+        [177, 114],
+        [192, 86],
+      ]);
+
+      const res = isScratchOutGesture(shortZigZag, [shortWord]);
+      expect(res.triggered).toBe(true);
+      expect(res.erasedIds).toContain('short-word');
+    });
+
+    it('uses PCA-oriented OBB for band enclosure so diagonal scratch-outs do not erase corner neighbors', () => {
+      // Target strokes laid out along a 45-degree diagonal from (100, 100) to (220, 220)
+      const diagTarget1: Stroke = {
+        ...existing,
+        id: 'diag-1',
+        points: pts([
+          [115, 110],
+          [125, 125],
+        ]),
+        bbox: computeBBox(
+          [
+            { x: 115, y: 110 },
+            { x: 125, y: 125 },
+          ],
+          8
+        ),
+      };
+      const diagTarget2: Stroke = {
+        ...existing,
+        id: 'diag-2',
+        points: pts([
+          [195, 190],
+          [205, 205],
+        ]),
+        bbox: computeBBox(
+          [
+            { x: 195, y: 190 },
+            { x: 205, y: 205 },
+          ],
+          8
+        ),
+      };
+      // Untouched neighbor sitting inside the AABB top-right corner (200, 110), far from the 45° band
+      const cornerNeighbor: Stroke = {
+        ...existing,
+        id: 'corner-neighbor',
+        points: pts([
+          [195, 108],
+          [208, 120],
+        ]),
+        bbox: computeBBox(
+          [
+            { x: 195, y: 108 },
+            { x: 208, y: 120 },
+          ],
+          8
+        ),
+      };
+
+      const diagScratch = pts([
+        [100, 100],
+        [220, 220],
+        [104, 108],
+        [216, 212],
+        [108, 100],
+        [222, 218],
+        [110, 112],
+      ]);
+
+      const res = isScratchOutGesture(diagScratch, [diagTarget1, diagTarget2, cornerNeighbor]);
+      expect(res.triggered).toBe(true);
+      expect(res.erasedIds).toEqual(expect.arrayContaining(['diag-1', 'diag-2']));
+      expect(res.erasedIds).not.toContain('corner-neighbor');
+    });
+
+    it('scales thresholds by zoom so small logical scribbles at 3x zoom still trigger', () => {
+      const zoomedTarget: Stroke = {
+        ...existing,
+        id: 'zoomed-target',
+        size: 1.5,
+        points: pts([
+          [100, 100],
+          [107, 100],
+          [114, 100],
+        ]),
+        bbox: computeBBox(
+          [
+            { x: 100, y: 100 },
+            { x: 114, y: 100 },
+          ],
+          4
+        ),
+      };
+
+      // In world units this scribble is only ~12x6px (pathLen ~52 < 65, diag ~13.4 < 16),
+      // so it does not trigger at 1x zoom, but at 3x zoom it is ~156 CSS px and triggers cleanly.
+      const smallWorldScribble = pts([
+        [101, 97],
+        [108, 103],
+        [102, 97],
+        [110, 103],
+        [103, 97],
+        [111, 103],
+        [104, 97],
+        [113, 103],
+        [105, 97],
+      ]);
+
+      expect(isScratchOutGesture(smallWorldScribble, [zoomedTarget], 'ballpoint', 1).triggered).toBe(
+        false
+      );
+      const resZoomed = isScratchOutGesture(smallWorldScribble, [zoomedTarget], 'ballpoint', 3);
+      expect(resZoomed.triggered).toBe(true);
+      expect(resZoomed.erasedIds).toContain('zoomed-target');
+    });
+
+    it('preserves fast wavy scratch-out detection even when the user pauses before lifting the pen', () => {
+      const longExisting: Stroke = {
+        ...existing,
+        id: 'pause-target',
+        points: pts([
+          [80, 100],
+          [280, 100],
+          [490, 100],
+        ]),
+        bbox: computeBBox(
+          [
+            { x: 80, y: 100 },
+            { x: 490, y: 100 },
+          ],
+          8
+        ),
+      };
+
+      const waveWithPause: StrokePoint[] = [];
+      const steps = 45;
+      for (let i = 0; i <= steps; i++) {
+        const frac = i / steps;
+        waveWithPause.push({
+          x: 70 + frac * 440,
+          y: 100 + Math.sin(frac * Math.PI * 9) * 18,
+          pressure: 0.5,
+          tiltX: 0,
+          tiltY: 0,
+          t: i * 10,
+        });
+      }
+      // Simulate 450ms stationary pause at the end before pointerup
+      const last = waveWithPause[waveWithPause.length - 1];
+      waveWithPause.push({ ...last, t: last.t + 450 });
+
+      const res = isScratchOutGesture(waveWithPause, [longExisting]);
+      expect(res.triggered).toBe(true);
+      expect(res.erasedIds).toContain('pause-target');
+    });
   });
 
   describe('detectInstantLassoGesture & isLeftMarginSwipe', () => {

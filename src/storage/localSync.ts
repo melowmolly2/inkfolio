@@ -86,14 +86,21 @@ export async function serializeNotebookPackage(notebook: Notebook): Promise<Seri
   };
 }
 
+function escapeYamlDoubleQuoted(value: string): string {
+  return value
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/\r?\n/g, ' ');
+}
+
 export function notebookToObsidianMarkdown(notebook: Notebook): string {
   const tagsYaml =
     notebook.tags.length > 0
-      ? `[${notebook.tags.map((t) => `"${t.replace(/"/g, '\\"')}"`).join(', ')}]`
+      ? `[${notebook.tags.map((t) => `"${escapeYamlDoubleQuoted(t)}"`).join(', ')}]`
       : '[]';
   const lines: string[] = [
     '---',
-    `title: "${notebook.title.replace(/"/g, '\\"')}"`,
+    `title: "${escapeYamlDoubleQuoted(notebook.title)}"`,
     `tags: ${tagsYaml}`,
     `updated: ${new Date(notebook.updatedAt).toISOString()}`,
     `pages: ${notebook.pages.length}`,
@@ -137,17 +144,45 @@ export async function syncNotebookToFolder(
   notebook: Notebook
 ): Promise<void> {
   const base = notebookBaseName(notebook);
+  const idSuffix = notebook.id.slice(0, 6);
   const pkg = await serializeNotebookPackage(notebook);
 
-  const jsonHandle = await dirHandle.getFileHandle(`${base}.inkfolio.json`, { create: true });
+  const jsonName = `${base}.inkfolio.json`;
+  const mdName = `${base}.md`;
+
+  const jsonHandle = await dirHandle.getFileHandle(jsonName, { create: true });
   const jsonWritable = await jsonHandle.createWritable();
   await jsonWritable.write(JSON.stringify(pkg, null, 2));
   await jsonWritable.close();
 
-  const mdHandle = await dirHandle.getFileHandle(`${base}.md`, { create: true });
+  const mdHandle = await dirHandle.getFileHandle(mdName, { create: true });
   const mdWritable = await mdHandle.createWritable();
   await mdWritable.write(notebookToObsidianMarkdown(notebook));
   await mdWritable.close();
+
+  // Remove stale renamed copies for the same notebook ID suffix
+  if (idSuffix) {
+    try {
+      const entries = (dirHandle as unknown as {
+        values: () => AsyncIterable<FileSystemHandle>;
+      }).values();
+      const staleNames: string[] = [];
+      for await (const entry of entries) {
+        if (entry.kind !== 'file') continue;
+        if (
+          (entry.name.endsWith(`-${idSuffix}.inkfolio.json`) && entry.name !== jsonName) ||
+          (entry.name.endsWith(`-${idSuffix}.md`) && entry.name !== mdName)
+        ) {
+          staleNames.push(entry.name);
+        }
+      }
+      for (const stale of staleNames) {
+        await dirHandle.removeEntry(stale).catch(() => {});
+      }
+    } catch {
+      // Directory iteration or removal unsupported
+    }
+  }
 }
 
 export async function restoreSerializedPackage(pkg: SerializedNotebookPackage): Promise<Notebook> {

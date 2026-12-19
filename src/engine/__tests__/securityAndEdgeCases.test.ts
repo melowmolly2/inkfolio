@@ -1,14 +1,23 @@
 import { describe, expect, it } from 'vitest';
 import DOMPurify from 'dompurify';
-import { importExcalidrawJson } from '../formats/excalidraw';
+import { notebookToObsidianMarkdown } from '../../storage/localSync';
+import { exportNotebookToExcalidrawJson, importExcalidrawJson } from '../formats/excalidraw';
 import { importInkMLString } from '../formats/inkml';
 import { parseMsJournalInkBlob } from '../formats/msJournalInk';
+import { importSvgString } from '../formats/svgImport';
 import { importXoppBuffer } from '../formats/xournalpp';
 import { isScratchOutGesture } from '../gestures';
 import { renderMarkdownWithMath } from '../markdownMath';
 import { recognizeShape } from '../shapeRecognition';
-import { buildStrokeOutline, computeBBox, splitStrokeByEraser } from '../strokeRenderer';
-import type { Stroke, StrokePoint } from '../../types/note';
+import { adaptInkColor } from '../smartColor';
+import {
+  buildStrokeOutline,
+  computeBBox,
+  computeShapeBBox,
+  hitTestStroke,
+  splitStrokeByEraser,
+} from '../strokeRenderer';
+import type { Notebook, Stroke, StrokePoint } from '../../types/note';
 
 describe('Security & Malformed Inputs / Edge Cases', () => {
   it('renderMarkdownWithMath preserves inline and display KaTeX math cleanly', () => {
@@ -88,5 +97,121 @@ describe('Security & Malformed Inputs / Edge Cases', () => {
 
     expect(isScratchOutGesture([], [onePointStroke])).toEqual({ triggered: false, erasedIds: [] });
     expect(isScratchOutGesture([singlePt], [onePointStroke])).toEqual({ triggered: false, erasedIds: [] });
+  });
+
+  it('renderMarkdownWithMath does not parse $ inside fenced or inline code as KaTeX', () => {
+    const md = 'Inline `echo $HOME and $USER` và block:\n```bash\necho $A + $B\n```\nToán thật: $x^2$';
+    const html = renderMarkdownWithMath(md);
+    expect(html).toContain('echo $HOME and $USER');
+    expect(html).toContain('echo $A + $B');
+    expect(html).toContain('katex');
+  });
+
+  it('adaptInkColor rejects invalid 3-char hex instead of producing NaN', () => {
+    expect(adaptInkColor('#ggg', true)).toBe('#ggg');
+    expect(adaptInkColor('#xyz', false)).toBe('#xyz');
+  });
+
+  it('hitTestStroke and computeShapeBBox respect ellipse rotation', () => {
+    // Horizontal ellipse rx=100, ry=20 rotated 90 degrees -> major axis becomes vertical
+    const shape = {
+      kind: 'ellipse' as const,
+      points: [],
+      cx: 200,
+      cy: 200,
+      rx: 100,
+      ry: 20,
+      rotation: Math.PI / 2,
+    };
+    const stroke: Stroke = {
+      id: 'rot-e',
+      tool: 'ballpoint',
+      color: '#18181b',
+      size: 3,
+      opacity: 1,
+      points: [],
+      shape,
+      bbox: computeShapeBBox(shape, 10),
+    };
+    // Top of rotated ellipse is at (200, 100); right side is at (220, 200), NOT (300, 200)
+    expect(hitTestStroke(stroke, 200, 100, 8)).toBe(true);
+    expect(hitTestStroke(stroke, 300, 200, 8)).toBe(false);
+  });
+
+  it('Excalidraw skips isDeleted elements on import and exports triangle shapes', () => {
+    const raw = JSON.stringify({
+      type: 'excalidraw',
+      version: 2,
+      elements: [
+        { id: '1', type: 'rectangle', x: 10, y: 10, width: 100, height: 50, isDeleted: true },
+        { id: '2', type: 'rectangle', x: 20, y: 20, width: 80, height: 40, isDeleted: false },
+      ],
+    });
+    const imported = importExcalidrawJson(raw, 'test.excalidraw');
+    expect(imported.pages[0].strokes).toHaveLength(1);
+
+    const triPts = [
+      { x: 100, y: 100 },
+      { x: 200, y: 100 },
+      { x: 150, y: 20 },
+    ];
+    const nb: Notebook = {
+      id: 'nb-tri',
+      title: 'Tri\\Test\n"Note"',
+      folderId: null,
+      tags: ['tag\\1', 'a"b'],
+      coverColor: '#2563eb',
+      defaultTemplate: 'blank',
+      defaultPageSize: 'a4',
+      starred: false,
+      createdAt: 0,
+      updatedAt: 0,
+      pages: [
+        {
+          id: 'p1',
+          width: 794,
+          height: 1123,
+          template: 'blank',
+          lineSpacing: 28,
+          strokes: [
+            {
+              id: 'tri-1',
+              tool: 'ballpoint',
+              color: '#18181b',
+              size: 3,
+              opacity: 1,
+              points: [],
+              shape: { kind: 'triangle', points: triPts },
+              bbox: computeBBox(triPts),
+            },
+          ],
+          textBlocks: [],
+          imageBlocks: [],
+        },
+      ],
+    };
+    const exported = JSON.parse(exportNotebookToExcalidrawJson(nb)) as {
+      elements: { type: string; points?: [number, number][] }[];
+    };
+    expect(exported.elements).toHaveLength(1);
+    expect(exported.elements[0].type).toBe('line');
+    expect(exported.elements[0].points).toHaveLength(4);
+
+    // Also verify YAML escaping for backslashes and newlines
+    const md = notebookToObsidianMarkdown(nb);
+    expect(md).toContain('title: "Tri\\\\Test \\"Note\\""');
+    expect(md).toContain('tags: ["tag\\\\1", "a\\"b"]');
+  });
+
+  it('importSvgString respects opacity=0 and negative-scale rect transforms', () => {
+    const svg = `<svg viewBox="0 0 200 200">
+      <rect x="10" y="10" width="50" height="50" opacity="0" stroke="#000" />
+      <g transform="translate(100, 100) scale(-1, -1)">
+        <rect x="0" y="0" width="40" height="30" stroke="#2563eb" />
+      </g>
+    </svg>`;
+    const nb = importSvgString(svg, 'edge.svg');
+    expect(nb.pages[0].strokes).toHaveLength(1);
+    expect(nb.pages[0].strokes[0].shape?.kind).toBe('rectangle');
   });
 });

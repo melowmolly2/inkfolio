@@ -249,6 +249,12 @@ interface StyleFrame {
   opacity: number;
 }
 
+function parseFiniteFloat(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw.trim() === '') return fallback;
+  const parsed = Number.parseFloat(raw);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
 /**
  * Import a standard vector `.svg` file into editable InkFolio strokes and text blocks.
  */
@@ -286,8 +292,8 @@ export function importSvgString(svgText: string, fileName = 'vector.svg'): Noteb
       transform: { tx: 0, ty: 0, sx: 1, sy: 1 },
       stroke: rootAttrs.stroke ?? '',
       fill: rootAttrs.fill ?? '#18181b',
-      strokeWidth: Number.parseFloat(rootAttrs['stroke-width'] ?? '2.5') || 2.5,
-      opacity: Number.parseFloat(rootAttrs.opacity ?? '1') || 1,
+      strokeWidth: parseFiniteFloat(rootAttrs['stroke-width'], 2.5),
+      opacity: parseFiniteFloat(rootAttrs.opacity, 1),
     },
   ];
 
@@ -316,8 +322,8 @@ export function importSvgString(svgText: string, fileName = 'vector.svg'): Noteb
       transform: parseTransform(attrs.transform, parent.transform),
       stroke: attrs.stroke ?? parent.stroke,
       fill: attrs.fill ?? parent.fill,
-      strokeWidth: Number.parseFloat(attrs['stroke-width'] ?? '') || parent.strokeWidth,
-      opacity: Number.parseFloat(attrs.opacity ?? '') || parent.opacity,
+      strokeWidth: parseFiniteFloat(attrs['stroke-width'], parent.strokeWidth),
+      opacity: parseFiniteFloat(attrs.opacity, parent.opacity),
     };
 
     const t = frame.transform;
@@ -328,7 +334,7 @@ export function importSvgString(svgText: string, fileName = 'vector.svg'): Noteb
     const fillHex = normalizeSvgColor(frame.fill, '');
     const resolvedColor = strokeHex || fillHex;
 
-    if (resolvedColor) {
+    if (resolvedColor && frame.opacity > 0) {
       if (tag === 'path' && attrs.d) {
         for (const sub of sampleSvgPath(attrs.d)) {
           if (sub.length === 0) continue;
@@ -367,13 +373,13 @@ export function importSvgString(svgText: string, fileName = 'vector.svg'): Noteb
           opacity: Math.max(0.1, Math.min(1, frame.opacity)),
         });
       } else if (tag === 'circle') {
-        const r = Math.abs((Number.parseFloat(attrs.r ?? '10') || 10) * t.sx);
+        const rawR = parseFiniteFloat(attrs.r, 10);
         rawStrokes.push({
           ellipse: {
-            cx: applyX(Number.parseFloat(attrs.cx ?? '0') || 0),
-            cy: applyY(Number.parseFloat(attrs.cy ?? '0') || 0),
-            rx: r,
-            ry: r,
+            cx: applyX(parseFiniteFloat(attrs.cx, 0)),
+            cy: applyY(parseFiniteFloat(attrs.cy, 0)),
+            rx: Math.abs(rawR * t.sx),
+            ry: Math.abs(rawR * t.sy),
           },
           color: resolvedColor,
           size: Math.max(1.2, frame.strokeWidth),
@@ -382,23 +388,31 @@ export function importSvgString(svgText: string, fileName = 'vector.svg'): Noteb
       } else if (tag === 'ellipse') {
         rawStrokes.push({
           ellipse: {
-            cx: applyX(Number.parseFloat(attrs.cx ?? '0') || 0),
-            cy: applyY(Number.parseFloat(attrs.cy ?? '0') || 0),
-            rx: Math.abs((Number.parseFloat(attrs.rx ?? '10') || 10) * t.sx),
-            ry: Math.abs((Number.parseFloat(attrs.ry ?? '10') || 10) * t.sy),
+            cx: applyX(parseFiniteFloat(attrs.cx, 0)),
+            cy: applyY(parseFiniteFloat(attrs.cy, 0)),
+            rx: Math.abs(parseFiniteFloat(attrs.rx, 10) * t.sx),
+            ry: Math.abs(parseFiniteFloat(attrs.ry, 10) * t.sy),
           },
           color: resolvedColor,
           size: Math.max(1.2, frame.strokeWidth),
           opacity: Math.max(0.1, Math.min(1, frame.opacity)),
         });
       } else if (tag === 'rect') {
-        const rw = (Number.parseFloat(attrs.width ?? '0') || 0) * t.sx;
-        const rh = (Number.parseFloat(attrs.height ?? '0') || 0) * t.sy;
+        const rawX = parseFiniteFloat(attrs.x, 0);
+        const rawY = parseFiniteFloat(attrs.y, 0);
+        const rawW = parseFiniteFloat(attrs.width, 0);
+        const rawH = parseFiniteFloat(attrs.height, 0);
+        const x1 = applyX(rawX);
+        const x2 = applyX(rawX + rawW);
+        const y1 = applyY(rawY);
+        const y2 = applyY(rawY + rawH);
+        const rw = Math.abs(x2 - x1);
+        const rh = Math.abs(y2 - y1);
         if (rw > 0 && rh > 0) {
           rawStrokes.push({
             rect: {
-              x: applyX(Number.parseFloat(attrs.x ?? '0') || 0),
-              y: applyY(Number.parseFloat(attrs.y ?? '0') || 0),
+              x: Math.min(x1, x2),
+              y: Math.min(y1, y2),
               w: rw,
               h: rh,
             },

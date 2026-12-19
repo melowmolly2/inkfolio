@@ -50,11 +50,25 @@ function readSyncConfig() {
   }
 }
 
+function writeFileAtomic(filePath, content) {
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    fs.writeFileSync(tmpPath, content, 'utf8');
+    fs.renameSync(tmpPath, filePath);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      // Ignore cleanup error
+    }
+    throw err;
+  }
+}
+
 function writeSyncConfig(syncDir) {
-  fs.writeFileSync(
+  writeFileAtomic(
     SYNC_CONFIG_PATH,
-    JSON.stringify({ syncDir: syncDir || null }, null, 2),
-    'utf8'
+    JSON.stringify({ syncDir: syncDir || null }, null, 2)
   );
 }
 
@@ -252,10 +266,32 @@ async function handleApiRequest(req, res, urlPath) {
       const jsonContent = typeof body?.jsonContent === 'string' ? body.jsonContent : '';
       const mdContent = typeof body?.mdContent === 'string' ? body.mdContent : '';
 
-      const jsonPath = path.join(cfg.syncDir, `${baseName}.inkfolio.json`);
-      const mdPath = path.join(cfg.syncDir, `${baseName}.md`);
-      fs.writeFileSync(jsonPath, jsonContent, 'utf8');
-      fs.writeFileSync(mdPath, mdContent, 'utf8');
+      const jsonName = `${baseName}.inkfolio.json`;
+      const mdName = `${baseName}.md`;
+      const jsonPath = path.join(cfg.syncDir, jsonName);
+      const mdPath = path.join(cfg.syncDir, mdName);
+      writeFileAtomic(jsonPath, jsonContent);
+      writeFileAtomic(mdPath, mdContent);
+
+      // Remove stale renamed copies sharing the same notebook ID suffix (-<id6>)
+      const suffixMatch = baseName.match(/-([a-zA-Z0-9_-]{4,12})$/);
+      if (suffixMatch) {
+        const idSuffix = suffixMatch[1];
+        try {
+          const entries = fs.readdirSync(cfg.syncDir, { withFileTypes: true });
+          for (const entry of entries) {
+            if (!entry.isFile()) continue;
+            if (
+              (entry.name.endsWith(`-${idSuffix}.inkfolio.json`) && entry.name !== jsonName) ||
+              (entry.name.endsWith(`-${idSuffix}.md`) && entry.name !== mdName)
+            ) {
+              fs.unlinkSync(path.join(cfg.syncDir, entry.name));
+            }
+          }
+        } catch {
+          // Ignore cleanup failure
+        }
+      }
 
       sendJson(res, 200, { ok: true, syncDir: cfg.syncDir });
     } catch (err) {

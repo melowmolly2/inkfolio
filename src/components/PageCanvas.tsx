@@ -123,7 +123,7 @@ function ImageBlockOverlay({
   isSelected: boolean;
   interactive: boolean;
 }) {
-  const { updateImageBlock, deleteImageBlock } = useAppStore();
+  const { updateImageBlock, deleteImageBlock, snapshotHistory } = useAppStore();
 
   const handleDrag = (e: React.PointerEvent) => {
     if (!interactive) return;
@@ -133,26 +133,37 @@ function ImageBlockOverlay({
     const sy = e.clientY;
     const ox = block.x;
     const oy = block.y;
+    let snapshotted = false;
     const onMove = (mv: PointerEvent) => {
+      const dx = (mv.clientX - sx) / zoom;
+      const dy = (mv.clientY - sy) / zoom;
+      if (!snapshotted && (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5)) {
+        snapshotHistory();
+        snapshotted = true;
+      }
       updateImageBlock(
         pageId,
         block.id,
-        { x: Math.max(0, ox + (mv.clientX - sx) / zoom), y: Math.max(0, oy + (mv.clientY - sy) / zoom) },
+        { x: Math.max(0, ox + dx), y: Math.max(0, oy + dy) },
         false
       );
     };
     const onUp = (up: PointerEvent) => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
-      updateImageBlock(
-        pageId,
-        block.id,
-        { x: Math.max(0, ox + (up.clientX - sx) / zoom), y: Math.max(0, oy + (up.clientY - sy) / zoom) },
-        true
-      );
+      window.removeEventListener('pointercancel', onUp);
+      if (snapshotted) {
+        updateImageBlock(
+          pageId,
+          block.id,
+          { x: Math.max(0, ox + (up.clientX - sx) / zoom), y: Math.max(0, oy + (up.clientY - sy) / zoom) },
+          false
+        );
+      }
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   };
 
   const handleResize = (e: React.PointerEvent) => {
@@ -163,6 +174,7 @@ function ImageBlockOverlay({
     const ow = block.width;
     const oh = block.height;
     const ratio = ow / Math.max(1, oh);
+    let snapshotted = false;
 
     const computeSize = (clientX: number, clientY: number, shiftKey: boolean) => {
       const dx = (clientX - sx) / zoom;
@@ -184,15 +196,23 @@ function ImageBlockOverlay({
     };
 
     const onMove = (mv: PointerEvent) => {
+      if (!snapshotted && (Math.abs(mv.clientX - sx) > 0.5 || Math.abs(mv.clientY - sy) > 0.5)) {
+        snapshotHistory();
+        snapshotted = true;
+      }
       updateImageBlock(pageId, block.id, computeSize(mv.clientX, mv.clientY, mv.shiftKey), false);
     };
     const onUp = (up: PointerEvent) => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
-      updateImageBlock(pageId, block.id, computeSize(up.clientX, up.clientY, up.shiftKey), true);
+      window.removeEventListener('pointercancel', onUp);
+      if (snapshotted) {
+        updateImageBlock(pageId, block.id, computeSize(up.clientX, up.clientY, up.shiftKey), false);
+      }
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   };
 
   return (
@@ -526,6 +546,7 @@ export const PageCanvas = memo(function PageCanvas({
     ctx.restore();
 
     let cancelled = false;
+    const abortController = new AbortController();
     if (page.pdfAssetId && page.pdfPageIndex) {
       const pdfCanvas = document.createElement('canvas');
       pdfCanvas.width = canvas.width;
@@ -536,7 +557,8 @@ export const PageCanvas = memo(function PageCanvas({
         pdfCanvas,
         page.width,
         scale,
-        () => cancelled
+        () => cancelled,
+        abortController.signal
       )
         .then(() => {
           if (cancelled) return;
@@ -554,6 +576,7 @@ export const PageCanvas = memo(function PageCanvas({
 
     return () => {
       cancelled = true;
+      abortController.abort();
     };
   }, [isVisible, page.width, page.height, page.template, page.lineSpacing, page.pdfAssetId, page.pdfPageIndex, themeId, darkMode, getPixelScale]);
 
@@ -1468,7 +1491,7 @@ export const PageCanvas = memo(function PageCanvas({
 
       // Scratch-out gesture check (MS Journal signature feature)
       if (scratchOutEnabled && !snappedShape && !lockedRulerEdge) {
-        const scratch = isScratchOutGesture(points, page.strokes, tool);
+        const scratch = isScratchOutGesture(points, page.strokes, tool, zoom);
         if (scratch.triggered) {
           clearActiveOverlay();
           eraseStrokesByIds(page.id, scratch.erasedIds);
@@ -1690,10 +1713,12 @@ export const PageCanvas = memo(function PageCanvas({
     const onUp = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
     };
 
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   };
 
   const handleSelectionScalePointerDown = (e: React.PointerEvent) => {
@@ -1738,10 +1763,12 @@ export const PageCanvas = memo(function PageCanvas({
     const onUp = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
     };
 
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   };
 
   const handleAddSpaceDragPointerDown = (e: React.PointerEvent) => {
@@ -1804,10 +1831,12 @@ export const PageCanvas = memo(function PageCanvas({
     const onUp = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
     };
 
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   };
 
   const cursorClass =

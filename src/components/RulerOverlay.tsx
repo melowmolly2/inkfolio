@@ -89,9 +89,11 @@ export function RulerOverlay({ zoom, pageWidth, pageHeight }: Props) {
       dragRef.current = null;
       window.removeEventListener('pointermove', onWinMove);
       window.removeEventListener('pointerup', onWinUp);
+      window.removeEventListener('pointercancel', onWinUp);
     };
     window.addEventListener('pointermove', onWinMove);
     window.addEventListener('pointerup', onWinUp);
+    window.addEventListener('pointercancel', onWinUp);
   };
 
   const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {

@@ -80,10 +80,16 @@ export function parseBinaryPlist(data: Uint8Array): PlistValue {
   const topObject = Number(view.getBigUint64(trailerOffset + 16, false));
   const offsetTableOffset = Number(view.getBigUint64(trailerOffset + 24, false));
 
+  const MAX_BPLIST_OBJECTS = 500_000;
   if (
     offsetSize === 0 ||
+    offsetSize > 8 ||
     objectRefSize === 0 ||
+    objectRefSize > 8 ||
     numObjects <= 0 ||
+    numObjects > MAX_BPLIST_OBJECTS ||
+    offsetTableOffset < 8 ||
+    offsetTableOffset > trailerOffset ||
     offsetTableOffset + numObjects * offsetSize > trailerOffset
   ) {
     throw new Error('Bảng offset bplist không hợp lệ.');
@@ -98,12 +104,22 @@ export function parseBinaryPlist(data: Uint8Array): PlistValue {
   const visiting = new Set<number>();
 
   const readSizedInt = (pos: number): { value: number; nextPos: number } => {
+    if (pos < 8 || pos >= offsetTableOffset) {
+      throw new Error(`Integer marker out of bounds at ${pos}`);
+    }
     const marker = data[pos];
     if ((marker & 0xf0) !== 0x10) {
       throw new Error(`Expected integer length marker at ${pos}`);
     }
-    const byteCount = 1 << (marker & 0x0f);
+    const sizeExp = marker & 0x0f;
+    if (sizeExp > 3) {
+      throw new Error(`Unsupported integer byte width 2^${sizeExp} at ${pos}`);
+    }
+    const byteCount = 1 << sizeExp;
     const start = pos + 1;
+    if (start + byteCount > offsetTableOffset) {
+      throw new Error(`Integer length overflows bplist data at ${pos}`);
+    }
     let value: number;
     if (byteCount === 8) {
       value = Number(view.getBigInt64(start, false));
@@ -118,6 +134,9 @@ export function parseBinaryPlist(data: Uint8Array): PlistValue {
       return { len: lowNibble, dataPos: afterMarkerPos };
     }
     const { value, nextPos } = readSizedInt(afterMarkerPos);
+    if (!Number.isSafeInteger(value) || value < 0) {
+      throw new Error(`Invalid bplist length ${value}`);
+    }
     return { len: value, dataPos: nextPos };
   };
 

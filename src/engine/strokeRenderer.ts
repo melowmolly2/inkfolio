@@ -30,11 +30,16 @@ export function computeShapeBBox(shape: ShapeData, padding = 10): BBox {
     const cy = shape.cy ?? 0;
     const rx = shape.rx ?? 10;
     const ry = shape.ry ?? rx;
+    const rot = shape.rotation ?? 0;
+    const cos = Math.cos(rot);
+    const sin = Math.sin(rot);
+    const halfW = rot !== 0 ? Math.hypot(rx * cos, ry * sin) : rx;
+    const halfH = rot !== 0 ? Math.hypot(rx * sin, ry * cos) : ry;
     return {
-      minX: cx - rx - padding,
-      minY: cy - ry - padding,
-      maxX: cx + rx + padding,
-      maxY: cy + ry + padding,
+      minX: cx - halfW - padding,
+      minY: cy - halfH - padding,
+      maxX: cx + halfW + padding,
+      maxY: cy + halfH + padding,
     };
   }
   return computeBBox(shape.points, padding);
@@ -351,7 +356,14 @@ export function hitTestStroke(stroke: Stroke, x: number, y: number, radius = 10)
       const cy = s.cy ?? 0;
       const rx = Math.max(1, s.rx ?? 1);
       const ry = Math.max(1, s.ry ?? rx);
-      const norm = Math.hypot((x - cx) / rx, (y - cy) / ry);
+      const dx = x - cx;
+      const dy = y - cy;
+      const rot = s.rotation ?? 0;
+      const cos = rot !== 0 ? Math.cos(-rot) : 1;
+      const sin = rot !== 0 ? Math.sin(-rot) : 0;
+      const lx = dx * cos - dy * sin;
+      const ly = dx * sin + dy * cos;
+      const norm = Math.hypot(lx / rx, ly / ry);
       const avgR = (rx + ry) / 2;
       return Math.abs(norm - 1) * avgR <= pad;
     }

@@ -176,13 +176,20 @@ function PageOverviewModalContent() {
                           const col =
                             s.tool === 'highlighter' ? s.color : adaptInkColor(s.color, darkMode);
                           if (s.shape?.kind === 'circle' || s.shape?.kind === 'ellipse') {
+                            const cx = s.shape.cx ?? 0;
+                            const cy = s.shape.cy ?? 0;
                             return (
                               <ellipse
                                 key={s.id}
-                                cx={s.shape.cx ?? 0}
-                                cy={s.shape.cy ?? 0}
+                                cx={cx}
+                                cy={cy}
                                 rx={s.shape.rx ?? 10}
                                 ry={s.shape.ry ?? 10}
+                                transform={
+                                  s.shape.rotation
+                                    ? `rotate(${((s.shape.rotation * 180) / Math.PI).toFixed(2)} ${cx} ${cy})`
+                                    : undefined
+                                }
                                 fill="none"
                                 stroke={col}
                                 strokeWidth={Math.max(2, s.size)}

@@ -31,7 +31,7 @@ export function TextBlockItem({
   initialEditing = false,
   interactive = true,
 }: Props) {
-  const { updateTextBlock, deleteTextBlock } = useAppStore();
+  const { updateTextBlock, deleteTextBlock, snapshotHistory } = useAppStore();
   const [editing, setEditing] = useState(initialEditing);
   const [draft, setDraft] = useState(block.content);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -69,23 +69,30 @@ export function TextBlockItem({
     const startY = e.clientY;
     const origX = block.x;
     const origY = block.y;
+    let snapshotted = false;
 
     const onMove = (mv: PointerEvent) => {
       const dx = (mv.clientX - startX) / zoom;
       const dy = (mv.clientY - startY) / zoom;
+      if (!snapshotted && (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5)) {
+        snapshotHistory();
+        snapshotted = true;
+      }
       updateTextBlock(pageId, block.id, { x: Math.max(8, origX + dx), y: Math.max(8, origY + dy) }, false);
     };
     const onUp = (up: PointerEvent) => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
-      const dx = (up.clientX - startX) / zoom;
-      const dy = (up.clientY - startY) / zoom;
-      if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
-        updateTextBlock(pageId, block.id, { x: Math.max(8, origX + dx), y: Math.max(8, origY + dy) }, true);
+      window.removeEventListener('pointercancel', onUp);
+      if (snapshotted) {
+        const dx = (up.clientX - startX) / zoom;
+        const dy = (up.clientY - startY) / zoom;
+        updateTextBlock(pageId, block.id, { x: Math.max(8, origX + dx), y: Math.max(8, origY + dy) }, false);
       }
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   };
 
   const handleResizePointerDown = (e: React.PointerEvent) => {
@@ -94,10 +101,15 @@ export function TextBlockItem({
     const startY = e.clientY;
     const origW = block.width;
     const origH = block.height;
+    let snapshotted = false;
 
     const onMove = (mv: PointerEvent) => {
       const dw = (mv.clientX - startX) / zoom;
       const dh = (mv.clientY - startY) / zoom;
+      if (!snapshotted && (Math.abs(dw) > 0.5 || Math.abs(dh) > 0.5)) {
+        snapshotHistory();
+        snapshotted = true;
+      }
       updateTextBlock(
         pageId,
         block.id,
@@ -111,20 +123,24 @@ export function TextBlockItem({
     const onUp = (up: PointerEvent) => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
-      const dw = (up.clientX - startX) / zoom;
-      const dh = (up.clientY - startY) / zoom;
-      updateTextBlock(
-        pageId,
-        block.id,
-        {
-          width: Math.max(150, origW + dw),
-          height: Math.max(54, origH + dh),
-        },
-        true
-      );
+      window.removeEventListener('pointercancel', onUp);
+      if (snapshotted) {
+        const dw = (up.clientX - startX) / zoom;
+        const dh = (up.clientY - startY) / zoom;
+        updateTextBlock(
+          pageId,
+          block.id,
+          {
+            width: Math.max(150, origW + dw),
+            height: Math.max(54, origH + dh),
+          },
+          false
+        );
+      }
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   };
 
   const insertSnippet = (snippet: string) => {

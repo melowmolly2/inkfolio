@@ -18,6 +18,7 @@ interface ExcalidrawElement {
   text?: string;
   fontSize?: number;
   endArrowhead?: string | null;
+  isDeleted?: boolean;
 }
 
 interface ExcalidrawDocument {
@@ -103,6 +104,29 @@ export function exportNotebookToExcalidrawJson(notebook: Notebook, pageOnly?: Pa
               opacity
             )
           );
+          continue;
+        }
+        if (sh.kind === 'triangle' && sh.points.length >= 3) {
+          const p0 = sh.points[0];
+          const rel: [number, number][] = sh.points.map((p) => [p.x - p0.x, p.y - p0.y]);
+          rel.push([0, 0]);
+          const xs = rel.map((p) => p[0]);
+          const ys = rel.map((p) => p[1]);
+          elements.push({
+            ...makeBaseElement(
+              s.id,
+              'line',
+              p0.x,
+              p0.y + yOffset,
+              Math.max(4, Math.max(...xs) - Math.min(...xs)),
+              Math.max(4, Math.max(...ys) - Math.min(...ys)),
+              s.color,
+              strokeWidth,
+              opacity
+            ),
+            points: rel,
+            endArrowhead: null,
+          });
           continue;
         }
         if ((sh.kind === 'line' || sh.kind === 'arrow') && sh.points.length >= 2) {
@@ -198,13 +222,15 @@ export function importExcalidrawJson(rawJson: string, filename: string): Noteboo
     throw new Error('Tệp không phải định dạng Excalidraw hợp lệ');
   }
 
+  const activeElements = parsed.elements.filter((el) => !el.isDeleted);
+
   // Compute bounding box to normalize negative/large scene coordinates onto InkFolio page
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
   let maxY = -Infinity;
 
-  for (const el of parsed.elements) {
+  for (const el of activeElements) {
     if (typeof el.x !== 'number' || typeof el.y !== 'number') continue;
     minX = Math.min(minX, el.x);
     minY = Math.min(minY, el.y);
@@ -230,7 +256,7 @@ export function importExcalidrawJson(rawJson: string, filename: string): Noteboo
   const textBlocks: TextBlock[] = [];
   const t0 = Date.now();
 
-  for (const el of parsed.elements) {
+  for (const el of activeElements) {
     const color =
       el.strokeColor && el.strokeColor !== 'transparent' ? el.strokeColor : '#18181b';
     const opacity =

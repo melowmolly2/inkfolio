@@ -10,11 +10,25 @@ import { marked } from 'marked';
 export function renderMarkdownWithMath(raw: string): string {
   if (!raw) return '';
 
+  const codeTokens: { token: string; raw: string }[] = [];
   const mathTokens: { token: string; expr: string; display: boolean }[] = [];
   let idx = 0;
 
+  // 0. Protect fenced code blocks and inline code spans so $ inside code is never parsed as math
+  let working = raw.replace(/(^|\n)(```|~~~)[\s\S]*?\n\2[ \t]*(?=\n|$)/g, (match) => {
+    const token = `INKFOLIOCODEBLOCK${idx++}ENDTOKEN`;
+    codeTokens.push({ token, raw: match });
+    return token;
+  });
+
+  working = working.replace(/(`+)([^\n`]+?)\1/g, (match) => {
+    const token = `INKFOLIOCODEINLINE${idx++}ENDTOKEN`;
+    codeTokens.push({ token, raw: match });
+    return token;
+  });
+
   // 1. Extract display math $$...$$
-  let working = raw.replace(/\$\$([\s\S]+?)\$\$/g, (_match, expr: string) => {
+  working = working.replace(/\$\$([\s\S]+?)\$\$/g, (_match, expr: string) => {
     const token = `INKFOLIOMATHBLOCK${idx++}ENDTOKEN`;
     mathTokens.push({ token, expr: expr.trim(), display: true });
     return `\n\n${token}\n\n`;
@@ -26,6 +40,12 @@ export function renderMarkdownWithMath(raw: string): string {
     mathTokens.push({ token, expr: expr.trim(), display: false });
     return token;
   });
+
+  // Restore code spans/blocks before Marked parses Markdown
+  for (let i = codeTokens.length - 1; i >= 0; i--) {
+    const item = codeTokens[i];
+    working = working.replaceAll(item.token, () => item.raw);
+  }
 
   const parsedHtml = marked.parse(working, {
     breaks: true,

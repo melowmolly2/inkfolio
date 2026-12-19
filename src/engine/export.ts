@@ -231,6 +231,28 @@ export async function exportPageToSVG(
     }
   }
 
+  if (page.pdfAssetId && page.pdfPageIndex && typeof document !== 'undefined') {
+    try {
+      const pdfCanvas = document.createElement('canvas');
+      pdfCanvas.width = Math.round(page.width * 2);
+      pdfCanvas.height = Math.round(page.height * 2);
+      await renderPdfPageToCanvas(
+        page.pdfAssetId,
+        page.pdfPageIndex,
+        pdfCanvas,
+        page.width,
+        2,
+        () => false
+      );
+      const pdfDataUrl = pdfCanvas.toDataURL('image/png');
+      elements.push(
+        `<image href="${pdfDataUrl}" x="0" y="0" width="${page.width}" height="${page.height}" preserveAspectRatio="none" />`
+      );
+    } catch {
+      // Skip PDF background if rendering unavailable
+    }
+  }
+
   for (const ib of page.imageBlocks) {
     const asset = await getAsset(ib.assetId);
     if (!asset) continue;
@@ -248,8 +270,13 @@ export async function exportPageToSVG(
       const s = stroke.shape;
       const sw = Math.max(1.2, stroke.size * 0.72);
       if (s.kind === 'circle' || s.kind === 'ellipse') {
+        const cx = s.cx ?? 0;
+        const cy = s.cy ?? 0;
+        const rotAttr = s.rotation
+          ? ` transform="rotate(${((s.rotation * 180) / Math.PI).toFixed(2)} ${cx} ${cy})"`
+          : '';
         elements.push(
-          `<ellipse cx="${s.cx ?? 0}" cy="${s.cy ?? 0}" rx="${s.rx ?? 10}" ry="${s.ry ?? 10}" fill="none" stroke="${color}" stroke-width="${sw}" opacity="${opacity}" />`
+          `<ellipse cx="${cx}" cy="${cy}" rx="${s.rx ?? 10}" ry="${s.ry ?? 10}"${rotAttr} fill="none" stroke="${color}" stroke-width="${sw}" opacity="${opacity}" />`
         );
       } else if (s.kind === 'rectangle' || s.kind === 'triangle') {
         const ptsAttr = s.points.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
@@ -288,11 +315,30 @@ export async function exportPageToSVG(
 
   for (const tb of page.textBlocks) {
     const col = adaptInkColor(tb.color, darkMode);
-    const lines = tb.content.split('\n');
+    const maxCharsPerLine = Math.max(12, Math.floor((tb.width - 16) / (tb.fontSize * 0.58)));
+    const wrappedLines: string[] = [];
+    for (const para of tb.content.split('\n')) {
+      if (!para) {
+        wrappedLines.push('');
+        continue;
+      }
+      const words = para.split(/\s+/);
+      let cur = '';
+      for (const word of words) {
+        const candidate = cur ? `${cur} ${word}` : word;
+        if (candidate.length > maxCharsPerLine && cur) {
+          wrappedLines.push(cur);
+          cur = word;
+        } else {
+          cur = candidate;
+        }
+      }
+      if (cur) wrappedLines.push(cur);
+    }
     elements.push(
       `<rect x="${tb.x}" y="${tb.y}" width="${tb.width}" height="${tb.height}" rx="8" fill="${tb.bgColor}" />`
     );
-    lines.forEach((ln, idx) => {
+    wrappedLines.forEach((ln, idx) => {
       const y = tb.y + 18 + idx * tb.fontSize * 1.4;
       const svgFont =
         tb.fontFamily === 'mono'

@@ -15,11 +15,16 @@ export async function getPdfDocument(assetId: string): Promise<PDFDocumentProxy>
   if (cached) return cached;
 
   const promise = (async () => {
-    const asset = await getAsset(assetId);
-    if (!asset) throw new Error(`Không tìm thấy dữ liệu PDF (${assetId})`);
-    const buffer = await asset.blob.arrayBuffer();
-    const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(buffer) });
-    return loadingTask.promise;
+    try {
+      const asset = await getAsset(assetId);
+      if (!asset) throw new Error(`Không tìm thấy dữ liệu PDF (${assetId})`);
+      const buffer = await asset.blob.arrayBuffer();
+      const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(buffer) });
+      return await loadingTask.promise;
+    } catch (err) {
+      pdfDocCache.delete(assetId);
+      throw err;
+    }
   })();
 
   pdfDocCache.set(assetId, promise);
@@ -70,13 +75,15 @@ export async function renderPdfPageToCanvas(
   canvas: HTMLCanvasElement,
   logicalWidth: number,
   scaleFactor: number,
-  isCancelled: () => boolean
+  isCancelled: () => boolean,
+  signal?: AbortSignal
 ): Promise<void> {
+  const aborted = () => Boolean(signal?.aborted) || isCancelled();
   const doc = await getPdfDocument(assetId);
-  if (isCancelled()) return;
+  if (aborted()) return;
 
   const pdfPage = await doc.getPage(pageIndex);
-  if (isCancelled()) return;
+  if (aborted()) return;
 
   const baseVp = pdfPage.getViewport({ scale: 1 });
   const viewport = pdfPage.getViewport({
@@ -92,11 +99,28 @@ export async function renderPdfPageToCanvas(
     canvas,
   });
 
+  const onAbort = () => {
+    try {
+      renderTask.cancel();
+    } catch {
+      // Ignore cancellation race
+    }
+  };
+  if (signal) {
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    signal.addEventListener('abort', onAbort, { once: true });
+  }
+
   try {
     await renderTask.promise;
   } catch (err) {
     if ((err as { name?: string })?.name !== 'RenderingCancelledException') {
       throw err;
     }
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
   }
 }
