@@ -28,6 +28,9 @@ import {
 import { APP_THEMES, getTheme } from '../engine/themes';
 import { getAsset, saveAsset } from '../storage/db';
 import { useAppStore } from '../store/useAppStore';
+import type { AudioRecording } from '../types/note';
+
+const EMPTY_AUDIO_RECORDINGS: AudioRecording[] = [];
 
 export function TopBar({
   onFitWidth,
@@ -81,7 +84,7 @@ export function TopBar({
         activeNbCoverColor: nb?.coverColor ?? null,
         activeNbTags: nb?.tags ?? null,
         activePageId: page?.id ?? null,
-        activePageAudio: page?.audioRecordings ?? [],
+        activePageAudio: page?.audioRecordings ?? EMPTY_AUDIO_RECORDINGS,
         canUndo: Boolean(stack && stack.past.length > 0),
         canRedo: Boolean(stack && stack.future.length > 0),
         sidebarOpen: s.sidebarOpen,
