@@ -535,6 +535,9 @@ export const useAppStore = create<AppState>((set, get) => {
         savedInstantLasso,
         savedShape,
         savedPresets,
+        savedActiveTool,
+        savedToolConfigs,
+        savedEraserMode,
         savedFolders,
         savedNotebooks,
         savedActiveId,
@@ -548,6 +551,9 @@ export const useAppStore = create<AppState>((set, get) => {
         getMeta<boolean>('instantLassoEnabled'),
         getMeta<boolean>('holdToShapeEnabled'),
         getMeta<PenPreset[]>('penPresets'),
+        getMeta<ActiveTool>('activeTool'),
+        getMeta<Partial<Record<PenTool, Partial<ToolConfig>>>>('toolConfigs'),
+        getMeta<EraserMode>('eraserMode'),
         getAllFolders(),
         getAllNotebooks(),
         getMeta<string>('activeNotebookId'),
@@ -589,12 +595,39 @@ export const useAppStore = create<AppState>((set, get) => {
       const themeId: ThemeId = savedTheme ?? (savedDark ? 'dark' : 'light');
       const dark = applyThemeDom(themeId);
 
+      const validTools: ActiveTool[] = [
+        'ballpoint',
+        'fountain',
+        'pencil',
+        'highlighter',
+        'eraser',
+        'lasso',
+        'text',
+        'laser',
+      ];
+      const restoredTool: ActiveTool =
+        savedActiveTool && validTools.includes(savedActiveTool) ? savedActiveTool : 'ballpoint';
+
+      const restoredToolConfigs: Record<PenTool, ToolConfig> = {
+        ballpoint: { ...DEFAULT_TOOL_CONFIGS.ballpoint, ...savedToolConfigs?.ballpoint },
+        fountain: { ...DEFAULT_TOOL_CONFIGS.fountain, ...savedToolConfigs?.fountain },
+        pencil: { ...DEFAULT_TOOL_CONFIGS.pencil, ...savedToolConfigs?.pencil },
+        highlighter: { ...DEFAULT_TOOL_CONFIGS.highlighter, ...savedToolConfigs?.highlighter },
+      };
+
+      const validEraserModes: EraserMode[] = ['stroke', 'partial', 'highlighter'];
+      const restoredEraserMode: EraserMode =
+        savedEraserMode && validEraserModes.includes(savedEraserMode) ? savedEraserMode : 'stroke';
+
       set({
         initialized: true,
         folders,
         notebooks,
         activeNotebookId: activeNb?.id ?? null,
         activePageId: activeNb?.pages[0]?.id ?? null,
+        activeTool: restoredTool,
+        toolConfigs: restoredToolConfigs,
+        eraserMode: restoredEraserMode,
         themeId,
         darkMode: dark,
         palmRejection: savedPalm ?? true,
@@ -613,31 +646,41 @@ export const useAppStore = create<AppState>((set, get) => {
       }
     },
 
-    setActiveTool: (tool) => set({ activeTool: tool, selection: tool === 'lasso' ? get().selection : null }),
+    setActiveTool: (tool) => {
+      set({ activeTool: tool, selection: tool === 'lasso' ? get().selection : null });
+      if (tool !== 'pan') {
+        void setMeta('activeTool', tool);
+      }
+    },
 
-    updateToolConfig: (tool, patch) =>
-      set((s) => ({
-        toolConfigs: {
-          ...s.toolConfigs,
-          [tool]: { ...s.toolConfigs[tool], ...patch },
-        },
-      })),
+    updateToolConfig: (tool, patch) => {
+      const prev = get().toolConfigs;
+      const nextToolConfigs: Record<PenTool, ToolConfig> = {
+        ...prev,
+        [tool]: { ...prev[tool], ...patch },
+      };
+      set({ toolConfigs: nextToolConfigs });
+      void setMeta('toolConfigs', nextToolConfigs);
+    },
 
     applyPenPreset: (id) => {
       const preset = get().penPresets.find((p) => p.id === id);
       if (!preset) return;
-      set((s) => ({
+      const nextToolConfigs: Record<PenTool, ToolConfig> = {
+        ...get().toolConfigs,
+        [preset.tool]: {
+          color: preset.color,
+          size: preset.size,
+          opacity: preset.opacity,
+        },
+      };
+      set({
         activeTool: preset.tool,
         selection: null,
-        toolConfigs: {
-          ...s.toolConfigs,
-          [preset.tool]: {
-            color: preset.color,
-            size: preset.size,
-            opacity: preset.opacity,
-          },
-        },
-      }));
+        toolConfigs: nextToolConfigs,
+      });
+      void setMeta('activeTool', preset.tool);
+      void setMeta('toolConfigs', nextToolConfigs);
     },
 
     saveCurrentAsPreset: (name) => {
@@ -689,7 +732,10 @@ export const useAppStore = create<AppState>((set, get) => {
         ruler: { ...s.ruler, ...patch },
       })),
 
-    setEraserMode: (mode) => set({ eraserMode: mode }),
+    setEraserMode: (mode) => {
+      set({ eraserMode: mode });
+      void setMeta('eraserMode', mode);
+    },
 
     togglePalmRejection: () => {
       const next = !get().palmRejection;

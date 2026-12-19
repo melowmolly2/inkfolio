@@ -513,4 +513,49 @@ describe('useAppStore', () => {
     expect(useAppStore.getState().instantLassoEnabled).toBe(false);
     expect(memStore.meta.get('instantLassoEnabled')).toBe(false);
   });
+
+  it('persists and restores activeTool, toolConfigs, and eraserMode across init()', async () => {
+    const store = useAppStore.getState();
+
+    store.setActiveTool('fountain');
+    store.updateToolConfig('fountain', { color: '#dc2626', size: 6.5, opacity: 0.95 });
+    store.updateToolConfig('highlighter', { color: '#f9a8d4', size: 16 });
+    store.setEraserMode('partial');
+
+    // Temporary pan (e.g. holding Space) must NOT overwrite persisted activeTool
+    store.setActiveTool('pan');
+    expect(memStore.meta.get('activeTool')).toBe('fountain');
+    expect(memStore.meta.get('eraserMode')).toBe('partial');
+
+    // Apply preset also persists both activeTool and toolConfigs
+    useAppStore.setState({
+      penPresets: [
+        { id: 'p-green', name: 'Bút xanh lá', tool: 'pencil', color: '#15803d', size: 4, opacity: 0.85 },
+      ],
+    });
+    store.applyPenPreset('p-green');
+    expect(memStore.meta.get('activeTool')).toBe('pencil');
+
+    // Simulate app restart with defaults and re-run init()
+    useAppStore.setState({
+      initialized: false,
+      activeTool: 'ballpoint',
+      eraserMode: 'stroke',
+      toolConfigs: {
+        ballpoint: { color: '#18181b', size: 3.2, opacity: 1 },
+        fountain: { color: '#2563eb', size: 4.8, opacity: 1 },
+        pencil: { color: '#18181b', size: 3.5, opacity: 0.9 },
+        highlighter: { color: '#fde047', size: 10, opacity: 0.42 },
+      },
+    });
+
+    await useAppStore.getState().init();
+
+    const restored = useAppStore.getState();
+    expect(restored.activeTool).toBe('pencil');
+    expect(restored.eraserMode).toBe('partial');
+    expect(restored.toolConfigs.fountain).toEqual({ color: '#dc2626', size: 6.5, opacity: 0.95 });
+    expect(restored.toolConfigs.highlighter).toEqual({ color: '#f9a8d4', size: 16, opacity: 0.42 });
+    expect(restored.toolConfigs.pencil).toEqual({ color: '#15803d', size: 4, opacity: 0.85 });
+  });
 });
