@@ -263,6 +263,25 @@ fn sync_notebook_files(
 }
 
 #[tauri::command]
+fn write_exported_file(path: String, data_base64: String) -> Result<String, String> {
+    use base64::Engine as _;
+    let target = Path::new(&path);
+    if path.trim().is_empty() {
+        return Err("Đường dẫn lưu tệp không hợp lệ".to_string());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data_base64.as_bytes())
+        .map_err(|e| format!("Lỗi giải mã dữ liệu xuất: {e}"))?;
+    if let Some(parent) = target.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|e| format!("Không tạo được thư mục lưu: {e}"))?;
+        }
+    }
+    fs::write(target, &bytes).map_err(|e| format!("Không thể ghi tệp: {e}"))?;
+    Ok(path)
+}
+
+#[tauri::command]
 fn list_synced_notebooks(app: tauri::AppHandle) -> Result<Vec<SyncedFile>, String> {
     let cfg = read_sync_config(&app)?;
     let Some(sync_dir) = cfg.sync_dir else {
@@ -280,6 +299,7 @@ pub fn run() {
             get_sync_dir,
             set_sync_dir,
             sync_notebook_files,
+            write_exported_file,
             list_synced_notebooks,
             ink_import::import_ms_journal_ink_path,
             ink_import::read_local_file_bytes

@@ -1,4 +1,5 @@
 import type { Notebook, Page, PenTool, Stroke, StrokePoint } from '../../types/note';
+import { saveExportedBlob, type SaveFileResult } from '../saveFile';
 import { computeBBox } from '../strokeRenderer';
 
 function escapeXml(str: string): string {
@@ -76,15 +77,10 @@ export function exportNotebookToInkMLString(notebook: Notebook): string {
   return lines.join('\n');
 }
 
-export function exportNotebookToInkML(notebook: Notebook): void {
+export function exportNotebookToInkML(notebook: Notebook): Promise<SaveFileResult> {
   const xml = exportNotebookToInkMLString(notebook);
   const blob = new Blob([xml], { type: 'application/inkml+xml;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `${notebook.title || 'InkFolio'}.inkml`;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1500);
+  return saveExportedBlob(blob, `${notebook.title || 'InkFolio'}.inkml`);
 }
 
 interface ParsedBrush {

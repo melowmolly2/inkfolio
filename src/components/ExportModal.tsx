@@ -46,28 +46,32 @@ function ExportModalContent() {
   ) => {
     setBusy(kind);
     try {
+      let res: { saved: boolean; path?: string } | null = null;
+      let fallbackToast = 'Đã xuất tệp';
       if (kind === 'pdf') {
-        await exportNotebookToPDF(activeNb, exportTheme);
-        showToast('Đã xuất toàn bộ sổ tay sang PDF');
+        res = await exportNotebookToPDF(activeNb, exportTheme);
+        fallbackToast = 'Đã xuất toàn bộ sổ tay sang PDF';
       } else if (kind === 'png' && activePage) {
-        await exportPageToPNG(activePage, `${activeNb.title}-trang`, exportTheme);
-        showToast('Đã xuất trang hiện tại sang PNG');
+        res = await exportPageToPNG(activePage, `${activeNb.title}-trang`, exportTheme);
+        fallbackToast = 'Đã xuất trang hiện tại sang PNG';
       } else if (kind === 'svg' && activePage) {
-        await exportPageToSVG(activePage, `${activeNb.title}-trang`, exportTheme);
-        showToast('Đã xuất trang hiện tại sang SVG vector');
+        res = await exportPageToSVG(activePage, `${activeNb.title}-trang`, exportTheme);
+        fallbackToast = 'Đã xuất trang hiện tại sang SVG vector';
       } else if (kind === 'json') {
-        await exportNotebookBackupJSON(activeNb);
-        showToast('Đã tải tệp sao lưu .inkfolio.json');
+        res = await exportNotebookBackupJSON(activeNb);
+        fallbackToast = 'Đã tải tệp sao lưu .inkfolio.json';
       } else if (kind === 'xopp') {
-        await exportNotebookToXopp(activeNb);
-        showToast('Đã xuất sổ tay sang Xournal++ (.xopp)');
+        res = await exportNotebookToXopp(activeNb);
+        fallbackToast = 'Đã xuất sổ tay sang Xournal++ (.xopp)';
       } else if (kind === 'excalidraw') {
-        exportNotebookToExcalidraw(activeNb);
-        showToast('Đã xuất sang Excalidraw (.excalidraw)');
+        res = await exportNotebookToExcalidraw(activeNb);
+        fallbackToast = 'Đã xuất sang Excalidraw (.excalidraw)';
       } else if (kind === 'inkml') {
-        exportNotebookToInkML(activeNb);
-        showToast('Đã xuất sang chuẩn W3C InkML (.inkml)');
+        res = await exportNotebookToInkML(activeNb);
+        fallbackToast = 'Đã xuất sang chuẩn W3C InkML (.inkml)';
       }
+      if (!res?.saved) return;
+      showToast(res.path ? `Đã lưu tại: ${res.path}` : fallbackToast);
       setExportOpen(false);
     } catch (err) {
       showToast(`Lỗi khi xuất tệp: ${(err as Error).message}`);

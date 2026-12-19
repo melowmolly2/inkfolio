@@ -10,6 +10,7 @@ import {
   getSvgPathFromStrokeOutline,
   renderStroke,
 } from './strokeRenderer';
+import { saveExportedBlob, type SaveFileResult } from './saveFile';
 import { getTheme, type ThemeId } from './themes';
 
 function resolveTheme(themeOrDark: boolean | ThemeId) {
@@ -18,13 +19,8 @@ function resolveTheme(themeOrDark: boolean | ThemeId) {
   return getTheme(id);
 }
 
-function triggerDownload(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1500);
+function triggerDownload(blob: Blob, filename: string): Promise<SaveFileResult> {
+  return saveExportedBlob(blob, filename);
 }
 
 function loadImageFromBlob(blob: Blob): Promise<HTMLImageElement> {
@@ -195,12 +191,12 @@ export async function exportPageToPNG(
   page: Page,
   filename: string,
   themeOrDark: boolean | ThemeId
-): Promise<void> {
+): Promise<SaveFileResult> {
   const canvas = await renderPageCompositeCanvas(page, themeOrDark, 2);
   const blob = await new Promise<Blob>((resolve, reject) =>
     canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Không thể tạo PNG'))), 'image/png')
   );
-  triggerDownload(blob, filename.endsWith('.png') ? filename : `${filename}.png`);
+  return triggerDownload(blob, filename.endsWith('.png') ? filename : `${filename}.png`);
 }
 
 function escapeXml(str: string): string {
@@ -383,10 +379,10 @@ export async function exportPageToSVG(
   page: Page,
   filename: string,
   themeOrDark: boolean | ThemeId
-): Promise<void> {
+): Promise<SaveFileResult> {
   const svg = await buildPageSvgString(page, themeOrDark);
   const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
-  triggerDownload(blob, filename.endsWith('.svg') ? filename : `${filename}.svg`);
+  return triggerDownload(blob, filename.endsWith('.svg') ? filename : `${filename}.svg`);
 }
 
 function hexToPdfRgb(hex: string) {
@@ -776,10 +772,10 @@ export async function buildNotebookPdfBytes(
 export async function exportNotebookToPDF(
   notebook: Notebook,
   themeOrDark: boolean | ThemeId
-): Promise<void> {
+): Promise<SaveFileResult> {
   const pdfBytes = await buildNotebookPdfBytes(notebook, themeOrDark);
   const blob = new Blob([pdfBytes as unknown as BlobPart], { type: 'application/pdf' });
-  triggerDownload(blob, `${notebook.title || 'InkFolio'}.pdf`);
+  return triggerDownload(blob, `${notebook.title || 'InkFolio'}.pdf`);
 }
 
 export async function copyPageAsPNG(

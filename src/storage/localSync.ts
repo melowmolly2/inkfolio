@@ -1,5 +1,6 @@
 import { buildPageSvgString } from '../engine/export';
 import { getFolderPathLabel, getFolderPathSegments } from '../engine/folders';
+import { saveExportedBlob, type SaveFileResult } from '../engine/saveFile';
 import type { AssetRecord, Folder, Notebook } from '../types/note';
 import { getAsset, saveAsset, saveNotebook } from './db';
 
@@ -343,15 +344,10 @@ export async function importNotebooksFromFolder(
   return imported;
 }
 
-export async function exportNotebookBackupJSON(notebook: Notebook): Promise<void> {
+export async function exportNotebookBackupJSON(notebook: Notebook): Promise<SaveFileResult> {
   const pkg = await serializeNotebookPackage(notebook);
   const blob = new Blob([JSON.stringify(pkg, null, 2)], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `${notebookBaseName(notebook)}.inkfolio.json`;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return saveExportedBlob(blob, `${notebookBaseName(notebook)}.inkfolio.json`);
 }
 
 export async function importNotebookBackupJSON(file: File): Promise<Notebook> {

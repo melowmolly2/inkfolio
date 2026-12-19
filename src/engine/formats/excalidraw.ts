@@ -1,4 +1,5 @@
 import type { Notebook, Page, PenTool, Stroke, StrokePoint, TextBlock } from '../../types/note';
+import { saveExportedBlob, type SaveFileResult } from '../saveFile';
 import { computeBBox, computeShapeBBox } from '../strokeRenderer';
 
 interface ExcalidrawElement {
@@ -205,15 +206,13 @@ export function exportNotebookToExcalidrawJson(notebook: Notebook, pageOnly?: Pa
   return JSON.stringify(doc, null, 2);
 }
 
-export function exportNotebookToExcalidraw(notebook: Notebook, pageOnly?: Page): void {
+export function exportNotebookToExcalidraw(
+  notebook: Notebook,
+  pageOnly?: Page
+): Promise<SaveFileResult> {
   const json = exportNotebookToExcalidrawJson(notebook, pageOnly);
   const blob = new Blob([json], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `${notebook.title || 'InkFolio'}.excalidraw`;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1500);
+  return saveExportedBlob(blob, `${notebook.title || 'InkFolio'}.excalidraw`);
 }
 
 export function importExcalidrawJson(rawJson: string, filename: string): Notebook {

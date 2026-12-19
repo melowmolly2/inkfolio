@@ -1,4 +1,5 @@
 import { saveAsset } from '../../storage/db';
+import { saveExportedBlob, type SaveFileResult } from '../saveFile';
 import type {
   ImageBlock,
   Notebook,
@@ -214,17 +215,12 @@ export async function exportNotebookToXoppBytes(notebook: Notebook): Promise<Uin
   return gzipBytes(new TextEncoder().encode(xml));
 }
 
-export async function exportNotebookToXopp(notebook: Notebook): Promise<void> {
+export async function exportNotebookToXopp(notebook: Notebook): Promise<SaveFileResult> {
   const bytes = await exportNotebookToXoppBytes(notebook);
   const copy = new Uint8Array(bytes.length);
   copy.set(bytes);
   const blob = new Blob([copy], { type: 'application/x-xopp' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `${notebook.title || 'InkFolio'}.xopp`;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1500);
+  return saveExportedBlob(blob, `${notebook.title || 'InkFolio'}.xopp`);
 }
 
 function getAttr(attrStr: string, name: string, fallback = ''): string {
