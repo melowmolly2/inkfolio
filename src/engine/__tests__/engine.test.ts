@@ -417,6 +417,66 @@ describe('InkFolio engine', () => {
       expect(isScratchOutGesture(pts(digit8OnTop), [existing]).triggered).toBe(false);
     });
 
+    it('does not erase existing strokes when writing single-stroke letters a, d, g, o directly on top', () => {
+      // Single-stroke "o" directly over existing stroke
+      const letterO: [number, number][] = [];
+      for (let i = 0; i <= 24; i++) {
+        const t = (i / 24) * Math.PI * 2;
+        letterO.push([140 + Math.cos(t) * 14, 100 + Math.sin(t) * 14]);
+      }
+      expect(isScratchOutGesture(pts(letterO), [existing]).triggered).toBe(false);
+
+      // Single-stroke cursive "d" (looped belly + tall stem up + stroke down + exit tail)
+      const letterD: [number, number][] = [
+        [152, 92],
+        [140, 86],
+        [128, 94],
+        [126, 108],
+        [138, 114],
+        [152, 104],
+        [156, 76],
+        [158, 58],
+        [157, 78],
+        [156, 106],
+        [164, 114],
+        [174, 108],
+      ];
+      expect(isScratchOutGesture(pts(letterD), [existing]).triggered).toBe(false);
+
+      // Single-stroke cursive "g" (round top belly + descending stem + bottom loop back up)
+      const letterG: [number, number][] = [
+        [150, 92],
+        [138, 86],
+        [128, 94],
+        [130, 108],
+        [142, 112],
+        [152, 102],
+        [154, 122],
+        [150, 140],
+        [138, 146],
+        [130, 136],
+        [138, 120],
+        [158, 104],
+        [172, 96],
+      ];
+      expect(isScratchOutGesture(pts(letterG), [existing]).triggered).toBe(false);
+
+      // Single-stroke cursive "a" (round belly + stem down + exit tail)
+      const letterA: [number, number][] = [
+        [150, 94],
+        [138, 88],
+        [128, 96],
+        [128, 108],
+        [140, 114],
+        [152, 104],
+        [152, 92],
+        [154, 110],
+        [164, 116],
+        [174, 108],
+      ];
+      expect(isScratchOutGesture(pts(letterA), [existing]).triggered).toBe(false);
+    });
+
     it('does not erase when writing a connected Vietnamese cursive word ("mình" / "minimum") brushing an existing word', () => {
       const prevWord: Stroke = {
         ...existing,

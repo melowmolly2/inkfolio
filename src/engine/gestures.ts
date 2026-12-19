@@ -175,8 +175,27 @@ function analyzeAxis(values: number[]): { span: number; reversals: number } {
  * back-and-forth scribbling (sharp zig-zags, smooth U-loops, or diagonal scribbles)
  * with compact overlap directly over at least 1 existing stroke.
  */
+function countSharpCorners(simplified: { x: number; y: number }[], minAngleDeg = 120): number {
+  let sharpCorners = 0;
+  for (let i = 1; i < simplified.length - 1; i++) {
+    const v1x = simplified[i].x - simplified[i - 1].x;
+    const v1y = simplified[i].y - simplified[i - 1].y;
+    const v2x = simplified[i + 1].x - simplified[i].x;
+    const v2y = simplified[i + 1].y - simplified[i].y;
+    const m1 = Math.hypot(v1x, v1y);
+    const m2 = Math.hypot(v2x, v2y);
+    if (m1 < 1e-3 || m2 < 1e-3) continue;
+    const cosTheta = Math.max(-1, Math.min(1, (v1x * v2x + v1y * v2y) / (m1 * m2)));
+    const angleDeg = (Math.acos(cosTheta) * 180) / Math.PI;
+    if (angleDeg >= minAngleDeg) {
+      sharpCorners++;
+    }
+  }
+  return sharpCorners;
+}
+
 function isFigureEightStroke(
-  simplified: { x: number; y: number }[],
+  sharpCorners: number,
   first: StrokePoint,
   last: StrokePoint,
   diag: number,
@@ -192,21 +211,6 @@ function isFigureEightStroke(
   const startEndDist = Math.hypot(last.x - first.x, last.y - first.y);
   if (startEndDist > Math.max(24, diag * 0.42)) return false;
 
-  let sharpCorners = 0;
-  for (let i = 1; i < simplified.length - 1; i++) {
-    const v1x = simplified[i].x - simplified[i - 1].x;
-    const v1y = simplified[i].y - simplified[i - 1].y;
-    const v2x = simplified[i + 1].x - simplified[i].x;
-    const v2y = simplified[i + 1].y - simplified[i].y;
-    const m1 = Math.hypot(v1x, v1y);
-    const m2 = Math.hypot(v2x, v2y);
-    if (m1 < 1e-3 || m2 < 1e-3) continue;
-    const cosTheta = Math.max(-1, Math.min(1, (v1x * v2x + v1y * v2y) / (m1 * m2)));
-    const angleDeg = (Math.acos(cosTheta) * 180) / Math.PI;
-    if (angleDeg >= 120) {
-      sharpCorners++;
-    }
-  }
   return sharpCorners <= 1;
 }
 
@@ -303,9 +307,11 @@ export function isScratchOutGesture(
   const majorAxis = analyzeAxis(majorProj);
   const minorAxis = analyzeAxis(minorProj);
 
+  const sharpCorners = countSharpCorners(simplified, 120);
+
   if (
     isFigureEightStroke(
-      simplified,
+      sharpCorners,
       candidatePoints[0],
       candidatePoints[candidatePoints.length - 1],
       diag,
@@ -317,9 +323,12 @@ export function isScratchOutGesture(
     return { triggered: false, erasedIds: [] };
   }
 
+  // Require stronger evidence for 3-reversal strokes so looped single letters (a, d, g, o, 8)
+  // written directly on top of existing strokes don't trigger accidental erasure
   const isClassicScribble =
     foldRatio >= 2.0 &&
-    majorAxis.reversals >= 3;
+    (majorAxis.reversals >= 4 ||
+      (majorAxis.reversals === 3 && (sharpCorners >= 2 || minorAxis.reversals === 0)));
 
   const isCandidateLongWave =
     !isClassicScribble &&
