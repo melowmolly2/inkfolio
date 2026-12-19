@@ -14,7 +14,17 @@ function splitMarkdownChunks(mdText: string): MdChunk[] {
   let inMathBlock = false;
 
   const flush = (isCode: boolean) => {
-    const joined = buf.join('\n').trim();
+    const normalized = isCode
+      ? buf
+      : buf.map((ln) =>
+          ln
+            // Prevent 4+ spaces inside a blockquote (e.g. `>     Trên [0, pi/2]...`) from
+            // being parsed as an indented `<pre><code>` block when split after `$$`.
+            .replace(/^>\s{4,}(?![-*+]\s|\d+\.\s)/, '> ')
+            .replace(/^\t+/, '  ')
+            .replace(/^ {4,}(?![-*+]\s|\d+\.\s)/, '  ')
+        );
+    const joined = normalized.join('\n').trim();
     buf = [];
     if (joined) {
       chunks.push({ content: joined, isCode });

@@ -160,8 +160,17 @@
   padding: 0.5em 0.7em;
   border-radius: 6px;
   background: rgba(113, 113, 122, 0.12);
-  overflow-x: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-x: hidden;
   margin-bottom: 0.4em;
+}
+
+.markdown-body pre code {
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: transparent;
+  padding: 0;
 }
 
 .markdown-body blockquote {
