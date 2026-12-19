@@ -1,5 +1,8 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { PDFDocument } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
-import { buildPageSvgString } from '../export';
+import { buildNotebookPdfBytes, buildPageSvgString } from '../export';
 import { selectByLasso } from '../gestures';
 import { createStampStrokes, type StampKind } from '../stamps';
 import {
@@ -118,5 +121,57 @@ describe('Conflict-Safe Local Sync & Infinite Page Size', () => {
     expect(hasDivergedNotebookContent(baseNb, incoming)).toBe(true);
     expect(hasDivergedNotebookContent(baseNb, { ...baseNb, updatedAt: 3000 })).toBe(false);
     expect(PAGE_DIMENSIONS.infinite.width).toBe(1600);
+  });
+});
+
+describe('Native Unicode PDF Export', () => {
+  it('embeds Vietnamese text blocks natively with BeVietnamPro TTF alongside vector ink', async () => {
+    const fontPath = path.resolve(process.cwd(), 'public/fonts/BeVietnamPro-Regular.ttf');
+    const fontBytes = new Uint8Array(fs.readFileSync(fontPath));
+    const nb: Notebook = {
+      id: 'nb-pdf-vn',
+      folderId: null,
+      title: 'Giải tích Tiếng Việt',
+      coverColor: '#2563eb',
+      tags: [],
+      defaultTemplate: 'blank',
+      defaultPageSize: 'a4',
+      pages: [
+        makePage({
+          template: 'blank',
+          strokes: createStampStrokes('oxy', 200, 200),
+          textBlocks: [
+            {
+              id: 'tb-vn-1',
+              x: 80,
+              y: 120,
+              width: 420,
+              content:
+                'Giải tích 1 — Định lý giá trị trung bình\nChứng minh: tồn tại điểm c thuộc khoảng (a, b) sao cho đạo hàm bằng độ dốc cát tuyến.',
+              fontSize: 18,
+              color: '#1e293b',
+            },
+          ],
+        }),
+      ],
+      createdAt: 1000,
+      updatedAt: 2000,
+    };
+
+    const bytes = await buildNotebookPdfBytes(nb, 'light', { fontBytes });
+    expect(bytes.byteLength).toBeGreaterThan(2000);
+
+    const loaded = await PDFDocument.load(bytes);
+    expect(loaded.getPageCount()).toBe(1);
+    const pdfPage = loaded.getPage(0);
+    expect(Math.round(pdfPage.getWidth())).toBe(Math.round(794 * 0.75));
+    expect(Math.round(pdfPage.getHeight())).toBe(Math.round(1123 * 0.75));
+
+    // Verify native Unicode Type0 font (BeVietnamPro) is embedded in the PDF object graph
+    const objectStrings = loaded.context
+      .enumerateIndirectObjects()
+      .map(([, obj]) => obj.toString());
+    expect(objectStrings.some((s) => s.includes('/Subtype /Type0'))).toBe(true);
+    expect(objectStrings.some((s) => s.includes('BeVietnamPro'))).toBe(true);
   });
 });

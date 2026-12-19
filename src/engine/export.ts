@@ -1,4 +1,5 @@
-import { PDFDocument, degrees, rgb } from 'pdf-lib';
+import fontkit from '@pdf-lib/fontkit';
+import { PDFDocument, type PDFFont, degrees, rgb } from 'pdf-lib';
 import type { Notebook, Page } from '../types/note';
 import { getAsset } from '../storage/db';
 import { renderPaperBackground } from './paperRenderer';
@@ -402,14 +403,106 @@ function hexToPdfRgb(hex: string) {
   return rgb(((num >> 16) & 255) / 255, ((num >> 8) & 255) / 255, (num & 255) / 255);
 }
 
-export async function exportNotebookToPDF(
+let cachedVietnameseFontBytes: Uint8Array | null = null;
+
+async function loadVietnameseFontBytes(): Promise<Uint8Array | null> {
+  if (cachedVietnameseFontBytes) return cachedVietnameseFontBytes;
+  if (typeof fetch === 'undefined') return null;
+  const base = (import.meta.env?.BASE_URL ?? '/').replace(/\/?$/, '/');
+  const candidates = [`${base}fonts/BeVietnamPro-Regular.ttf`, './fonts/BeVietnamPro-Regular.ttf'];
+  for (const url of candidates) {
+    try {
+      const res = await fetch(url);
+      if (!res.ok) continue;
+      const buf = await res.arrayBuffer();
+      if (buf.byteLength > 1000) {
+        cachedVietnameseFontBytes = new Uint8Array(buf);
+        return cachedVietnameseFontBytes;
+      }
+    } catch {
+      // Try next URL
+    }
+  }
+  return null;
+}
+
+function wrapTextForPdf(
+  text: string,
+  font: PDFFont,
+  fontSize: number,
+  maxWidth: number
+): string[] {
+  const lines: string[] = [];
+  for (const para of text.split('\n')) {
+    const clean = para.replace(/^#+\s*/, '').replace(/\*\*/g, '');
+    if (!clean.trim()) {
+      lines.push('');
+      continue;
+    }
+    const words = clean.split(/\s+/);
+    let current = '';
+    for (const word of words) {
+      const candidate = current ? `${current} ${word}` : word;
+      if (current && font.widthOfTextAtSize(candidate, fontSize) > maxWidth) {
+        lines.push(current);
+        current = word;
+      } else {
+        current = candidate;
+      }
+    }
+    if (current) lines.push(current);
+  }
+  return lines;
+}
+
+async function renderTextBlockOverlayPng(
+  content: string,
+  width: number,
+  height: number,
+  fontSize: number,
+  color: string,
+  fontFamily: 'sans' | 'mono' | 'serif' = 'sans'
+): Promise<ArrayBuffer | null> {
+  if (typeof document === 'undefined') return null;
+  const scale = 3;
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(width * scale));
+  canvas.height = Math.max(1, Math.round(height * scale));
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.scale(scale, scale);
+  drawWrappedTextFallback(ctx, content, 0, 0, width, fontSize, color, fontFamily);
+  return new Promise<ArrayBuffer | null>((resolve) =>
+    canvas.toBlob(
+      (b) => (b ? b.arrayBuffer().then(resolve, () => resolve(null)) : resolve(null)),
+      'image/png'
+    )
+  );
+}
+
+export async function buildNotebookPdfBytes(
   notebook: Notebook,
-  themeOrDark: boolean | ThemeId
-): Promise<void> {
+  themeOrDark: boolean | ThemeId,
+  opts: { fontBytes?: Uint8Array } = {}
+): Promise<Uint8Array> {
   const pdfDoc = await PDFDocument.create();
+  pdfDoc.registerFontkit(fontkit);
   const theme = resolveTheme(themeOrDark);
   const darkMode = theme.isDark;
   const loadedSourcePdfs = new Map<string, PDFDocument>();
+
+  const hasAnyText = notebook.pages.some((p) => p.textBlocks.length > 0);
+  let embeddedFont: PDFFont | null = null;
+  if (hasAnyText) {
+    const rawFont = opts.fontBytes ?? (await loadVietnameseFontBytes());
+    if (rawFont) {
+      try {
+        embeddedFont = await pdfDoc.embedFont(rawFont, { subset: true });
+      } catch {
+        embeddedFont = null;
+      }
+    }
+  }
 
   const drawRasterFallback = async (page: Page) => {
     const canvas = await renderPageCompositeCanvas(page, themeOrDark, 2);
@@ -430,12 +523,6 @@ export async function exportNotebookToPDF(
   };
 
   for (const page of notebook.pages) {
-    // Pages with rich Markdown/KaTeX/Vietnamese text blocks use high-DPI raster to guarantee full Unicode & math fidelity
-    if (page.textBlocks.length > 0) {
-      await drawRasterFallback(page);
-      continue;
-    }
-
     try {
       let pdfPage: ReturnType<PDFDocument['addPage']>;
       let sx = 0.75;
@@ -607,12 +694,72 @@ export async function exportNotebookToPDF(
           });
         }
       }
+
+      // Native Unicode PDF text blocks (with per-block transparent overlay only for KaTeX math)
+      for (const tb of page.textBlocks) {
+        if (tb.bgColor && tb.bgColor !== 'transparent') {
+          pdfPage.drawRectangle({
+            x: tb.x * sx,
+            y: pdfH - (tb.y + tb.height) * sy,
+            width: tb.width * sx,
+            height: tb.height * sy,
+            color: hexToPdfRgb(tb.bgColor),
+          });
+        }
+        const textHex = adaptInkColor(tb.color, darkMode);
+        const hasMath = tb.content.includes('$');
+        if (embeddedFont && !hasMath) {
+          const pdfFontSize = Math.max(6, tb.fontSize * sy);
+          const lineHeight = pdfFontSize * 1.45;
+          const maxTextW = Math.max(20, (tb.width - 16) * sx);
+          const lines = wrapTextForPdf(tb.content, embeddedFont, pdfFontSize, maxTextW);
+          let cursorY = pdfH - (tb.y + 8) * sy - pdfFontSize;
+          const textColor = hexToPdfRgb(textHex);
+          for (const line of lines) {
+            if (line) {
+              pdfPage.drawText(line, {
+                x: (tb.x + 8) * sx,
+                y: cursorY,
+                size: pdfFontSize,
+                font: embeddedFont,
+                color: textColor,
+              });
+            }
+            cursorY -= lineHeight;
+          }
+        } else {
+          const pngOverlay = await renderTextBlockOverlayPng(
+            tb.content,
+            tb.width,
+            tb.height,
+            tb.fontSize,
+            textHex,
+            tb.fontFamily ?? 'sans'
+          );
+          if (pngOverlay) {
+            const embeddedOverlay = await pdfDoc.embedPng(pngOverlay);
+            pdfPage.drawImage(embeddedOverlay, {
+              x: tb.x * sx,
+              y: pdfH - (tb.y + tb.height) * sy,
+              width: tb.width * sx,
+              height: tb.height * sy,
+            });
+          }
+        }
+      }
     } catch {
       await drawRasterFallback(page);
     }
   }
 
-  const pdfBytes = await pdfDoc.save();
+  return pdfDoc.save();
+}
+
+export async function exportNotebookToPDF(
+  notebook: Notebook,
+  themeOrDark: boolean | ThemeId
+): Promise<void> {
+  const pdfBytes = await buildNotebookPdfBytes(notebook, themeOrDark);
   const blob = new Blob([pdfBytes as unknown as BlobPart], { type: 'application/pdf' });
   triggerDownload(blob, `${notebook.title || 'InkFolio'}.pdf`);
 }
