@@ -175,6 +175,41 @@ function analyzeAxis(values: number[]): { span: number; reversals: number } {
  * back-and-forth scribbling (sharp zig-zags, smooth U-loops, or diagonal scribbles)
  * with compact overlap directly over at least 1 existing stroke.
  */
+function isFigureEightStroke(
+  simplified: { x: number; y: number }[],
+  first: StrokePoint,
+  last: StrokePoint,
+  diag: number,
+  foldRatio: number,
+  majorAxis: { span: number; reversals: number },
+  minorAxis: { span: number; reversals: number }
+): boolean {
+  // Single compact/medium closed two-loop figure ("8"), not a zig-zag or dense scribble
+  if (majorAxis.reversals < 3 || majorAxis.reversals > 4) return false;
+  if (minorAxis.reversals < 2 || minorAxis.reversals > 4) return false;
+  if (foldRatio < 2.0 || foldRatio > 4.6) return false;
+
+  const startEndDist = Math.hypot(last.x - first.x, last.y - first.y);
+  if (startEndDist > Math.max(24, diag * 0.42)) return false;
+
+  let sharpCorners = 0;
+  for (let i = 1; i < simplified.length - 1; i++) {
+    const v1x = simplified[i].x - simplified[i - 1].x;
+    const v1y = simplified[i].y - simplified[i - 1].y;
+    const v2x = simplified[i + 1].x - simplified[i].x;
+    const v2y = simplified[i + 1].y - simplified[i].y;
+    const m1 = Math.hypot(v1x, v1y);
+    const m2 = Math.hypot(v2x, v2y);
+    if (m1 < 1e-3 || m2 < 1e-3) continue;
+    const cosTheta = Math.max(-1, Math.min(1, (v1x * v2x + v1y * v2y) / (m1 * m2)));
+    const angleDeg = (Math.acos(cosTheta) * 180) / Math.PI;
+    if (angleDeg >= 120) {
+      sharpCorners++;
+    }
+  }
+  return sharpCorners <= 1;
+}
+
 export function isScratchOutGesture(
   candidatePoints: StrokePoint[],
   existingStrokes: Stroke[],
@@ -267,6 +302,20 @@ export function isScratchOutGesture(
   const minorProj = simplified.map((p) => -(p.x - meanX) * uy + (p.y - meanY) * ux);
   const majorAxis = analyzeAxis(majorProj);
   const minorAxis = analyzeAxis(minorProj);
+
+  if (
+    isFigureEightStroke(
+      simplified,
+      candidatePoints[0],
+      candidatePoints[candidatePoints.length - 1],
+      diag,
+      foldRatio,
+      majorAxis,
+      minorAxis
+    )
+  ) {
+    return { triggered: false, erasedIds: [] };
+  }
 
   const isClassicScribble =
     foldRatio >= 2.0 &&

@@ -407,6 +407,14 @@ describe('InkFolio engine', () => {
         digit8.push([106 + Math.sin(t) * 10, 100 + Math.sin(2 * t) * 18]);
       }
       expect(isScratchOutGesture(pts(digit8), [leftNeighbor]).triggered).toBe(false);
+
+      // Even when a figure "8" is written directly ON TOP of an existing stroke/letter (e.g. rewriting 0 -> 8)
+      const digit8OnTop: [number, number][] = [];
+      for (let i = 0; i <= 36; i++) {
+        const t = (i / 36) * Math.PI * 2;
+        digit8OnTop.push([140 + Math.sin(t) * 14, 100 + Math.sin(2 * t) * 22]);
+      }
+      expect(isScratchOutGesture(pts(digit8OnTop), [existing]).triggered).toBe(false);
     });
 
     it('does not erase when writing a connected Vietnamese cursive word ("mình" / "minimum") brushing an existing word', () => {
