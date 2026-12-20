@@ -30,6 +30,11 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "publisher": "InkFolio",
+    "category": "Productivity",
+    "copyright": "Copyright © 2026 InkFolio",
+    "shortDescription": "Lightweight handwritten note-taking app with stylus, PDF, and Markdown/KaTeX support",
+    "longDescription": "InkFolio is a fast, local-first handwritten note-taking application supporting low-latency stylus ink, geometric shape recognition, PDF annotation and native Unicode PDF export, Markdown/KaTeX rendering, and local folder synchronization.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

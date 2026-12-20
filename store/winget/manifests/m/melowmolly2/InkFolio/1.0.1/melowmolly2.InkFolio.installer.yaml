@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
+
+PackageIdentifier: melowmolly2.InkFolio
+PackageVersion: 1.0.1
+InstallerLocale: en-US
+Platform:
+- Windows.Desktop
+MinimumOSVersion: 10.0.19041.0
+InstallerType: nullsoft
+Scope: user
+InstallModes:
+- interactive
+- silent
+UpgradeBehavior: install
+ReleaseDate: 2026-12-20
+Installers:
+- Architecture: x64
+  InstallerUrl: https://github.com/melowmolly2/inkfolio/releases/download/v1.0.1/InkFolio_1.0.1_x64-setup.exe
+  InstallerSha256: 6E85E3EFD1D762FBB5299CBEA9D48357B680840AAD918FF02EEB9288B4A2953E
+ManifestType: installer
+ManifestVersion: 1.10.0
