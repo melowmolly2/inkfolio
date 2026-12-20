@@ -1,0 +1,269 @@
+import type { BBox, Stroke } from '../types/note';
+import { renderStroke } from './strokeRenderer';
+
+export type OcrProvider = 'gemini' | 'openai' | 'ollama';
+export type OcrMode = 'text' | 'math';
+
+export interface OcrConfig {
+  provider: OcrProvider;
+  endpoint: string;
+  model: string;
+  apiKey: string;
+}
+
+export const OCR_CONFIG_STORAGE_KEY = 'inkfolio:ocr:config';
+
+export const OCR_PROVIDER_PRESETS: Record<OcrProvider, { endpoint: string; model: string; requiresKey: boolean }> = {
+  gemini: {
+    endpoint: 'https://generativelanguage.googleapis.com/v1beta',
+    model: 'gemini-2.5-flash',
+    requiresKey: true,
+  },
+  openai: {
+    endpoint: 'https://api.openai.com/v1',
+    model: 'gpt-4o-mini',
+    requiresKey: true,
+  },
+  ollama: {
+    endpoint: 'http://localhost:11434/v1',
+    model: 'qwen2.5vl',
+    requiresKey: false,
+  },
+};
+
+export function loadOcrConfig(): OcrConfig {
+  try {
+    if (typeof localStorage === 'undefined') {
+      return {
+        provider: 'ollama',
+        endpoint: OCR_PROVIDER_PRESETS.ollama.endpoint,
+        model: OCR_PROVIDER_PRESETS.ollama.model,
+        apiKey: '',
+      };
+    }
+    const raw = localStorage.getItem(OCR_CONFIG_STORAGE_KEY);
+    if (!raw) {
+      return {
+        provider: 'ollama',
+        endpoint: OCR_PROVIDER_PRESETS.ollama.endpoint,
+        model: OCR_PROVIDER_PRESETS.ollama.model,
+        apiKey: '',
+      };
+    }
+    const parsed = JSON.parse(raw) as Partial<OcrConfig>;
+    const provider: OcrProvider =
+      parsed.provider === 'gemini' || parsed.provider === 'openai' || parsed.provider === 'ollama'
+        ? parsed.provider
+        : 'ollama';
+    const preset = OCR_PROVIDER_PRESETS[provider];
+    return {
+      provider,
+      endpoint: typeof parsed.endpoint === 'string' && parsed.endpoint.trim() ? parsed.endpoint.trim() : preset.endpoint,
+      model: typeof parsed.model === 'string' && parsed.model.trim() ? parsed.model.trim() : preset.model,
+      apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey : '',
+    };
+  } catch {
+    return {
+      provider: 'ollama',
+      endpoint: OCR_PROVIDER_PRESETS.ollama.endpoint,
+      model: OCR_PROVIDER_PRESETS.ollama.model,
+      apiKey: '',
+    };
+  }
+}
+
+export function saveOcrConfig(config: OcrConfig): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(OCR_CONFIG_STORAGE_KEY, JSON.stringify(config));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function computeStrokesBounds(strokes: Stroke[]): BBox | null {
+  if (strokes.length === 0) return null;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const s of strokes) {
+    if (s.bbox.minX < minX) minX = s.bbox.minX;
+    if (s.bbox.minY < minY) minY = s.bbox.minY;
+    if (s.bbox.maxX > maxX) maxX = s.bbox.maxX;
+    if (s.bbox.maxY > maxY) maxY = s.bbox.maxY;
+  }
+  if (!Number.isFinite(minX) || !Number.isFinite(minY)) return null;
+  return { minX, minY, maxX, maxY };
+}
+
+export function renderStrokesToPngDataUrl(
+  strokes: Stroke[],
+  opts?: { padding?: number; maxDimension?: number }
+): { dataUrl: string; base64: string; width: number; height: number; bbox: BBox } | null {
+  const bbox = computeStrokesBounds(strokes);
+  if (!bbox) return null;
+
+  const padding = opts?.padding ?? 28;
+  const maxDimension = opts?.maxDimension ?? 1600;
+  const rawW = Math.max(40, bbox.maxX - bbox.minX + padding * 2);
+  const rawH = Math.max(40, bbox.maxY - bbox.minY + padding * 2);
+  const scale = Math.min(2, maxDimension / Math.max(rawW, rawH));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(rawW * scale));
+  canvas.height = Math.max(1, Math.round(rawH * scale));
+
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  // High-contrast white background for maximum OCR accuracy regardless of active theme
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  ctx.save();
+  ctx.scale(scale, scale);
+  ctx.translate(-bbox.minX + padding, -bbox.minY + padding);
+
+  for (const stroke of strokes) {
+    const isVeryLight =
+      stroke.color.toLowerCase() === '#ffffff' ||
+      stroke.color.toLowerCase() === '#f8fafc' ||
+      stroke.color.toLowerCase() === '#fafafa';
+    const highContrastStroke = isVeryLight ? { ...stroke, color: '#111827' } : stroke;
+    renderStroke(ctx, highContrastStroke, false);
+  }
+  ctx.restore();
+
+  const dataUrl = canvas.toDataURL('image/png');
+  const base64 = dataUrl.replace(/^data:image\/png;base64,/, '');
+  return {
+    dataUrl,
+    base64,
+    width: canvas.width,
+    height: canvas.height,
+    bbox,
+  };
+}
+
+export function buildOcrPrompt(mode: OcrMode, language: string): string {
+  if (mode === 'math') {
+    return [
+      'Transcribe the handwritten mathematical formulas and accompanying notes from this image into clean Markdown with KaTeX-compatible LaTeX.',
+      'Use $...$ for inline math and $$...$$ for display equations.',
+      'Return ONLY the transcribed content without commentary or code fences.',
+    ].join(' ');
+  }
+  const langHint = language === 'vi' ? 'Vietnamese or English' : `language code "${language}" or English`;
+  return [
+    `Transcribe all handwritten text in this image accurately (${langHint}).`,
+    'Preserve line breaks, bullet lists, and inline math ($...$) if present.',
+    'Return ONLY the transcribed text without extra explanation or code fences.',
+  ].join(' ');
+}
+
+export function normalizeOcrOutput(rawText: string, mode: OcrMode): string {
+  let text = rawText.trim();
+  // Strip outer markdown code fences if the model wrapped its response
+  const fenceMatch = /^```(?:markdown|md|latex|tex|text)?\s*\n?([\s\S]*?)\n?```$/i.exec(text);
+  if (fenceMatch) {
+    text = fenceMatch[1].trim();
+  }
+  // Convert \[ ... \] and \( ... \) to KaTeX-friendly $$...$$ and $...$
+  text = text.replace(/\\\[([\s\S]*?)\\\]/g, (_m, inner: string) => `$$\n${inner.trim()}\n$$`);
+  text = text.replace(/\\\(([\s\S]*?)\\\)/g, (_m, inner: string) => `$${inner.trim()}$`);
+
+  if (
+    mode === 'math' &&
+    text.length > 0 &&
+    !text.includes('$') &&
+    /\\(?:frac|sum|int|sqrt|alpha|beta|gamma|theta|lim|infty|cdot|times|leq|geq|neq|partial|vec|hat|overline|begin)/.test(
+      text
+    )
+  ) {
+    text = `$$\n${text}\n$$`;
+  }
+  return text.trim();
+}
+
+export async function runHandwritingOcr(
+  base64Png: string,
+  config: OcrConfig,
+  mode: OcrMode,
+  language: string,
+  fetchImpl: typeof fetch = fetch
+): Promise<string> {
+  const prompt = buildOcrPrompt(mode, language);
+  const endpoint = config.endpoint.trim().replace(/\/+$/, '');
+  const model = config.model.trim();
+
+  if (config.provider === 'gemini') {
+    if (!config.apiKey.trim()) {
+      throw new Error('Cần nhập API Key cho Google Gemini');
+    }
+    const url = `${endpoint}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(config.apiKey.trim())}`;
+    const res = await fetchImpl(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [
+          {
+            parts: [
+              { text: prompt },
+              { inline_data: { mime_type: 'image/png', data: base64Png } },
+            ],
+          },
+        ],
+      }),
+    });
+    if (!res.ok) {
+      throw new Error(`Gemini OCR lỗi (HTTP ${res.status})`);
+    }
+    const data = (await res.json()) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    };
+    const raw =
+      data.candidates?.[0]?.content?.parts
+        ?.map((p) => p.text ?? '')
+        .join('') ?? '';
+    return normalizeOcrOutput(raw, mode);
+  }
+
+  // OpenAI or Ollama (OpenAI-compatible /chat/completions)
+  if (config.provider === 'openai' && !config.apiKey.trim()) {
+    throw new Error('Cần nhập API Key cho OpenAI');
+  }
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (config.apiKey.trim()) {
+    headers.Authorization = `Bearer ${config.apiKey.trim()}`;
+  }
+  const url = `${endpoint}/chat/completions`;
+  const res = await fetchImpl(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      model,
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: prompt },
+            {
+              type: 'image_url',
+              image_url: { url: `data:image/png;base64,${base64Png}` },
+            },
+          ],
+        },
+      ],
+      temperature: 0.1,
+    }),
+  });
+  if (!res.ok) {
+    throw new Error(`OCR endpoint lỗi (HTTP ${res.status})`);
+  }
+  const data = (await res.json()) as {
+    choices?: Array<{ message?: { content?: string } }>;
+  };
+  const raw = data.choices?.[0]?.message?.content ?? '';
+  return normalizeOcrOutput(raw, mode);
+}

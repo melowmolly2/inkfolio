@@ -5,12 +5,15 @@ import {
   ArrowCounterClockwise,
   ArrowsOutLineHorizontal,
   Check,
+  CloudArrowUp,
   CloudCheck,
   CornersOut,
   Export,
   Eye,
   FolderSimple,
   Globe,
+  ListBullets,
+  MagicWand,
   MagnifyingGlass,
   Microphone,
   Minus,
@@ -58,6 +61,11 @@ export function TopBar({
     setSearchOpen,
     setExportOpen,
     setPageOverviewOpen,
+    pdfOutlineOpen,
+    setPdfOutlineOpen,
+    hasPdfPages,
+    setWebdavModalOpen,
+    setOcrModalOpen,
     zoom,
     setZoom,
     themeId,
@@ -101,6 +109,11 @@ export function TopBar({
         setSearchOpen: s.setSearchOpen,
         setExportOpen: s.setExportOpen,
         setPageOverviewOpen: s.setPageOverviewOpen,
+        pdfOutlineOpen: s.pdfOutlineOpen,
+        setPdfOutlineOpen: s.setPdfOutlineOpen,
+        hasPdfPages: Boolean(nb?.pages.some((p) => Boolean(p.pdfAssetId))),
+        setWebdavModalOpen: s.setWebdavModalOpen,
+        setOcrModalOpen: s.setOcrModalOpen,
         zoom: s.zoom,
         setZoom: s.setZoom,
         themeId: s.themeId,
@@ -430,6 +443,33 @@ export function TopBar({
         >
           <SquaresFour size={15} />
           <span className="hidden xl:inline">{t('topbar.pages')}</span>
+        </button>
+
+        {hasPdfPages && (
+          <button
+            type="button"
+            onClick={() => setPdfOutlineOpen(!pdfOutlineOpen)}
+            title={t('pdf.outlineTitle')}
+            className={`flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors ${
+              pdfOutlineOpen
+                ? 'border-blue-300 bg-blue-50 text-blue-700 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-300'
+                : 'border-zinc-200 bg-zinc-50 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-300 dark:hover:bg-zinc-800'
+            }`}
+          >
+            <ListBullets size={15} />
+            <span className="hidden xl:inline">{t('pdf.outlineButton')}</span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          disabled={!activeNbId}
+          onClick={() => setOcrModalOpen(true)}
+          title={t('ocr.buttonTitle')}
+          className="flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 text-xs font-medium text-zinc-600 hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-300 dark:hover:bg-zinc-800"
+        >
+          <MagicWand size={15} />
+          <span className="hidden xl:inline">{t('ocr.button')}</span>
         </button>
 
         <button
@@ -848,6 +888,16 @@ export function TopBar({
           <span className="hidden lg:inline">
             {syncDirHandle || syncDirPath ? t('topbar.synced') : t('topbar.folder')}
           </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setWebdavModalOpen(true)}
+          title={t('webdav.buttonTitle')}
+          className="flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800 transition-colors"
+        >
+          <CloudArrowUp size={16} />
+          <span className="hidden xl:inline">{t('webdav.button')}</span>
         </button>
 
         <button

@@ -98,6 +98,7 @@ export interface Page {
   textBlocks: TextBlock[];
   imageBlocks: ImageBlock[];
   audioRecordings?: AudioRecording[];
+  ocrText?: string;
 }
 
 export interface Notebook {

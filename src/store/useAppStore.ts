@@ -104,6 +104,9 @@ interface AppState {
   notebooks: Notebook[];
   activeNotebookId: string | null;
   activePageId: string | null;
+  openTabIds: string[];
+  splitNotebookId: string | null;
+  splitRatio: number;
   historyByNotebook: Record<string, HistoryStack>;
 
   activeTool: ActiveTool;
@@ -132,6 +135,9 @@ interface AppState {
   exportOpen: boolean;
   newNotebookOpen: boolean;
   pageOverviewOpen: boolean;
+  pdfOutlineOpen: boolean;
+  webdavModalOpen: boolean;
+  ocrModalOpen: boolean;
 
   selection: SelectionState | null;
   clipboard: ClipboardData | null;
@@ -175,6 +181,17 @@ interface AppState {
   setExportOpen: (open: boolean) => void;
   setNewNotebookOpen: (open: boolean) => void;
   setPageOverviewOpen: (open: boolean) => void;
+  setPdfOutlineOpen: (open: boolean) => void;
+  setWebdavModalOpen: (open: boolean) => void;
+  setOcrModalOpen: (open: boolean) => void;
+
+  openTab: (notebookId: string) => void;
+  closeTab: (notebookId: string) => void;
+  openInSplitView: (notebookId: string | null) => void;
+  swapSplitView: () => void;
+  setSplitRatio: (ratio: number) => void;
+  setPageOcrText: (pageId: string, ocrText: string) => void;
+  mergeSyncedNotebooks: (incoming: Notebook[]) => void;
 
   selectNotebook: (notebookId: string, pageId?: string) => void;
   createNotebook: (opts: {
@@ -534,6 +551,9 @@ export const useAppStore = create<AppState>((set, get) => {
     notebooks: [],
     activeNotebookId: null,
     activePageId: null,
+    openTabIds: [],
+    splitNotebookId: null,
+    splitRatio: 0.45,
     historyByNotebook: {},
 
     activeTool: 'ballpoint',
@@ -562,6 +582,9 @@ export const useAppStore = create<AppState>((set, get) => {
     exportOpen: false,
     newNotebookOpen: false,
     pageOverviewOpen: false,
+    pdfOutlineOpen: false,
+    webdavModalOpen: false,
+    ocrModalOpen: false,
 
     selection: null,
     clipboard: null,
@@ -699,6 +722,7 @@ export const useAppStore = create<AppState>((set, get) => {
         notebooks,
         activeNotebookId: activeNb?.id ?? null,
         activePageId: activeNb?.pages[0]?.id ?? null,
+        openTabIds: activeNb ? [activeNb.id] : [],
         activeTool: restoredTool,
         toolConfigs: restoredToolConfigs,
         eraserMode: restoredEraserMode,
@@ -950,12 +974,110 @@ export const useAppStore = create<AppState>((set, get) => {
     setExportOpen: (open) => set({ exportOpen: open }),
     setNewNotebookOpen: (open) => set({ newNotebookOpen: open }),
     setPageOverviewOpen: (open) => set({ pageOverviewOpen: open }),
+    setPdfOutlineOpen: (open) => set({ pdfOutlineOpen: open }),
+    setWebdavModalOpen: (open) => set({ webdavModalOpen: open }),
+    setOcrModalOpen: (open) => set({ ocrModalOpen: open }),
+
+    openTab: (notebookId) => {
+      const nb = get().notebooks.find((n) => n.id === notebookId);
+      if (!nb) return;
+      const existing = get().openTabIds;
+      const nextTabs = existing.includes(notebookId) ? existing : [...existing, notebookId];
+      void setMeta('activeNotebookId', notebookId);
+      set({
+        openTabIds: nextTabs,
+        activeNotebookId: notebookId,
+        activePageId: nb.pages[0]?.id ?? null,
+        selection: null,
+      });
+    },
+
+    closeTab: (notebookId) => {
+      const state = get();
+      const remainingTabs = state.openTabIds.filter((id) => id !== notebookId);
+      let nextActiveId = state.activeNotebookId;
+      let nextActivePageId = state.activePageId;
+      if (state.activeNotebookId === notebookId) {
+        const closedIdx = state.openTabIds.indexOf(notebookId);
+        const fallbackId =
+          remainingTabs[Math.max(0, closedIdx - 1)] ?? remainingTabs[0] ?? null;
+        nextActiveId = fallbackId;
+        const fallbackNb = state.notebooks.find((n) => n.id === fallbackId) ?? null;
+        nextActivePageId = fallbackNb?.pages[0]?.id ?? null;
+        if (fallbackId) void setMeta('activeNotebookId', fallbackId);
+      }
+      set({
+        openTabIds: remainingTabs,
+        activeNotebookId: nextActiveId,
+        activePageId: nextActivePageId,
+        selection: null,
+      });
+    },
+
+    openInSplitView: (notebookId) => {
+      if (!notebookId) {
+        set({ splitNotebookId: null });
+        return;
+      }
+      const nb = get().notebooks.find((n) => n.id === notebookId);
+      if (!nb) return;
+      set({ splitNotebookId: notebookId });
+    },
+
+    swapSplitView: () => {
+      const state = get();
+      if (!state.splitNotebookId || !state.activeNotebookId) return;
+      const nextMainId = state.splitNotebookId;
+      const nextSplitId = state.activeNotebookId;
+      const nextMainNb = state.notebooks.find((n) => n.id === nextMainId);
+      if (!nextMainNb) return;
+      const nextTabs = state.openTabIds.includes(nextMainId)
+        ? state.openTabIds
+        : [...state.openTabIds, nextMainId];
+      void setMeta('activeNotebookId', nextMainId);
+      set({
+        activeNotebookId: nextMainId,
+        activePageId: nextMainNb.pages[0]?.id ?? null,
+        splitNotebookId: nextSplitId,
+        openTabIds: nextTabs,
+        selection: null,
+      });
+    },
+
+    setSplitRatio: (ratio) => {
+      const clamped = Math.max(0.25, Math.min(0.7, ratio));
+      set({ splitRatio: clamped });
+    },
+
+    setPageOcrText: (pageId, ocrText) => {
+      mutateActiveNotebookPages(
+        (pages) =>
+          pages.map((p) => (p.id === pageId ? { ...p, ocrText } : p)),
+        false
+      );
+    },
+
+    mergeSyncedNotebooks: (incoming) => {
+      if (incoming.length === 0) return;
+      set((s) => {
+        const byId = new Map(s.notebooks.map((n) => [n.id, n]));
+        for (const nb of incoming) {
+          byId.set(nb.id, nb);
+          void saveNotebook(nb);
+        }
+        const merged = Array.from(byId.values()).sort((a, b) => b.updatedAt - a.updatedAt);
+        return { notebooks: merged };
+      });
+    },
 
     selectNotebook: (notebookId, pageId) => {
       const nb = get().notebooks.find((n) => n.id === notebookId);
       if (!nb) return;
       void setMeta('activeNotebookId', notebookId);
+      const existingTabs = get().openTabIds;
+      const nextTabs = existingTabs.includes(notebookId) ? existingTabs : [...existingTabs, notebookId];
       set({
+        openTabIds: nextTabs,
         activeNotebookId: notebookId,
         activePageId: pageId ?? nb.pages[0]?.id ?? null,
         selection: null,
@@ -990,6 +1112,7 @@ export const useAppStore = create<AppState>((set, get) => {
       };
       set((s) => ({
         notebooks: [nb, ...s.notebooks],
+        openTabIds: [...s.openTabIds, nb.id],
         activeNotebookId: nb.id,
         activePageId: firstPage.id,
         selection: null,
@@ -1058,6 +1181,8 @@ export const useAppStore = create<AppState>((set, get) => {
         delete nextHistory[notebookId];
         return {
           notebooks: remaining,
+          openTabIds: s.openTabIds.filter((id) => id !== notebookId),
+          splitNotebookId: s.splitNotebookId === notebookId ? null : s.splitNotebookId,
           activeNotebookId: activeId,
           activePageId: activeNb?.pages[0]?.id ?? null,
           selection: null,

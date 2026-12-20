@@ -617,4 +617,84 @@ describe('useAppStore', () => {
     expect(restored.toolConfigs.highlighter).toEqual({ color: '#f9a8d4', size: 16, opacity: 0.42 });
     expect(restored.toolConfigs.pencil).toEqual({ color: '#15803d', size: 4, opacity: 0.85 });
   });
+
+  it('manages multi-tabs, split view, OCR index text, and WebDAV notebook merging', () => {
+    useAppStore.setState({ openTabIds: [], splitNotebookId: null, splitRatio: 0.45 });
+    const store = useAppStore.getState();
+    store.createNotebook({
+      title: 'Giải tích 1',
+      folderId: null,
+      coverColor: '#2563eb',
+      template: 'grid',
+      pageSize: 'a4',
+    });
+    const nb1 = useAppStore.getState().activeNotebookId!;
+    const p1 = useAppStore.getState().activePageId!;
+
+    store.createNotebook({
+      title: 'Đề cương PDF',
+      folderId: null,
+      coverColor: '#16a34a',
+      template: 'blank',
+      pageSize: 'a4',
+    });
+    const nb2 = useAppStore.getState().activeNotebookId!;
+
+    expect(useAppStore.getState().openTabIds).toContain(nb1);
+    expect(useAppStore.getState().openTabIds).toContain(nb2);
+
+    // Split view & ratio clamping
+    store.openInSplitView(nb1);
+    store.setSplitRatio(0.95);
+    expect(useAppStore.getState().splitRatio).toBe(0.7);
+    store.setSplitRatio(0.05);
+    expect(useAppStore.getState().splitRatio).toBe(0.25);
+
+    // Swap left <-> right
+    store.swapSplitView();
+    expect(useAppStore.getState().activeNotebookId).toBe(nb1);
+    expect(useAppStore.getState().splitNotebookId).toBe(nb2);
+
+    // OCR index text saved on page
+    store.setPageOcrText(p1, 'Định lý Lagrange f(b) - f(a)');
+    const updatedPage = useAppStore
+      .getState()
+      .notebooks.find((n) => n.id === nb1)
+      ?.pages.find((p) => p.id === p1);
+    expect(updatedPage?.ocrText).toBe('Định lý Lagrange f(b) - f(a)');
+
+    // Close active tab falls back to remaining tab
+    store.closeTab(nb1);
+    expect(useAppStore.getState().activeNotebookId).toBe(nb2);
+    expect(useAppStore.getState().openTabIds).not.toContain(nb1);
+
+    // Merge synced notebook from WebDAV
+    store.mergeSyncedNotebooks([
+      {
+        id: 'nb-remote-1',
+        title: 'Đồng bộ từ máy tính khác',
+        folderId: null,
+        tags: [],
+        coverColor: '#9333ea',
+        defaultTemplate: 'ruled',
+        defaultPageSize: 'a4',
+        starred: false,
+        createdAt: Date.now(),
+        updatedAt: Date.now() + 5000,
+        pages: [
+          {
+            id: 'page-r1',
+            width: 794,
+            height: 1123,
+            template: 'ruled',
+            lineSpacing: 28,
+            strokes: [],
+            textBlocks: [],
+            imageBlocks: [],
+          },
+        ],
+      },
+    ]);
+    expect(useAppStore.getState().notebooks.some((n) => n.id === 'nb-remote-1')).toBe(true);
+  });
 });

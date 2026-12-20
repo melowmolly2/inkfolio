@@ -9,12 +9,17 @@ import {
 import { ExportModal } from './components/ExportModal';
 import { FloatingToolbar } from './components/FloatingToolbar';
 import { NewNotebookModal } from './components/NewNotebookModal';
+import { OcrModal } from './components/OcrModal';
 import { PageCanvas } from './components/PageCanvas';
 import { PageOverviewModal } from './components/PageOverviewModal';
+import { PdfOutlinePanel } from './components/PdfOutlinePanel';
 import { SearchModal } from './components/SearchModal';
 import { Sidebar } from './components/Sidebar';
+import { SplitViewPane } from './components/SplitViewPane';
+import { TabBar } from './components/TabBar';
 import { ToastHost } from './components/ToastHost';
 import { TopBar } from './components/TopBar';
+import { WebDavSyncModal } from './components/WebDavSyncModal';
 import { printPages } from './engine/export';
 import { getTheme } from './engine/themes';
 import { clampZoom, computeWheelZoom } from './engine/zoom';
@@ -60,6 +65,9 @@ export function App() {
     setNewNotebookOpen,
     toggleRuler,
     setPageOverviewOpen,
+    splitNotebookId,
+    splitRatio,
+    setSplitRatio,
   } = useAppStore(
     useShallow((s) => {
       const activeNb = s.notebooks.find((n) => n.id === s.activeNotebookId) ?? null;
@@ -94,9 +102,14 @@ export function App() {
         setNewNotebookOpen: s.setNewNotebookOpen,
         toggleRuler: s.toggleRuler,
         setPageOverviewOpen: s.setPageOverviewOpen,
+        splitNotebookId: s.splitNotebookId,
+        splitRatio: s.splitRatio,
+        setSplitRatio: s.setSplitRatio,
       };
     })
   );
+
+  const workspaceRowRef = useRef<HTMLDivElement>(null);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const previousToolRef = useRef(useAppStore.getState().activeTool);
@@ -533,7 +546,10 @@ export function App() {
   return (
     <div className="flex h-dvh w-full flex-col overflow-hidden bg-zinc-100 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
       {!focusMode && (
-        <TopBar onFitWidth={handleFitWidth} onToggleFocusMode={() => void toggleFocusMode()} />
+        <>
+          <TopBar onFitWidth={handleFitWidth} onToggleFocusMode={() => void toggleFocusMode()} />
+          <TabBar />
+        </>
       )}
 
       {focusMode && (
@@ -571,13 +587,14 @@ export function App() {
         </div>
       )}
 
-      <div className="flex flex-1 min-h-0 overflow-hidden">
+      <div ref={workspaceRowRef} className="flex flex-1 min-h-0 overflow-hidden">
         {!focusMode && <Sidebar />}
+        {!focusMode && <PdfOutlinePanel />}
 
         <main
           ref={scrollRef}
           style={{ backgroundColor: activeTheme.deskBg }}
-          className="relative flex-1 overflow-auto inkfolio-scroll"
+          className="relative flex-1 min-w-0 overflow-auto inkfolio-scroll"
         >
           {activeNb ? (
             <div className="mx-auto flex min-w-fit flex-col items-center gap-7 px-6 pt-6 pb-28">
@@ -616,6 +633,39 @@ export function App() {
             </div>
           )}
         </main>
+
+        {splitNotebookId && !focusMode && (
+          <>
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                const rowEl = workspaceRowRef.current;
+                if (!rowEl) return;
+                const onMove = (ev: PointerEvent) => {
+                  const rect = rowEl.getBoundingClientRect();
+                  if (rect.width <= 0) return;
+                  const rightWidth = rect.right - ev.clientX;
+                  setSplitRatio(rightWidth / rect.width);
+                };
+                const onUp = () => {
+                  window.removeEventListener('pointermove', onMove);
+                  window.removeEventListener('pointerup', onUp);
+                };
+                window.addEventListener('pointermove', onMove);
+                window.addEventListener('pointerup', onUp);
+              }}
+              className="w-1.5 shrink-0 cursor-col-resize bg-zinc-200 hover:bg-blue-500 active:bg-blue-600 dark:bg-zinc-800 transition-colors"
+            />
+            <div
+              style={{ width: `${Math.round(splitRatio * 100)}%` }}
+              className="h-full min-w-[260px] shrink-0"
+            >
+              <SplitViewPane />
+            </div>
+          </>
+        )}
       </div>
 
       <FloatingToolbar />
@@ -623,6 +673,8 @@ export function App() {
       <PageOverviewModal />
       <NewNotebookModal />
       <ExportModal />
+      <WebDavSyncModal />
+      <OcrModal />
       <ToastHost />
     </div>
   );

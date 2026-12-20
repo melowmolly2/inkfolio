@@ -1,5 +1,6 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { BookOpen, MagnifyingGlass, X } from '@phosphor-icons/react';
+import { extractPdfAllPagesText, searchPdfText } from '../engine/pdfImport';
 import { useT } from '../i18n';
 import { useAppStore } from '../store/useAppStore';
 
@@ -10,7 +11,7 @@ interface SearchResult {
   pageId: string;
   pageIndex: number;
   snippet: string;
-  kind: 'title' | 'tag' | 'text';
+  kind: 'title' | 'tag' | 'text' | 'ocr' | 'pdf';
 }
 
 export function SearchModal() {
@@ -23,8 +24,12 @@ function SearchModalContent() {
   const { t } = useT();
   const { setSearchOpen, notebooks, selectNotebook } = useAppStore();
   const [query, setQuery] = useState('');
+  const [pdfSearchState, setPdfSearchState] = useState<{ query: string; hits: SearchResult[] }>({
+    query: '',
+    hits: [],
+  });
 
-  const results = useMemo<SearchResult[]>(() => {
+  const syncResults = useMemo<SearchResult[]>(() => {
     const q = query.trim().toLowerCase();
     const list: SearchResult[] = [];
 
@@ -88,11 +93,88 @@ function SearchModalContent() {
             });
           }
         }
+
+        if (page.ocrText) {
+          const lower = page.ocrText.toLowerCase();
+          const hit = lower.indexOf(q);
+          if (hit !== -1) {
+            const start = Math.max(0, hit - 30);
+            const end = Math.min(page.ocrText.length, hit + q.length + 60);
+            const snippet =
+              (start > 0 ? '...' : '') +
+              page.ocrText.slice(start, end).replace(/\s+/g, ' ') +
+              (end < page.ocrText.length ? '...' : '');
+            list.push({
+              notebookId: nb.id,
+              notebookTitle: nb.title,
+              coverColor: nb.coverColor,
+              pageId: page.id,
+              pageIndex: idx,
+              snippet,
+              kind: 'ocr',
+            });
+          }
+        }
       });
     }
 
     return list.slice(0, 30);
   }, [notebooks, query, t]);
+
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (trimmed.length < 2) return;
+
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        const hits: SearchResult[] = [];
+        for (const nb of notebooks) {
+          const pdfAssets = new Set<string>();
+          for (const page of nb.pages) {
+            if (page.pdfAssetId) pdfAssets.add(page.pdfAssetId);
+          }
+          for (const assetId of pdfAssets) {
+            if (cancelled) return;
+            const textMap = await extractPdfAllPagesText(assetId);
+            if (cancelled) return;
+            const matches = searchPdfText(textMap, trimmed, 10);
+            for (const m of matches) {
+              const pageIdx = nb.pages.findIndex(
+                (p) => p.pdfAssetId === assetId && p.pdfPageIndex === m.pageIndex
+              );
+              if (pageIdx === -1) continue;
+              hits.push({
+                notebookId: nb.id,
+                notebookTitle: nb.title,
+                coverColor: nb.coverColor,
+                pageId: nb.pages[pageIdx].id,
+                pageIndex: pageIdx,
+                snippet: m.snippet,
+                kind: 'pdf',
+              });
+              if (hits.length >= 20) break;
+            }
+            if (hits.length >= 20) break;
+          }
+          if (hits.length >= 20) break;
+        }
+        if (!cancelled) setPdfSearchState({ query: trimmed, hits });
+      })();
+    }, 180);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [notebooks, query]);
+
+  const results = useMemo(() => {
+    const trimmed = query.trim();
+    const activePdfResults =
+      trimmed.length >= 2 && pdfSearchState.query === trimmed ? pdfSearchState.hits : [];
+    return [...syncResults, ...activePdfResults].slice(0, 40);
+  }, [syncResults, query, pdfSearchState]);
 
   return (
     <div
@@ -132,7 +214,7 @@ function SearchModalContent() {
           ) : (
             results.map((r, idx) => (
               <button
-                key={`${r.notebookId}-${r.pageId}-${idx}`}
+                key={`${r.notebookId}-${r.pageId}-${r.kind}-${idx}`}
                 type="button"
                 onClick={() => {
                   selectNotebook(r.notebookId, r.pageId);
@@ -153,6 +235,16 @@ function SearchModalContent() {
                     <span className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100 flex items-center gap-1.5">
                       <BookOpen size={13} className="text-blue-600" />
                       {r.notebookTitle}
+                      {r.kind === 'pdf' && (
+                        <span className="rounded bg-amber-100 px-1 py-0.2 text-[9px] font-bold text-amber-800 dark:bg-amber-950 dark:text-amber-300">
+                          {t('pdf.searchBadge')}
+                        </span>
+                      )}
+                      {r.kind === 'ocr' && (
+                        <span className="rounded bg-violet-100 px-1 py-0.2 text-[9px] font-bold text-violet-800 dark:bg-violet-950 dark:text-violet-300">
+                          {t('search.ocrBadge')}
+                        </span>
+                      )}
                     </span>
                     <span className="shrink-0 text-[11px] text-zinc-400">
                       {t('search.page', { n: r.pageIndex + 1 })}
