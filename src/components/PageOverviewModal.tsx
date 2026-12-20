@@ -11,6 +11,7 @@ import {
 } from '@phosphor-icons/react';
 import { adaptInkColor } from '../engine/smartColor';
 import { getTheme } from '../engine/themes';
+import { useT } from '../i18n';
 import { useAppStore } from '../store/useAppStore';
 
 export function PageOverviewModal() {
@@ -20,6 +21,7 @@ export function PageOverviewModal() {
 }
 
 function PageOverviewModalContent() {
+  const { t } = useT();
   const {
     setPageOverviewOpen,
     notebooks,
@@ -76,10 +78,10 @@ function PageOverviewModalContent() {
             <SquaresFour size={20} className="text-blue-600" />
             <div>
               <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                Tổng quan trang — {activeNb.title}
+                {t('overview.title', { title: activeNb.title })}
               </h2>
               <p className="text-xs text-zinc-500">
-                {activeNb.pages.length} trang · Nhấp vào thẻ để nhảy nhanh hoặc sắp xếp lại thứ tự
+                {t('overview.subtitle', { count: activeNb.pages.length })}
               </p>
             </div>
           </div>
@@ -95,7 +97,7 @@ function PageOverviewModalContent() {
               }`}
             >
               <BookmarkSimple size={14} weight={onlyBookmarked ? 'fill' : 'regular'} />
-              <span>Đã đánh dấu</span>
+              <span>{t('overview.bookmarked')}</span>
             </button>
             <button
               type="button"
@@ -103,7 +105,7 @@ function PageOverviewModalContent() {
               className="flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
             >
               <Plus size={14} />
-              <span>Thêm trang</span>
+              <span>{t('overview.addPage')}</span>
             </button>
             <button
               type="button"
@@ -119,7 +121,7 @@ function PageOverviewModalContent() {
         {bookmarkedOutline.length > 0 && (
           <div className="flex flex-wrap items-center gap-1.5 border-b border-zinc-200 bg-amber-50/60 px-5 py-2 dark:border-zinc-800 dark:bg-amber-950/20">
             <span className="text-[11px] font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-300 mr-1">
-              Mục lục:
+              {t('overview.outline')}
             </span>
             {bookmarkedOutline.map(({ page, idx }) => (
               <button
@@ -129,7 +131,7 @@ function PageOverviewModalContent() {
                 className="inline-flex items-center gap-1 rounded-full border border-amber-300/80 bg-white px-2.5 py-0.5 text-xs font-medium text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-zinc-900 dark:text-amber-200 dark:hover:bg-amber-900/40"
               >
                 <BookmarkSimple size={11} weight="fill" className="text-amber-500" />
-                <span>{page.bookmarkTitle || `Trang ${idx + 1}`}</span>
+                <span>{page.bookmarkTitle || t('search.page', { n: idx + 1 })}</span>
                 <span className="text-[10px] text-zinc-400">#{idx + 1}</span>
               </button>
             ))}
@@ -140,7 +142,7 @@ function PageOverviewModalContent() {
         <div className="flex-1 overflow-y-auto p-5 inkfolio-scroll">
           {pagesToShow.length === 0 ? (
             <div className="py-12 text-center text-sm text-zinc-500">
-              Chưa có trang nào được đánh dấu. Bấm biểu tượng dấu trang trên trang bất kỳ để ghim lại.
+              {t('overview.emptyBookmarked')}
             </div>
           ) : (
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4">
@@ -296,7 +298,7 @@ function PageOverviewModalContent() {
                             }
                             if (e.key === 'Escape') setEditingBookmarkId(null);
                           }}
-                          placeholder="Tên mục / chương..."
+                          placeholder={t('overview.bookmarkPlaceholder')}
                           className="w-full rounded border border-amber-400 bg-white px-1.5 py-0.5 text-[11px] outline-none dark:bg-zinc-800 dark:text-zinc-100"
                         />
                       ) : (
@@ -306,22 +308,25 @@ function PageOverviewModalContent() {
                             setBookmarkDraft(page.bookmarkTitle ?? '');
                             setEditingBookmarkId(page.id);
                           }}
-                          title="Nhấp để đặt tên mục lục cho trang này"
+                          title={t('overview.bookmarkTitleHint')}
                           className="w-full truncate text-left text-[11px] font-medium text-zinc-600 hover:text-amber-600 dark:text-zinc-300 dark:hover:text-amber-400"
                         >
-                          {page.bookmarkTitle ? `🔖 ${page.bookmarkTitle}` : '+ Đặt tên mục lục...'}
+                          {page.bookmarkTitle ? `🔖 ${page.bookmarkTitle}` : t('overview.addBookmarkLabel')}
                         </button>
                       )}
                     </div>
                     <div className="flex items-center justify-between bg-zinc-50 px-2 py-1.5 text-[11px] dark:bg-zinc-900">
                       <span className="text-zinc-500 truncate">
-                        {page.strokes.length} nét · {page.textBlocks.length} chữ
+                        {t('overview.stats', {
+                          strokes: page.strokes.length,
+                          texts: page.textBlocks.length,
+                        })}
                       </span>
                       <div className="flex items-center gap-0.5">
                         <button
                           type="button"
                           onClick={() => togglePageBookmark(page.id)}
-                          title="Đánh dấu trang"
+                          title={t('overview.toggleBookmark')}
                           className={`rounded p-1 hover:bg-zinc-200 dark:hover:bg-zinc-800 ${
                             page.bookmarked ? 'text-amber-500' : 'text-zinc-400'
                           }`}
@@ -332,7 +337,7 @@ function PageOverviewModalContent() {
                           type="button"
                           disabled={idx === 0}
                           onClick={() => reorderPage(page.id, idx - 1)}
-                          title="Di chuyển lên trước"
+                          title={t('overview.moveUp')}
                           className="rounded p-1 text-zinc-500 hover:bg-zinc-200 disabled:opacity-30 dark:hover:bg-zinc-800"
                         >
                           <ArrowLeft size={12} />
@@ -341,7 +346,7 @@ function PageOverviewModalContent() {
                           type="button"
                           disabled={idx === activeNb.pages.length - 1}
                           onClick={() => reorderPage(page.id, idx + 1)}
-                          title="Di chuyển xuống sau"
+                          title={t('overview.moveDown')}
                           className="rounded p-1 text-zinc-500 hover:bg-zinc-200 disabled:opacity-30 dark:hover:bg-zinc-800"
                         >
                           <ArrowRight size={12} />
@@ -349,7 +354,7 @@ function PageOverviewModalContent() {
                         <button
                           type="button"
                           onClick={() => duplicatePage(page.id)}
-                          title="Nhân đôi trang"
+                          title={t('overview.duplicatePage')}
                           className="rounded p-1 text-zinc-500 hover:bg-zinc-200 dark:hover:bg-zinc-800"
                         >
                           <Copy size={12} />
@@ -358,7 +363,7 @@ function PageOverviewModalContent() {
                           <button
                             type="button"
                             onClick={() => deletePage(page.id)}
-                            title="Xóa trang"
+                            title={t('overview.deletePage')}
                             className="rounded p-1 text-zinc-400 hover:text-red-500"
                           >
                             <Trash size={12} />

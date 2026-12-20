@@ -18,18 +18,24 @@ import {
   getDescendantFolderIds,
   wouldCreateFolderCycle,
 } from '../engine/folders';
+import { getLocaleCode, useT, type Language } from '../i18n';
 import { isTauriRuntime } from '../storage/localSync';
 import { useAppStore } from '../store/useAppStore';
 
-function formatRelativeTime(ts: number): string {
+function formatRelativeTime(
+  ts: number,
+  lang: Language,
+  t: ReturnType<typeof useT>['t']
+): string {
   const diffSec = Math.floor((Date.now() - ts) / 1000);
-  if (diffSec < 60) return 'vừa xong';
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} phút trước`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} giờ trước`;
-  return new Date(ts).toLocaleDateString('vi-VN');
+  if (diffSec < 60) return t('time.justNow');
+  if (diffSec < 3600) return t('time.minutesAgo', { n: Math.floor(diffSec / 60) });
+  if (diffSec < 86400) return t('time.hoursAgo', { n: Math.floor(diffSec / 3600) });
+  return new Date(ts).toLocaleDateString(getLocaleCode(lang));
 }
 
 export function Sidebar() {
+  const { t, lang } = useT();
   const {
     sidebarOpen,
     folders,
@@ -55,11 +61,10 @@ export function Sidebar() {
       const { open } = await import('@tauri-apps/plugin-dialog');
       const selected = await open({
         multiple: true,
-        title:
-          'Nhập sổ tay (.ink, .note, .goodnotes, .sdocx, .xopp, .excalidraw, .canvas, .svg, .md, .inkml, .json, .pdf)',
+        title: t('sidebar.importDialogTitle'),
         filters: [
           {
-            name: 'Tài liệu & Sổ viết tay',
+            name: t('sidebar.importDialogFilter'),
             extensions: [
               'ink',
               'note',
@@ -254,7 +259,7 @@ export function Sidebar() {
           className="w-full flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-700 active:scale-[0.99] transition-all shadow-sm"
         >
           <Plus size={16} weight="bold" />
-          <span>Sổ tay mới</span>
+          <span>{t('sidebar.newNotebook')}</span>
         </button>
 
         <div className="grid grid-cols-2 gap-1.5">
@@ -264,16 +269,16 @@ export function Sidebar() {
             className="flex items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2 py-1.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700/70"
           >
             <FilePdf size={14} className="text-red-500" />
-            <span>Nhập PDF</span>
+            <span>{t('sidebar.importPdf')}</span>
           </button>
           <button
             type="button"
             onClick={() => void handleImportExternalClick()}
-            title="Nhập .ink (MS Journal), .note (Notability), .goodnotes, .sdocx (Samsung Notes), .xopp, .excalidraw, .canvas, .svg, .md, .inkml, .inkfolio.json"
+            title={t('sidebar.importFileTitle')}
             className="flex items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2 py-1.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700/70"
           >
             <UploadSimple size={14} className="text-blue-500" />
-            <span>Nhập file</span>
+            <span>{t('sidebar.importFile')}</span>
           </button>
         </div>
 
@@ -319,7 +324,7 @@ export function Sidebar() {
           >
             <span className="flex items-center gap-2">
               <BookOpen size={15} />
-              Tất cả sổ tay
+              {t('sidebar.allNotebooks')}
             </span>
             <span className="text-[11px] opacity-70">{notebooks.length}</span>
           </button>
@@ -338,7 +343,7 @@ export function Sidebar() {
           >
             <span className="flex items-center gap-2">
               <Star size={15} weight="fill" className="text-amber-500" />
-              Yêu thích
+              {t('sidebar.starred')}
             </span>
             <span className="text-[11px] opacity-70">
               {notebooks.filter((n) => n.starred).length}
@@ -357,10 +362,10 @@ export function Sidebar() {
                 ? 'bg-blue-50 ring-1 ring-blue-500 dark:bg-blue-950/50'
                 : ''
             }`}
-            title="Kéo thư mục hoặc sổ tay vào đây để đưa về cấp gốc"
+            title={t('sidebar.dropRootTitle')}
           >
             <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-              Thư mục
+              {t('sidebar.folders')}
             </span>
             <button
               type="button"
@@ -368,7 +373,7 @@ export function Sidebar() {
                 setFolderDraft('');
                 setCreatingFolderParentId(null);
               }}
-              title="Tạo thư mục mới"
+              title={t('sidebar.newFolder')}
               className="rounded p-0.5 text-zinc-500 hover:bg-zinc-200 hover:text-zinc-900 dark:hover:bg-zinc-800 dark:hover:text-white"
             >
               <FolderPlus size={14} />
@@ -388,7 +393,7 @@ export function Sidebar() {
                   setCreatingFolderParentId(undefined);
                 }
               }}
-              placeholder="Tên thư mục..."
+              placeholder={t('sidebar.folderPlaceholder')}
               className="w-full rounded-lg border border-blue-500 bg-white px-2.5 py-1 text-xs outline-none dark:bg-zinc-800"
             />
           )}
@@ -461,7 +466,7 @@ export function Sidebar() {
                               e.stopPropagation();
                               toggleFolderCollapse(folder.id);
                             }}
-                            title={isCollapsed ? 'Mở rộng thư mục' : 'Thu gọn thư mục'}
+                            title={isCollapsed ? t('sidebar.expandFolder') : t('sidebar.collapseFolder')}
                             className="shrink-0 rounded p-0.5 text-zinc-400 hover:bg-zinc-200/80 hover:text-zinc-700 dark:hover:bg-zinc-700 dark:hover:text-zinc-100"
                           >
                             {isCollapsed ? <CaretRight size={11} /> : <CaretDown size={11} />}
@@ -476,7 +481,7 @@ export function Sidebar() {
                             setEditingFolderId(folder.id);
                             setEditingFolderDraft(folder.name);
                           }}
-                          title={`${pathLabel} — Bấm đúp để đổi tên, kéo thả hoặc bấm nút di chuyển để lồng thư mục`}
+                          title={t('sidebar.folderItemTitle', { path: pathLabel })}
                           className="flex flex-1 items-center gap-1.5 text-left min-w-0"
                         >
                           <FolderSimple
@@ -499,7 +504,7 @@ export function Sidebar() {
                             setMovingFolderId(null);
                             setCreatingFolderParentId(folder.id);
                           }}
-                          title="Tạo thư mục con"
+                          title={t('sidebar.createSubfolder')}
                           className={`${isSelected ? 'inline-flex' : 'hidden group-hover:inline-flex'} rounded p-0.5 text-zinc-400 hover:text-blue-600`}
                         >
                           <FolderPlus size={12} />
@@ -511,7 +516,7 @@ export function Sidebar() {
                             setCreatingFolderParentId(undefined);
                             setMovingFolderId(isMoving ? null : folder.id);
                           }}
-                          title="Di chuyển thư mục (hỗ trợ cảm ứng & bút)"
+                          title={t('sidebar.moveFolder')}
                           className={`${isSelected || isMoving ? 'inline-flex' : 'hidden group-hover:inline-flex'} rounded p-0.5 ${isMoving ? 'text-blue-600' : 'text-zinc-400 hover:text-blue-600'}`}
                         >
                           <ArrowsOutCardinal size={12} />
@@ -524,7 +529,7 @@ export function Sidebar() {
                             setEditingFolderId(folder.id);
                             setEditingFolderDraft(folder.name);
                           }}
-                          title="Đổi tên thư mục"
+                          title={t('sidebar.renameFolder')}
                           className={`${isSelected ? 'inline-flex' : 'hidden group-hover:inline-flex'} rounded p-0.5 text-zinc-400 hover:text-blue-600`}
                         >
                           <PencilSimple size={12} />
@@ -539,7 +544,7 @@ export function Sidebar() {
                             }
                             deleteFolder(folder.id);
                           }}
-                          title="Xóa thư mục (giữ lại thư mục con & sổ tay ở cấp cha)"
+                          title={t('sidebar.deleteFolder')}
                           className={`${isSelected ? 'inline-flex' : 'hidden group-hover:inline-flex'} rounded p-0.5 text-zinc-400 hover:text-red-500`}
                         >
                           <Trash size={12} />
@@ -566,10 +571,10 @@ export function Sidebar() {
                         setMovingFolderId(null);
                       }}
                       onBlur={() => setMovingFolderId(null)}
-                      aria-label={`Di chuyển thư mục ${folder.name}`}
+                      aria-label={`${t('sidebar.moveFolder')} ${folder.name}`}
                       className="w-full rounded-md border border-blue-500 bg-white px-2 py-1 text-[11px] text-zinc-700 outline-none dark:bg-zinc-800 dark:text-zinc-200"
                     >
-                      <option value="">↳ Đưa về cấp gốc</option>
+                      <option value="">{t('sidebar.moveToRoot')}</option>
                       {validMoveTargets.map((opt) => (
                         <option key={opt.folder.id} value={opt.folder.id}>
                           {`↳ ${'— '.repeat(opt.depth)}${opt.folder.name}`}
@@ -593,7 +598,7 @@ export function Sidebar() {
                           setCreatingFolderParentId(undefined);
                         }
                       }}
-                      placeholder="Tên thư mục con..."
+                      placeholder={t('sidebar.subfolderPlaceholder')}
                       className="w-full rounded-lg border border-blue-500 bg-white px-2.5 py-1 text-xs outline-none dark:bg-zinc-800"
                     />
                   </div>
@@ -607,7 +612,7 @@ export function Sidebar() {
         {allTags.length > 0 && (
           <div className="space-y-1.5">
             <span className="px-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-              Thẻ (Tags)
+              {t('sidebar.tags')}
             </span>
             <div className="flex flex-wrap gap-1 px-1">
               {allTags.map((tag) => (
@@ -631,12 +636,12 @@ export function Sidebar() {
         {/* Notebook List */}
         <div className="space-y-1.5">
           <span className="px-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-            Sổ tay ({filteredNotebooks.length})
+            {t('sidebar.notebooksCount', { count: filteredNotebooks.length })}
           </span>
 
           {filteredNotebooks.length === 0 ? (
             <div className="rounded-xl border border-dashed border-zinc-300 p-4 text-center text-xs text-zinc-500 dark:border-zinc-700">
-              Chưa có sổ tay nào khớp bộ lọc.
+              {t('sidebar.emptyFilter')}
             </div>
           ) : (
             <div className="space-y-1.5">
@@ -683,7 +688,7 @@ export function Sidebar() {
                               e.stopPropagation();
                               toggleStarNotebook(nb.id);
                             }}
-                            title="Đánh dấu yêu thích"
+                            title={t('sidebar.starNotebook')}
                             className="shrink-0 text-zinc-400 hover:text-amber-500"
                           >
                             <Star
@@ -695,8 +700,8 @@ export function Sidebar() {
                         </div>
 
                         <div className="mt-1 flex items-center justify-between text-[11px] text-zinc-500 dark:text-zinc-400">
-                          <span>{nb.pages.length} trang</span>
-                          <span>{formatRelativeTime(nb.updatedAt)}</span>
+                          <span>{t('sidebar.pagesCount', { count: nb.pages.length })}</span>
+                          <span>{formatRelativeTime(nb.updatedAt, lang, t)}</span>
                         </div>
 
                         <div
@@ -710,7 +715,7 @@ export function Sidebar() {
                             }
                             className="max-w-[140px] rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-600 outline-none dark:bg-zinc-700 dark:text-zinc-200"
                           >
-                            <option value="">Chưa phân loại</option>
+                            <option value="">{t('sidebar.uncategorized')}</option>
                             {folderTree.map(({ folder, depth }) => (
                               <option key={folder.id} value={folder.id}>
                                 {`${'— '.repeat(depth)}${folder.name}`}
@@ -722,11 +727,11 @@ export function Sidebar() {
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              if (confirm(`Xóa sổ tay "${nb.title}"?`)) {
+                              if (confirm(t('sidebar.deleteNotebookConfirm', { title: nb.title }))) {
                                 deleteNotebook(nb.id);
                               }
                             }}
-                            title="Xóa sổ tay"
+                            title={t('sidebar.deleteNotebook')}
                             className="rounded p-1 text-zinc-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/50"
                           >
                             <Trash size={12} />

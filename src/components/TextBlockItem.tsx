@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowsOutCardinal, Check, PencilSimple, Trash } from '@phosphor-icons/react';
 import { renderMarkdownWithMath } from '../engine/markdownMath';
 import { adaptInkColor } from '../engine/smartColor';
+import { useT, type TranslationKey } from '../i18n';
 import { useAppStore } from '../store/useAppStore';
 import type { TextBlock } from '../types/note';
 
@@ -15,11 +16,11 @@ interface Props {
   interactive?: boolean;
 }
 
-const BG_OPTIONS = [
-  { label: 'Trong suốt', value: 'transparent' },
-  { label: 'Xanh nhạt', value: 'rgba(37, 99, 235, 0.06)' },
-  { label: 'Vàng giấy note', value: 'rgba(250, 204, 21, 0.16)' },
-  { label: 'Xanh lá nhạt', value: 'rgba(34, 197, 94, 0.12)' },
+const BG_OPTIONS: { labelKey: TranslationKey; value: string }[] = [
+  { labelKey: 'text.bgTransparent', value: 'transparent' },
+  { labelKey: 'text.bgBlue', value: 'rgba(37, 99, 235, 0.06)' },
+  { labelKey: 'text.bgYellow', value: 'rgba(250, 204, 21, 0.16)' },
+  { labelKey: 'text.bgGreen', value: 'rgba(34, 197, 94, 0.12)' },
 ];
 
 export function TextBlockItem({
@@ -31,6 +32,7 @@ export function TextBlockItem({
   initialEditing = false,
   interactive = true,
 }: Props) {
+  const { t } = useT();
   const { updateTextBlock, deleteTextBlock, snapshotHistory } = useAppStore();
   const [editing, setEditing] = useState(initialEditing);
   const [draft, setDraft] = useState(block.content);
@@ -195,7 +197,7 @@ export function TextBlockItem({
         <button
           type="button"
           onPointerDown={handleDragPointerDown}
-          title="Kéo để di chuyển"
+          title={t('text.drag')}
           className="cursor-grab active:cursor-grabbing p-0.5 text-zinc-500 hover:text-zinc-900 dark:text-zinc-300"
         >
           <ArrowsOutCardinal size={13} />
@@ -207,7 +209,7 @@ export function TextBlockItem({
               type="button"
               onClick={() => insertSnippet('$x^2$')}
               className="rounded px-1 py-0.5 font-mono text-[10px] text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-700"
-              title="Chèn công thức inline"
+              title={t('text.inlineMath')}
             >
               $...$
             </button>
@@ -215,7 +217,7 @@ export function TextBlockItem({
               type="button"
               onClick={() => insertSnippet('\n$$\n\\frac{a}{b}\n$$\n')}
               className="rounded px-1 py-0.5 font-mono text-[10px] text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-700"
-              title="Chèn công thức khối"
+              title={t('text.blockMath')}
             >
               $$...$$
             </button>
@@ -223,7 +225,7 @@ export function TextBlockItem({
               type="button"
               onClick={() => insertSnippet('```ts\n\n```')}
               className="rounded px-1 py-0.5 font-mono text-[10px] text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-700"
-              title="Chèn khối code"
+              title={t('text.codeBlock')}
             >
               ```
             </button>
@@ -238,7 +240,9 @@ export function TextBlockItem({
                     ? 'bg-blue-600 text-white'
                     : 'text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-700'
                 }`}
-                title={`Phông chữ ${ff === 'mono' ? 'Monospace (Code)' : ff === 'serif' ? 'Serif' : 'Sans'}`}
+                title={t('text.fontFamily', {
+                  font: ff === 'mono' ? 'Monospace (Code)' : ff === 'serif' ? 'Serif' : 'Sans',
+                })}
               >
                 {ff === 'sans' ? 'Sans' : ff === 'mono' ? 'Mono' : 'Serif'}
               </button>
@@ -269,7 +273,7 @@ export function TextBlockItem({
               <button
                 key={bg.value}
                 type="button"
-                title={bg.label}
+                title={t(bg.labelKey)}
                 onClick={() => updateTextBlock(pageId, block.id, { bgColor: bg.value })}
                 className="h-3.5 w-3.5 rounded-full border border-zinc-300 dark:border-zinc-600"
                 style={{
@@ -280,7 +284,7 @@ export function TextBlockItem({
             <button
               type="button"
               onClick={commitEdit}
-              title="Xong"
+              title={t('text.done')}
               className="rounded bg-blue-600 p-0.5 text-white hover:bg-blue-700"
             >
               <Check size={12} />
@@ -290,7 +294,7 @@ export function TextBlockItem({
           <button
             type="button"
             onClick={startEditing}
-            title="Chỉnh sửa Markdown / Toán"
+            title={t('text.edit')}
             className="p-0.5 text-zinc-500 hover:text-blue-600 dark:text-zinc-300"
           >
             <PencilSimple size={13} />
@@ -300,7 +304,7 @@ export function TextBlockItem({
         <button
           type="button"
           onClick={() => deleteTextBlock(pageId, block.id)}
-          title="Xóa khung chữ"
+          title={t('text.delete')}
           className="p-0.5 text-zinc-400 hover:text-red-500"
         >
           <Trash size={13} />
@@ -324,7 +328,7 @@ export function TextBlockItem({
             if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') commitEdit();
           }}
           style={{ fontSize: `${block.fontSize * zoom}px` }}
-          placeholder="Nhập Markdown, ```code``` hoặc $E=mc^2$..."
+          placeholder={t('text.placeholder')}
           className={`w-full h-full min-h-[70px] resize-none rounded-xl bg-transparent p-2.5 outline-none leading-relaxed ${
             block.fontFamily === 'mono'
               ? 'font-mono text-[0.92em]'
@@ -350,7 +354,7 @@ export function TextBlockItem({
       {/* Resize corner handle */}
       <div
         onPointerDown={handleResizePointerDown}
-        title="Kéo để đổi kích thước"
+        title={t('text.resize')}
         className="absolute bottom-0 right-0 h-3.5 w-3.5 cursor-nwse-resize opacity-0 group-hover:opacity-100 flex items-end justify-end p-0.5"
       >
         <span className="h-2 w-2 rounded-br border-r-2 border-b-2 border-blue-500" />

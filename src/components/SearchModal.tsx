@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { BookOpen, MagnifyingGlass, X } from '@phosphor-icons/react';
+import { useT } from '../i18n';
 import { useAppStore } from '../store/useAppStore';
 
 interface SearchResult {
@@ -19,6 +20,7 @@ export function SearchModal() {
 }
 
 function SearchModalContent() {
+  const { t } = useT();
   const { setSearchOpen, notebooks, selectNotebook } = useAppStore();
   const [query, setQuery] = useState('');
 
@@ -34,7 +36,7 @@ function SearchModalContent() {
           coverColor: nb.coverColor,
           pageId: nb.pages[0]?.id ?? '',
           pageIndex: 0,
-          snippet: `${nb.pages.length} trang · ${nb.tags.map((t) => `#${t}`).join(' ') || 'Không có thẻ'}`,
+          snippet: `${t('sidebar.pagesCount', { count: nb.pages.length })} · ${nb.tags.map((tg) => `#${tg}`).join(' ') || t('search.noTags')}`,
           kind: 'title',
         });
         continue;
@@ -47,19 +49,19 @@ function SearchModalContent() {
           coverColor: nb.coverColor,
           pageId: nb.pages[0]?.id ?? '',
           pageIndex: 0,
-          snippet: `Tên sổ tay khớp "${query.trim()}"`,
+          snippet: t('search.titleMatch', { query: query.trim() }),
           kind: 'title',
         });
       }
 
-      if (nb.tags.some((t) => t.toLowerCase().includes(q))) {
+      if (nb.tags.some((tg) => tg.toLowerCase().includes(q))) {
         list.push({
           notebookId: nb.id,
           notebookTitle: nb.title,
           coverColor: nb.coverColor,
           pageId: nb.pages[0]?.id ?? '',
           pageIndex: 0,
-          snippet: `Thẻ: ${nb.tags.map((t) => `#${t}`).join(' ')}`,
+          snippet: t('search.tagMatch', { tags: nb.tags.map((tg) => `#${tg}`).join(' ') }),
           kind: 'tag',
         });
       }
@@ -90,7 +92,7 @@ function SearchModalContent() {
     }
 
     return list.slice(0, 30);
-  }, [notebooks, query]);
+  }, [notebooks, query, t]);
 
   return (
     <div
@@ -110,7 +112,7 @@ function SearchModalContent() {
             onKeyDown={(e) => {
               if (e.key === 'Escape') setSearchOpen(false);
             }}
-            placeholder="Tìm theo tên sổ tay, #thẻ, nội dung Markdown / công thức..."
+            placeholder={t('search.placeholder')}
             className="w-full bg-transparent text-sm text-zinc-900 outline-none placeholder:text-zinc-400 dark:text-zinc-100"
           />
           <button
@@ -125,7 +127,7 @@ function SearchModalContent() {
         <div className="max-h-96 overflow-y-auto inkfolio-scroll p-2 space-y-1">
           {results.length === 0 ? (
             <div className="py-10 text-center text-xs text-zinc-500">
-              Không tìm thấy kết quả phù hợp.
+              {t('search.empty')}
             </div>
           ) : (
             results.map((r, idx) => (
@@ -153,7 +155,7 @@ function SearchModalContent() {
                       {r.notebookTitle}
                     </span>
                     <span className="shrink-0 text-[11px] text-zinc-400">
-                      Trang {r.pageIndex + 1}
+                      {t('search.page', { n: r.pageIndex + 1 })}
                     </span>
                   </div>
                   <p className="mt-0.5 truncate text-xs text-zinc-500 dark:text-zinc-400">

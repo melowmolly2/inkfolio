@@ -20,6 +20,7 @@ import { getTheme } from './engine/themes';
 import { clampZoom, computeWheelZoom } from './engine/zoom';
 import { isTauriRuntime } from './storage/localSync';
 import { flushPendingNotebookSaves, useAppStore } from './store/useAppStore';
+import { useT } from './i18n';
 
 interface WebKitGestureEvent extends UIEvent {
   scale: number;
@@ -28,6 +29,7 @@ interface WebKitGestureEvent extends UIEvent {
 }
 
 export function App() {
+  const { t } = useT();
   const {
     initialized,
     init,
@@ -504,7 +506,7 @@ export function App() {
   if (!initialized) {
     return (
       <div className="flex h-dvh w-full items-center justify-center overflow-hidden bg-zinc-100 text-sm text-zinc-500 dark:bg-zinc-950 dark:text-zinc-400">
-        Đang tải sổ tay InkFolio...
+        {t('app.loading')}
       </div>
     );
   }
@@ -521,7 +523,7 @@ export function App() {
             type="button"
             disabled={!canUndo}
             onClick={undo}
-            title="Hoàn tác (Ctrl+Z)"
+            title={t('topbar.undo')}
             className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-700 hover:bg-zinc-100 disabled:opacity-35 dark:text-zinc-300 dark:hover:bg-zinc-800"
           >
             <ArrowCounterClockwise size={15} />
@@ -530,7 +532,7 @@ export function App() {
             type="button"
             disabled={!canRedo}
             onClick={redo}
-            title="Làm lại (Ctrl+Y)"
+            title={t('topbar.redo')}
             className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-700 hover:bg-zinc-100 disabled:opacity-35 dark:text-zinc-300 dark:hover:bg-zinc-800"
           >
             <ArrowClockwise size={15} />
@@ -541,11 +543,11 @@ export function App() {
           <button
             type="button"
             onClick={() => void toggleFocusMode(false)}
-            title="Thoát toàn màn hình (F11)"
+            title={t('app.exitFocusTitle')}
             className="flex h-7 items-center gap-1 rounded-lg bg-blue-600 px-2.5 text-xs font-medium text-white hover:bg-blue-700"
           >
             <CornersIn size={14} />
-            <span>Thoát (F11)</span>
+            <span>{t('app.exitFocus')}</span>
           </button>
         </div>
       )}
@@ -579,18 +581,18 @@ export function App() {
                 style={{ width: (activeNb.pages[0]?.width ?? 794) * zoom, justifyContent: 'center' }}
               >
                 <Plus size={15} />
-                <span>Thêm trang mới</span>
+                <span>{t('app.addPage')}</span>
               </button>
             </div>
           ) : (
             <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
-              <p className="text-sm text-zinc-500">Bạn chưa chọn sổ tay nào.</p>
+              <p className="text-sm text-zinc-500">{t('app.noNotebook')}</p>
               <button
                 type="button"
                 onClick={() => setNewNotebookOpen(true)}
                 className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
               >
-                Tạo sổ tay mới
+                {t('app.createNotebook')}
               </button>
             </div>
           )}

@@ -12,6 +12,7 @@ import { exportNotebookToPDF, exportPageToPNG, exportPageToSVG } from '../engine
 import { exportNotebookToExcalidraw } from '../engine/formats/excalidraw';
 import { exportNotebookToInkML } from '../engine/formats/inkml';
 import { exportNotebookToXopp } from '../engine/formats/xournalpp';
+import { useT } from '../i18n';
 import { exportNotebookBackupJSON } from '../storage/localSync';
 import { useAppStore } from '../store/useAppStore';
 
@@ -22,6 +23,7 @@ export function ExportModal() {
 }
 
 function ExportModalContent() {
+  const { t } = useT();
   const {
     setExportOpen,
     notebooks,
@@ -47,34 +49,34 @@ function ExportModalContent() {
     setBusy(kind);
     try {
       let res: { saved: boolean; path?: string } | null = null;
-      let fallbackToast = 'Đã xuất tệp';
+      let fallbackToast = t('export.toastDefault');
       if (kind === 'pdf') {
         res = await exportNotebookToPDF(activeNb, exportTheme);
-        fallbackToast = 'Đã xuất toàn bộ sổ tay sang PDF';
+        fallbackToast = t('export.toastPdf');
       } else if (kind === 'png' && activePage) {
-        res = await exportPageToPNG(activePage, `${activeNb.title}-trang`, exportTheme);
-        fallbackToast = 'Đã xuất trang hiện tại sang PNG';
+        res = await exportPageToPNG(activePage, `${activeNb.title}-page`, exportTheme);
+        fallbackToast = t('export.toastPng');
       } else if (kind === 'svg' && activePage) {
-        res = await exportPageToSVG(activePage, `${activeNb.title}-trang`, exportTheme);
-        fallbackToast = 'Đã xuất trang hiện tại sang SVG vector';
+        res = await exportPageToSVG(activePage, `${activeNb.title}-page`, exportTheme);
+        fallbackToast = t('export.toastSvg');
       } else if (kind === 'json') {
         res = await exportNotebookBackupJSON(activeNb);
-        fallbackToast = 'Đã tải tệp sao lưu .inkfolio.json';
+        fallbackToast = t('export.toastJson');
       } else if (kind === 'xopp') {
         res = await exportNotebookToXopp(activeNb);
-        fallbackToast = 'Đã xuất sổ tay sang Xournal++ (.xopp)';
+        fallbackToast = t('export.toastXopp');
       } else if (kind === 'excalidraw') {
         res = await exportNotebookToExcalidraw(activeNb);
-        fallbackToast = 'Đã xuất sang Excalidraw (.excalidraw)';
+        fallbackToast = t('export.toastExcalidraw');
       } else if (kind === 'inkml') {
         res = await exportNotebookToInkML(activeNb);
-        fallbackToast = 'Đã xuất sang chuẩn W3C InkML (.inkml)';
+        fallbackToast = t('export.toastInkml');
       }
       if (!res?.saved) return;
-      showToast(res.path ? `Đã lưu tại: ${res.path}` : fallbackToast);
+      showToast(res.path ? t('export.savedAt', { path: res.path }) : fallbackToast);
       setExportOpen(false);
     } catch (err) {
-      showToast(`Lỗi khi xuất tệp: ${(err as Error).message}`);
+      showToast(t('export.error', { message: (err as Error).message }));
     } finally {
       setBusy(null);
     }
@@ -92,7 +94,7 @@ function ExportModalContent() {
         <div className="flex items-center justify-between">
           <div>
             <h2 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
-              Xuất & Sao lưu
+              {t('export.title')}
             </h2>
             <p className="text-xs text-zinc-500 truncate max-w-[300px]">{activeNb.title}</p>
           </div>
@@ -108,10 +110,10 @@ function ExportModalContent() {
         <label className="flex items-center justify-between rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2.5 text-xs dark:border-zinc-700 dark:bg-zinc-800/60 cursor-pointer">
           <div>
             <div className="font-medium text-zinc-800 dark:text-zinc-200">
-              Dùng nền giấy sáng để in ấn
+              {t('export.lightPaper')}
             </div>
             <div className="text-[11px] text-zinc-500">
-              Giữ mực tối rõ nét khi in hoặc chia sẻ tài liệu
+              {t('export.lightPaperDesc')}
             </div>
           </div>
           <input
@@ -132,11 +134,11 @@ function ExportModalContent() {
             <FilePdf size={22} className="text-red-500 shrink-0" />
             <div className="flex-1">
               <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                Xuất PDF toàn bộ sổ tay ({activeNb.pages.length} trang)
+                {t('export.pdfTitle', { count: activeNb.pages.length })}
               </div>
-              <div className="text-[11px] text-zinc-500">Độ phân giải cao 2x, giữ đúng tỷ lệ trang</div>
+              <div className="text-[11px] text-zinc-500">{t('export.pdfDesc')}</div>
             </div>
-            {busy === 'pdf' && <span className="text-[11px] text-blue-600">Đang tạo...</span>}
+            {busy === 'pdf' && <span className="text-[11px] text-blue-600">{t('export.creating')}</span>}
           </button>
 
           <button
@@ -148,11 +150,11 @@ function ExportModalContent() {
             <FileImage size={22} className="text-blue-600 shrink-0" />
             <div className="flex-1">
               <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                Xuất PNG trang hiện tại
+                {t('export.pngTitle')}
               </div>
-              <div className="text-[11px] text-zinc-500">Ảnh sắc nét dùng cho báo cáo / slide</div>
+              <div className="text-[11px] text-zinc-500">{t('export.pngDesc')}</div>
             </div>
-            {busy === 'png' && <span className="text-[11px] text-blue-600">Đang tạo...</span>}
+            {busy === 'png' && <span className="text-[11px] text-blue-600">{t('export.creating')}</span>}
           </button>
 
           <button
@@ -164,11 +166,11 @@ function ExportModalContent() {
             <FileCode size={22} className="text-emerald-600 shrink-0" />
             <div className="flex-1">
               <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                Xuất SVG Vector trang hiện tại
+                {t('export.svgTitle')}
               </div>
-              <div className="text-[11px] text-zinc-500">Nét vector vô hạn độ phân giải, mở bằng Figma/Illustrator</div>
+              <div className="text-[11px] text-zinc-500">{t('export.svgDesc')}</div>
             </div>
-            {busy === 'svg' && <span className="text-[11px] text-blue-600">Đang tạo...</span>}
+            {busy === 'svg' && <span className="text-[11px] text-blue-600">{t('export.creating')}</span>}
           </button>
 
           <button
@@ -180,17 +182,17 @@ function ExportModalContent() {
             <FloppyDisk size={22} className="text-amber-600 shrink-0" />
             <div className="flex-1">
               <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                Tải bản sao lưu (.inkfolio.json)
+                {t('export.jsonTitle')}
               </div>
-              <div className="text-[11px] text-zinc-500">Chứa toàn bộ nét vẽ, ảnh và trang để đồng bộ / khôi phục</div>
+              <div className="text-[11px] text-zinc-500">{t('export.jsonDesc')}</div>
             </div>
-            {busy === 'json' && <span className="text-[11px] text-blue-600">Đang lưu...</span>}
+            {busy === 'json' && <span className="text-[11px] text-blue-600">{t('export.saving')}</span>}
           </button>
         </div>
 
         <div className="pt-2 border-t border-zinc-200 dark:border-zinc-800 space-y-2">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-            Định dạng ứng dụng khác
+            {t('export.otherFormats')}
           </div>
 
           <div className="grid grid-cols-3 gap-2">

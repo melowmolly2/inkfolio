@@ -22,6 +22,15 @@ import {
   splitStrokeByEraser,
 } from '../engine/strokeRenderer';
 import { getTheme, type ThemeId } from '../engine/themes';
+import {
+  LANGUAGE_STORAGE_KEY,
+  detectInitialLanguage,
+  getLocaleCode,
+  isSupportedLanguage,
+  translate,
+  type Language,
+  type TranslationKey,
+} from '../i18n/translations';
 import { clampZoom } from '../engine/zoom';
 import { importPdfFile } from '../engine/pdfImport';
 import {
@@ -109,6 +118,7 @@ interface AppState {
   holdToShapeEnabled: boolean;
   zoom: number;
   themeId: ThemeId;
+  language: Language;
   darkMode: boolean;
   focusMode: boolean;
   alwaysOnTop: boolean;
@@ -148,6 +158,7 @@ interface AppState {
   toggleHoldToShape: () => void;
   setZoom: (zoom: number) => void;
   setTheme: (themeId: ThemeId) => void;
+  setLanguage: (language: Language) => void;
   toggleDarkMode: () => void;
   setFocusMode: (enabled: boolean) => void;
   toggleAlwaysOnTop: () => Promise<void>;
@@ -532,6 +543,7 @@ export const useAppStore = create<AppState>((set, get) => {
     holdToShapeEnabled: true,
     zoom: 1,
     themeId: 'light',
+    language: detectInitialLanguage(),
     darkMode: false,
     focusMode: false,
     alwaysOnTop: false,
@@ -567,6 +579,7 @@ export const useAppStore = create<AppState>((set, get) => {
 
       const [
         savedTheme,
+        savedLanguage,
         savedDark,
         savedPalm,
         savedPressure,
@@ -583,6 +596,7 @@ export const useAppStore = create<AppState>((set, get) => {
         serverSync,
       ] = await Promise.all([
         getMeta<ThemeId>('themeId'),
+        getMeta<Language>('language'),
         getMeta<boolean>('darkMode'),
         getMeta<boolean>('palmRejection'),
         getMeta<boolean>('pressureEnabled'),
@@ -633,6 +647,12 @@ export const useAppStore = create<AppState>((set, get) => {
         notebooks.find((n) => n.id === savedActiveId) ?? notebooks[0] ?? null;
       const themeId: ThemeId = savedTheme ?? (savedDark ? 'dark' : 'light');
       const dark = applyThemeDom(themeId);
+      const language: Language = isSupportedLanguage(savedLanguage)
+        ? savedLanguage
+        : detectInitialLanguage();
+      if (typeof document !== 'undefined') {
+        document.documentElement.lang = getLocaleCode(language);
+      }
 
       const validTools: ActiveTool[] = [
         'ballpoint',
@@ -668,6 +688,7 @@ export const useAppStore = create<AppState>((set, get) => {
         toolConfigs: restoredToolConfigs,
         eraserMode: restoredEraserMode,
         themeId,
+        language,
         darkMode: dark,
         palmRejection: savedPalm ?? true,
         pressureEnabled: savedPressure ?? true,
@@ -814,11 +835,27 @@ export const useAppStore = create<AppState>((set, get) => {
 
     setTheme: (themeId) => {
       const isDark = applyThemeDom(themeId);
-      const theme = getTheme(themeId);
+      const lang = get().language;
       set({ themeId, darkMode: isDark });
       void setMeta('themeId', themeId);
       void setMeta('darkMode', isDark);
-      get().showToast(`Giao diện: ${theme.label}`);
+      const themeLabel = translate(lang, `theme.${themeId}` as TranslationKey);
+      get().showToast(translate(lang, 'topbar.themeTitle', { theme: themeLabel }));
+    },
+
+    setLanguage: (language) => {
+      set({ language });
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(LANGUAGE_STORAGE_KEY, language);
+        }
+      } catch {
+        // Ignore storage errors
+      }
+      if (typeof document !== 'undefined') {
+        document.documentElement.lang = getLocaleCode(language);
+      }
+      void setMeta('language', language);
     },
 
     toggleDarkMode: () => {

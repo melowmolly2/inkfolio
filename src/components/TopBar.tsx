@@ -9,6 +9,7 @@ import {
   CornersOut,
   Export,
   FolderSimple,
+  Globe,
   MagnifyingGlass,
   Microphone,
   Minus,
@@ -26,6 +27,7 @@ import {
   X,
 } from '@phosphor-icons/react';
 import { APP_THEMES, getTheme } from '../engine/themes';
+import { LANGUAGE_OPTIONS, getLocaleCode, useT, type TranslationKey } from '../i18n';
 import { getAsset, saveAsset } from '../storage/db';
 import { useAppStore } from '../store/useAppStore';
 import type { AudioRecording } from '../types/note';
@@ -39,6 +41,7 @@ export function TopBar({
   onFitWidth: () => void;
   onToggleFocusMode: () => void;
 }) {
+  const { t, lang, setLanguage } = useT();
   const {
     activeNbId,
     activeNbTitle,
@@ -118,6 +121,8 @@ export function TopBar({
 
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
   const themeMenuRef = useRef<HTMLDivElement>(null);
+  const [langMenuOpen, setLangMenuOpen] = useState(false);
+  const langMenuRef = useRef<HTMLDivElement>(null);
   const [audioMenuOpen, setAudioMenuOpen] = useState(false);
   const audioMenuRef = useRef<HTMLDivElement>(null);
   const [isRecording, setIsRecording] = useState(false);
@@ -159,7 +164,7 @@ export function TopBar({
   const startRecording = async () => {
     if (!activePageId) return;
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-      showToast('Trình duyệt / thiết bị không hỗ trợ ghi âm');
+      showToast(t('topbar.audioUnsupported'));
       return;
     }
     try {
@@ -172,14 +177,16 @@ export function TopBar({
         if (ev.data && ev.data.size > 0) recordChunksRef.current.push(ev.data);
       };
       recorder.onstop = () => {
-        stream.getTracks().forEach((t) => t.stop());
+        stream.getTracks().forEach((tr) => tr.stop());
         const durationMs = Math.max(500, Date.now() - recordStartedAtRef.current);
         const blob = new Blob(recordChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
         const assetId = `audio-${crypto.randomUUID()}`;
-        const label = `Ghi âm ${new Date(recordStartedAtRef.current).toLocaleTimeString('vi-VN', {
-          hour: '2-digit',
-          minute: '2-digit',
-        })}`;
+        const label = t('topbar.audioLabel', {
+          time: new Date(recordStartedAtRef.current).toLocaleTimeString(getLocaleCode(lang), {
+            hour: '2-digit',
+            minute: '2-digit',
+          }),
+        });
         void saveAsset({
           id: assetId,
           mimeType: blob.type || 'audio/webm',
@@ -203,9 +210,9 @@ export function TopBar({
       recordTimerRef.current = window.setInterval(() => {
         setRecordingSeconds((s) => s + 1);
       }, 1000);
-      showToast('Đang ghi âm bài giảng (đồng bộ mốc nét viết)...');
+      showToast(t('topbar.audioRecordingStarted'));
     } catch {
-      showToast('Không thể truy cập micro để ghi âm');
+      showToast(t('topbar.audioMicError'));
     }
   };
 
@@ -239,7 +246,7 @@ export function TopBar({
     }
     const asset = await getAsset(assetId);
     if (!asset) {
-      showToast('Không tìm thấy tệp âm thanh');
+      showToast(t('topbar.audioNotFound'));
       return;
     }
     const url = URL.createObjectURL(asset.blob);
@@ -268,7 +275,19 @@ export function TopBar({
     return () => document.removeEventListener('mousedown', onDocDown);
   }, [themeMenuOpen]);
 
+  useEffect(() => {
+    if (!langMenuOpen) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (langMenuRef.current && !langMenuRef.current.contains(e.target as Node)) {
+        setLangMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocDown);
+    return () => document.removeEventListener('mousedown', onDocDown);
+  }, [langMenuOpen]);
+
   const currentTheme = getTheme(themeId);
+  const currentLangOption = LANGUAGE_OPTIONS.find((o) => o.id === lang) ?? LANGUAGE_OPTIONS[0];
 
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
@@ -300,7 +319,7 @@ export function TopBar({
         <button
           type="button"
           onClick={() => setSidebarOpen(!sidebarOpen)}
-          title="Ẩn/Hiện danh sách sổ tay (Ctrl+\)"
+          title={t('topbar.toggleSidebar')}
           className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white transition-colors"
         >
           <SidebarSimple size={18} weight={sidebarOpen ? 'fill' : 'regular'} />
@@ -331,7 +350,7 @@ export function TopBar({
                   setTitleDraft(activeNbTitle);
                   setEditingTitle(true);
                 }}
-                title="Nhấp để đổi tên sổ tay"
+                title={t('topbar.renameNotebook')}
                 className="truncate max-w-[220px] sm:max-w-[300px] text-left text-sm font-semibold text-zinc-900 hover:text-blue-600 dark:text-zinc-100 dark:hover:text-blue-400 transition-colors"
               >
                 {activeNbTitle}
@@ -339,17 +358,17 @@ export function TopBar({
             )}
 
             <div className="hidden md:flex items-center gap-1 overflow-x-auto">
-              {(activeNbTags ?? []).map((t) => (
+              {(activeNbTags ?? []).map((tag) => (
                 <span
-                  key={t}
+                  key={tag}
                   className="inline-flex items-center gap-1 rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
                 >
-                  #{t}
+                  #{tag}
                   <button
                     type="button"
-                    onClick={() => removeTagFromNotebook(activeNbId, t)}
+                    onClick={() => removeTagFromNotebook(activeNbId, tag)}
                     className="hover:text-red-500"
-                    title="Xóa thẻ"
+                    title={t('topbar.removeTag')}
                   >
                     <X size={10} />
                   </button>
@@ -369,18 +388,18 @@ export function TopBar({
                       setAddingTag(false);
                     }
                   }}
-                  placeholder="tên-thẻ"
+                  placeholder={t('topbar.tagPlaceholder')}
                   className="h-5 w-20 rounded-full border border-blue-500 bg-white px-2 text-[11px] outline-none dark:bg-zinc-800"
                 />
               ) : (
                 <button
                   type="button"
                   onClick={() => setAddingTag(true)}
-                  title="Thêm thẻ (tag)"
+                  title={t('topbar.addTag')}
                   className="inline-flex items-center gap-1 rounded-full border border-dashed border-zinc-300 px-2 py-0.5 text-[11px] text-zinc-500 hover:border-blue-500 hover:text-blue-600 dark:border-zinc-700 dark:text-zinc-400"
                 >
                   <Tag size={11} />
-                  <span>Thẻ</span>
+                  <span>{t('topbar.tag')}</span>
                 </button>
               )}
             </div>
@@ -390,27 +409,27 @@ export function TopBar({
         )}
       </div>
 
-      {/* Right: Search, Overview, Undo/Redo, Zoom, Dark Mode, Sync, Export */}
+      {/* Right: Search, Overview, Undo/Redo, Zoom, Dark Mode, Language, Sync, Export */}
       <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
         <button
           type="button"
           onClick={() => setPageOverviewOpen(true)}
           disabled={!activeNbId}
-          title="Tổng quan trang (Ctrl+G)"
+          title={t('topbar.pagesTitle')}
           className="flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-2 text-xs font-medium text-zinc-600 hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-300 dark:hover:bg-zinc-800"
         >
           <SquaresFour size={15} />
-          <span className="hidden xl:inline">Trang</span>
+          <span className="hidden xl:inline">{t('topbar.pages')}</span>
         </button>
 
         <button
           type="button"
           onClick={() => setSearchOpen(true)}
-          title="Tìm kiếm (Ctrl+K)"
+          title={t('topbar.searchTitle')}
           className="flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 text-xs font-medium text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-300 dark:hover:bg-zinc-800"
         >
           <MagnifyingGlass size={15} />
-          <span className="hidden lg:inline">Tìm kiếm</span>
+          <span className="hidden lg:inline">{t('topbar.search')}</span>
           <kbd className="hidden xl:inline rounded bg-zinc-200/80 px-1 py-0.5 text-[10px] font-mono text-zinc-600 dark:bg-zinc-700 dark:text-zinc-300">
             Ctrl+K
           </kbd>
@@ -422,7 +441,7 @@ export function TopBar({
           type="button"
           disabled={!canUndo}
           onClick={undo}
-          title="Hoàn tác (Ctrl+Z)"
+          title={t('topbar.undo')}
           className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-700 hover:bg-zinc-100 disabled:opacity-35 disabled:pointer-events-none dark:text-zinc-300 dark:hover:bg-zinc-800"
         >
           <ArrowCounterClockwise size={17} />
@@ -431,7 +450,7 @@ export function TopBar({
           type="button"
           disabled={!canRedo}
           onClick={redo}
-          title="Làm lại (Ctrl+Y)"
+          title={t('topbar.redo')}
           className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-700 hover:bg-zinc-100 disabled:opacity-35 disabled:pointer-events-none dark:text-zinc-300 dark:hover:bg-zinc-800"
         >
           <ArrowClockwise size={17} />
@@ -441,7 +460,7 @@ export function TopBar({
           <button
             type="button"
             onClick={() => setZoom(zoom - 0.1)}
-            title="Thu nhỏ"
+            title={t('topbar.zoomOut')}
             className="flex h-7 w-7 items-center justify-center rounded text-zinc-600 hover:text-zinc-900 dark:text-zinc-300"
           >
             <Minus size={14} />
@@ -449,7 +468,7 @@ export function TopBar({
           <button
             type="button"
             onClick={() => setZoom(1)}
-            title="Đặt lại 100%"
+            title={t('topbar.zoomReset')}
             className="px-1.5 text-xs font-medium tabular-nums text-zinc-700 dark:text-zinc-200"
           >
             {Math.round(zoom * 100)}%
@@ -457,7 +476,7 @@ export function TopBar({
           <button
             type="button"
             onClick={() => setZoom(zoom + 0.1)}
-            title="Phóng to"
+            title={t('topbar.zoomIn')}
             className="flex h-7 w-7 items-center justify-center rounded text-zinc-600 hover:text-zinc-900 dark:text-zinc-300"
           >
             <Plus size={14} />
@@ -465,7 +484,7 @@ export function TopBar({
           <button
             type="button"
             onClick={onFitWidth}
-            title="Vừa chiều ngang"
+            title={t('topbar.fitWidth')}
             className="flex h-7 w-7 items-center justify-center rounded text-zinc-600 hover:text-blue-600 dark:text-zinc-300"
           >
             <ArrowsOutLineHorizontal size={14} />
@@ -474,7 +493,7 @@ export function TopBar({
 
         {stylusDetected && (
           <span
-            title="Đã phát hiện bút cảm ứng Stylus"
+            title={t('topbar.stylusDetected')}
             className="hidden xl:inline-flex items-center gap-1 rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700 dark:bg-blue-950/60 dark:text-blue-300"
           >
             <PenNib size={12} weight="fill" />
@@ -496,8 +515,8 @@ export function TopBar({
             }}
             title={
               isRecording
-                ? 'Dừng ghi âm bài giảng'
-                : `Ghi âm bài giảng đồng bộ nét viết (${activePageAudio.length} bản ghi)`
+                ? t('topbar.stopRecording')
+                : t('topbar.audioTooltip', { count: activePageAudio.length })
             }
             className={`flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-medium transition-colors disabled:opacity-40 ${
               isRecording
@@ -521,7 +540,7 @@ export function TopBar({
             <div className="absolute right-0 top-10 z-40 w-64 rounded-xl border border-zinc-200 bg-white/95 p-2 shadow-xl backdrop-blur-md dark:border-zinc-700 dark:bg-zinc-900/95">
               <div className="mb-1.5 flex items-center justify-between px-1">
                 <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-                  Ghi âm trang này
+                  {t('topbar.audioHeader')}
                 </span>
                 <button
                   type="button"
@@ -532,12 +551,12 @@ export function TopBar({
                   className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-red-700"
                 >
                   <Microphone size={12} weight="fill" />
-                  <span>Bắt đầu ghi</span>
+                  <span>{t('topbar.startRecording')}</span>
                 </button>
               </div>
               {activePageAudio.length === 0 ? (
                 <p className="px-1 py-2 text-xs text-zinc-500">
-                  Chưa có bản ghi âm. Nét chữ viết trong lúc ghi sẽ phát sáng đồng bộ khi phát lại.
+                  {t('topbar.audioEmpty')}
                 </p>
               ) : (
                 <div className="max-h-48 space-y-1 overflow-y-auto">
@@ -576,7 +595,7 @@ export function TopBar({
                             }
                             if (activePageId) deleteAudioRecording(activePageId, rec.id);
                           }}
-                          title="Xóa bản ghi âm"
+                          title={t('topbar.deleteRecording')}
                           className="rounded p-1 text-zinc-400 hover:text-red-500"
                         >
                           <Trash size={12} />
@@ -593,7 +612,7 @@ export function TopBar({
         <button
           type="button"
           onClick={() => void toggleAlwaysOnTop()}
-          title={alwaysOnTop ? 'Bỏ ghim cửa sổ luôn nổi' : 'Ghim cửa sổ luôn nổi trên cùng (Always on Top)'}
+          title={alwaysOnTop ? t('topbar.unpinWindow') : t('topbar.pinWindow')}
           className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
             alwaysOnTop
               ? 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
@@ -606,18 +625,62 @@ export function TopBar({
         <button
           type="button"
           onClick={onToggleFocusMode}
-          title="Phóng to trang giấy toàn màn hình (F11)"
+          title={t('topbar.focusMode')}
           className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
         >
           <CornersOut size={17} />
         </button>
+
+        {/* Language Picker */}
+        <div ref={langMenuRef} className="relative">
+          <button
+            type="button"
+            onClick={() => setLangMenuOpen((v) => !v)}
+            title={t('topbar.languageTitle')}
+            className="flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          >
+            <Globe size={16} />
+            <span className="hidden md:inline text-[11px] font-semibold">
+              {currentLangOption.shortLabel}
+            </span>
+          </button>
+
+          {langMenuOpen && (
+            <div className="absolute right-0 top-10 z-40 w-44 rounded-xl border border-zinc-200 bg-white/95 p-1.5 shadow-xl backdrop-blur-md dark:border-zinc-700 dark:bg-zinc-900/95">
+              <div className="px-2 py-1 text-[11px] font-semibold text-zinc-400 uppercase tracking-wider">
+                {t('topbar.languageHeader')}
+              </div>
+              {LANGUAGE_OPTIONS.map((opt) => {
+                const selected = opt.id === lang;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      setLanguage(opt.id);
+                      setLangMenuOpen(false);
+                    }}
+                    className={`w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                      selected
+                        ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
+                        : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800'
+                    }`}
+                  >
+                    <span>{opt.label}</span>
+                    {selected && <Check size={14} weight="bold" />}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
 
         {/* Theme Picker */}
         <div ref={themeMenuRef} className="relative">
           <button
             type="button"
             onClick={() => setThemeMenuOpen((v) => !v)}
-            title={`Giao diện: ${currentTheme.label}`}
+            title={t('topbar.themeTitle', { theme: t(`theme.${themeId}` as TranslationKey) })}
             className="flex h-8 items-center gap-1.5 rounded-lg px-2 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
           >
             <Palette size={17} />
@@ -630,16 +693,16 @@ export function TopBar({
           {themeMenuOpen && (
             <div className="absolute right-0 top-10 z-40 w-52 rounded-xl border border-zinc-200 bg-white/95 p-1.5 shadow-xl backdrop-blur-md dark:border-zinc-700 dark:bg-zinc-900/95">
               <div className="px-2 py-1 text-[11px] font-semibold text-zinc-400 uppercase tracking-wider">
-                Giao diện & Giấy
+                {t('topbar.themeMenuHeader')}
               </div>
-              {APP_THEMES.map((t) => {
-                const selected = t.id === themeId;
+              {APP_THEMES.map((themeItem) => {
+                const selected = themeItem.id === themeId;
                 return (
                   <button
-                    key={t.id}
+                    key={themeItem.id}
                     type="button"
                     onClick={() => {
-                      setTheme(t.id);
+                      setTheme(themeItem.id);
                       setThemeMenuOpen(false);
                     }}
                     className={`w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
@@ -650,7 +713,7 @@ export function TopBar({
                   >
                     <span className="flex items-center gap-2">
                       <span className="flex items-center -space-x-1">
-                        {t.swatchPreview.map((col, idx) => (
+                        {themeItem.swatchPreview.map((col, idx) => (
                           <span
                             key={idx}
                             className="h-3.5 w-3.5 rounded-full border border-black/15"
@@ -658,7 +721,7 @@ export function TopBar({
                           />
                         ))}
                       </span>
-                      <span>{t.label}</span>
+                      <span>{t(`theme.${themeItem.id}` as TranslationKey)}</span>
                     </span>
                     {selected && <Check size={14} weight="bold" />}
                   </button>
@@ -675,10 +738,10 @@ export function TopBar({
           }}
           title={
             syncDirPath
-              ? `Đang đồng bộ: ${syncDirPath} (${syncStatus}) — nhấp để đổi thư mục`
+              ? t('topbar.syncConnectedPath', { path: syncDirPath, status: syncStatus })
               : syncDirHandle
-                ? `Đang đồng bộ thư mục (${syncStatus})`
-                : 'Liên kết thư mục local (OneDrive / Obsidian)'
+                ? t('topbar.syncConnectedHandle', { status: syncStatus })
+                : t('topbar.syncConnectPrompt')
           }
           className={`flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors ${
             syncDirHandle || syncDirPath
@@ -692,7 +755,7 @@ export function TopBar({
             <FolderSimple size={16} />
           )}
           <span className="hidden lg:inline">
-            {syncDirHandle || syncDirPath ? 'Đã đồng bộ' : 'Thư mục'}
+            {syncDirHandle || syncDirPath ? t('topbar.synced') : t('topbar.folder')}
           </span>
         </button>
 
@@ -700,11 +763,11 @@ export function TopBar({
           type="button"
           disabled={!activeNbId}
           onClick={() => setExportOpen(true)}
-          title="Xuất PDF / PNG / SVG / JSON"
+          title={t('topbar.exportTitle')}
           className="flex h-8 items-center gap-1.5 rounded-lg bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-700 active:scale-[0.98] disabled:opacity-40 transition-all"
         >
           <Export size={15} />
-          <span className="hidden sm:inline">Xuất</span>
+          <span className="hidden sm:inline">{t('topbar.export')}</span>
         </button>
       </div>
     </header>

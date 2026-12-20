@@ -44,6 +44,7 @@ import {
   renderStroke,
 } from '../engine/strokeRenderer';
 import { getTheme } from '../engine/themes';
+import { useT } from '../i18n';
 import { getAsset } from '../storage/db';
 import { setPointerDrawingActive, useAppStore } from '../store/useAppStore';
 import type { ImageBlock, Page, PaperTemplate, PenTool, ShapeData, Stroke, StrokePoint } from '../types/note';
@@ -127,6 +128,7 @@ function ImageBlockOverlay({
   isSelected: boolean;
   interactive: boolean;
 }) {
+  const { t } = useT();
   const { updateImageBlock, deleteImageBlock, snapshotHistory } = useAppStore();
 
   const handleDrag = (e: React.PointerEvent) => {
@@ -299,7 +301,7 @@ function ImageBlockOverlay({
         <button
           type="button"
           onClick={rotate90}
-          title="Xoay ảnh 90°"
+          title={t('page.rotateImage')}
           className="flex h-6 w-6 items-center justify-center rounded text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
         >
           <ArrowClockwise size={13} />
@@ -307,7 +309,7 @@ function ImageBlockOverlay({
         <button
           type="button"
           onClick={cycleOpacity}
-          title={`Độ mờ ảnh: ${Math.round((block.opacity ?? 1) * 100)}% (nhấp để đổi 100% / 60% / 30%)`}
+          title={t('page.imageOpacity', { pct: Math.round((block.opacity ?? 1) * 100) })}
           className="flex h-6 items-center gap-0.5 rounded px-1 text-[10px] font-semibold text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
         >
           <Eye size={12} />
@@ -316,7 +318,7 @@ function ImageBlockOverlay({
         <button
           type="button"
           onClick={toggleLock}
-          title={block.locked ? 'Mở khóa ảnh' : 'Khóa làm nền (không bị lasso chọn nhầm)'}
+          title={block.locked ? t('page.unlockImage') : t('page.lockImage')}
           className={`flex h-6 w-6 items-center justify-center rounded transition-colors ${
             block.locked
               ? 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
@@ -328,7 +330,7 @@ function ImageBlockOverlay({
         <button
           type="button"
           onClick={() => deleteImageBlock(pageId, block.id)}
-          title="Xóa ảnh"
+          title={t('page.deleteImage')}
           className="flex h-6 w-6 items-center justify-center rounded text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/50"
         >
           <Trash size={13} />
@@ -337,7 +339,7 @@ function ImageBlockOverlay({
       {!block.locked && (
         <div
           onPointerDown={handleResize}
-          title="Kéo để đổi cỡ giữ tỷ lệ (giữ Shift để kéo giãn tự do)"
+          title={t('page.resizeProportional')}
           className={`absolute bottom-0 right-0 h-3.5 w-3.5 cursor-nwse-resize rounded-tl bg-blue-600 ${
             isSelected ? 'block' : 'hidden group-hover:block'
           }`}
@@ -354,6 +356,7 @@ export const PageCanvas = memo(function PageCanvas({
   totalPages,
   scrollContainerRef,
 }: Props) {
+  const { t } = useT();
   const {
     activeTool,
     toolConfigs,
@@ -2088,16 +2091,16 @@ export const PageCanvas = memo(function PageCanvas({
       <div className="mb-1.5 flex w-full items-center justify-between px-1 text-[11px] text-zinc-500 dark:text-zinc-400">
         <div className="flex items-center gap-2">
           <span className="font-medium">
-            Trang {pageIndex + 1} / {totalPages}
+            {t('page.of', { current: pageIndex + 1, total: totalPages })}
           </span>
           <select
             value={page.template}
             onChange={(e) => setPageTemplate(page.id, e.target.value as PaperTemplate)}
             className="rounded border border-zinc-200 bg-white/80 px-1.5 py-0.5 text-[11px] text-zinc-600 outline-none hover:border-zinc-300 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
           >
-            {PAPER_TEMPLATES.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.label}
+            {PAPER_TEMPLATES.map((tpl) => (
+              <option key={tpl.id} value={tpl.id}>
+                {t(`paper.${tpl.id}`)}
               </option>
             ))}
           </select>
@@ -2107,6 +2110,7 @@ export const PageCanvas = memo(function PageCanvas({
               {SPACING_PRESET_LABELS.map((preset) => {
                 const active =
                   detectSpacingPreset(page.template, page.lineSpacing) === preset.id;
+                const presetLabel = t(`spacing.${preset.id}`);
                 return (
                   <button
                     key={preset.id}
@@ -2117,14 +2121,14 @@ export const PageCanvas = memo(function PageCanvas({
                         getSpacingForTemplate(page.template, preset.id)
                       )
                     }
-                    title={`Cỡ dòng / ô: ${preset.label}`}
+                    title={t('page.spacingTitle', { label: presetLabel })}
                     className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
                       active
                         ? 'bg-blue-600 text-white'
                         : 'text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-700'
                     }`}
                   >
-                    {preset.label}
+                    {presetLabel}
                   </button>
                 );
               })}
@@ -2136,7 +2140,7 @@ export const PageCanvas = memo(function PageCanvas({
           <button
             type="button"
             onClick={() => togglePageBookmark(page.id)}
-            title="Đánh dấu trang quan trọng"
+            title={t('page.bookmark')}
             className={`rounded p-1 hover:bg-zinc-200/70 dark:hover:bg-zinc-800 ${
               page.bookmarked ? 'text-amber-500 opacity-100' : ''
             }`}
@@ -2146,16 +2150,16 @@ export const PageCanvas = memo(function PageCanvas({
           <button
             type="button"
             onClick={() => addPage(page.id)}
-            title="Chèn trang mới bên dưới"
+            title={t('page.insertBelow')}
             className="flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-zinc-200/70 dark:hover:bg-zinc-800"
           >
             <Plus size={12} />
-            <span>Thêm trang</span>
+            <span>{t('overview.addPage')}</span>
           </button>
           <button
             type="button"
             onClick={() => duplicatePage(page.id)}
-            title="Nhân đôi trang"
+            title={t('page.duplicate')}
             className="rounded p-1 hover:bg-zinc-200/70 dark:hover:bg-zinc-800"
           >
             <Copy size={13} />
@@ -2164,7 +2168,7 @@ export const PageCanvas = memo(function PageCanvas({
             <button
               type="button"
               onClick={() => deletePage(page.id)}
-              title="Xóa trang"
+              title={t('page.delete')}
               className="rounded p-1 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
             >
               <Trash size={13} />
@@ -2293,7 +2297,7 @@ export const PageCanvas = memo(function PageCanvas({
                         <button
                           key={sw.hex}
                           type="button"
-                          title={`Đổi sang ${sw.name}`}
+                          title={t('page.recolorTo', { color: sw.name })}
                           onClick={() => recolorSelection(sw.hex)}
                           className="h-4 w-4 rounded-full border border-zinc-300 hover:scale-110 transition-transform"
                           style={{ backgroundColor: sw.hex }}
@@ -2303,7 +2307,7 @@ export const PageCanvas = memo(function PageCanvas({
                       <button
                         type="button"
                         onClick={() => resizeSelectionStrokes(-1)}
-                        title="Nét mảnh hơn"
+                        title={t('page.thinner')}
                         className="rounded px-1.5 py-0.5 text-[11px] font-semibold text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
                       >
                         -
@@ -2311,7 +2315,7 @@ export const PageCanvas = memo(function PageCanvas({
                       <button
                         type="button"
                         onClick={() => resizeSelectionStrokes(1)}
-                        title="Nét dày hơn"
+                        title={t('page.thicker')}
                         className="rounded px-1.5 py-0.5 text-[11px] font-semibold text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
                       >
                         +
@@ -2321,7 +2325,7 @@ export const PageCanvas = memo(function PageCanvas({
                   <button
                     type="button"
                     onClick={copySelection}
-                    title="Sao chép (Ctrl+C)"
+                    title={t('page.copy')}
                     className="rounded p-1 text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
                   >
                     <Copy size={13} />
@@ -2329,7 +2333,7 @@ export const PageCanvas = memo(function PageCanvas({
                   <button
                     type="button"
                     onClick={duplicateSelection}
-                    title="Nhân đôi (Ctrl+D)"
+                    title={t('page.duplicateSelection')}
                     className="rounded p-1 text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
                   >
                     <Plus size={13} />
@@ -2337,7 +2341,7 @@ export const PageCanvas = memo(function PageCanvas({
                   <button
                     type="button"
                     onClick={deleteSelection}
-                    title="Xóa vùng chọn (Delete)"
+                    title={t('page.deleteSelection')}
                     className="rounded p-1 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/50"
                   >
                     <Trash size={13} />
@@ -2348,7 +2352,7 @@ export const PageCanvas = memo(function PageCanvas({
                 <div
                   onPointerDown={handleSelectionScalePointerDown}
                   style={{ touchAction: 'none' }}
-                  title="Kéo để thu phóng giữ tỷ lệ (giữ Shift để kéo giãn tự do)"
+                  title={t('page.resizeProportional')}
                   className="absolute -bottom-1.5 -right-1.5 h-3.5 w-3.5 cursor-nwse-resize rounded-full border-2 border-white bg-blue-600 shadow"
                 />
               </div>
@@ -2380,9 +2384,9 @@ export const PageCanvas = memo(function PageCanvas({
                   <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 flex items-center gap-2 rounded-full border border-blue-500 bg-white/95 px-3 py-1 text-[11px] font-medium text-blue-700 shadow-lg backdrop-blur-md dark:border-blue-400 dark:bg-zinc-900/95 dark:text-blue-300">
                     <ArrowsDownUp size={13} />
                     <span>
-                      Kéo lên / xuống (
-                      {Math.round(addSpaceBar.currentY - addSpaceBar.originY) >= 0 ? '+' : ''}
-                      {Math.round(addSpaceBar.currentY - addSpaceBar.originY)} px)
+                      {t('page.dragAddSpace', {
+                        delta: `${Math.round(addSpaceBar.currentY - addSpaceBar.originY) >= 0 ? '+' : ''}${Math.round(addSpaceBar.currentY - addSpaceBar.originY)}`,
+                      })}
                     </span>
                     <button
                       type="button"
@@ -2391,11 +2395,11 @@ export const PageCanvas = memo(function PageCanvas({
                         splitPageAt(page.id, addSpaceBar.currentY);
                         setAddSpaceBar(null);
                       }}
-                      title="Tách trang tại vạch này"
+                      title={t('page.splitHere')}
                       className="flex items-center gap-1 rounded-full bg-zinc-100 px-2 py-0.5 text-[10px] font-semibold text-zinc-700 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
                     >
                       <Scissors size={11} />
-                      <span>Tách trang</span>
+                      <span>{t('page.splitPage')}</span>
                     </button>
                     <button
                       type="button"
@@ -2403,7 +2407,7 @@ export const PageCanvas = memo(function PageCanvas({
                       onClick={() => setAddSpaceBar(null)}
                       className="rounded-full bg-blue-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-blue-700"
                     >
-                      Xong
+                      {t('text.done')}
                     </button>
                   </div>
                 </div>
@@ -2470,7 +2474,7 @@ export const PageCanvas = memo(function PageCanvas({
                       className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
                     >
                       <Plus size={14} />
-                      <span>Nhân đôi ảnh</span>
+                      <span>{t('page.ctxDuplicateImage')}</span>
                     </button>
                     <button
                       type="button"
@@ -2484,7 +2488,7 @@ export const PageCanvas = memo(function PageCanvas({
                       className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
                     >
                       <ArrowClockwise size={14} />
-                      <span>Xoay ảnh 90°</span>
+                      <span>{t('page.rotateImage')}</span>
                     </button>
                     <button
                       type="button"
@@ -2501,12 +2505,11 @@ export const PageCanvas = memo(function PageCanvas({
                     >
                       <Eye size={14} />
                       <span>
-                        Độ mờ:{' '}
-                        {Math.round(
-                          ((page.imageBlocks.find((item) => item.id === contextMenu.imageId)?.opacity ?? 1) *
-                            100)
-                        )}
-                        % (đổi)
+                        {t('page.ctxImageOpacity', {
+                          pct: Math.round(
+                            (page.imageBlocks.find((item) => item.id === contextMenu.imageId)?.opacity ?? 1) * 100
+                          ),
+                        })}
                       </span>
                     </button>
                     <button
@@ -2523,12 +2526,12 @@ export const PageCanvas = memo(function PageCanvas({
                       {page.imageBlocks.find((item) => item.id === contextMenu.imageId)?.locked ? (
                         <>
                           <LockOpen size={14} />
-                          <span>Mở khóa ảnh</span>
+                          <span>{t('page.unlockImage')}</span>
                         </>
                       ) : (
                         <>
                           <Lock size={14} />
-                          <span>Khóa làm nền</span>
+                          <span>{t('page.ctxLockBackground')}</span>
                         </>
                       )}
                     </button>
@@ -2542,7 +2545,7 @@ export const PageCanvas = memo(function PageCanvas({
                       className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/50"
                     >
                       <Trash size={14} />
-                      <span>Xóa ảnh</span>
+                      <span>{t('page.deleteImage')}</span>
                     </button>
                   </>
                 ) : (
@@ -2552,11 +2555,11 @@ export const PageCanvas = memo(function PageCanvas({
                       <button
                         type="button"
                         onClick={() => void handlePasteAtPosition(contextMenu.pageX, contextMenu.pageY)}
-                        title="Dán tại vị trí chuột phải"
+                        title={t('page.ctxPasteHere')}
                         className="flex flex-1 items-center justify-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium hover:bg-white dark:hover:bg-zinc-700"
                       >
                         <Copy size={13} />
-                        <span>Dán</span>
+                        <span>{t('page.ctxPaste')}</span>
                       </button>
                       <button
                         type="button"
@@ -2567,11 +2570,11 @@ export const PageCanvas = memo(function PageCanvas({
                           });
                           setContextMenu(null);
                         }}
-                        title="Kéo lên / xuống để thêm hoặc thu hẹp khoảng trống"
+                        title={t('page.addSpaceTitle')}
                         className="flex flex-1 items-center justify-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium hover:bg-white dark:hover:bg-zinc-700"
                       >
                         <ArrowsDownUp size={13} />
-                        <span>Chèn trống</span>
+                        <span>{t('page.addSpace')}</span>
                       </button>
                       <button
                         type="button"
@@ -2579,11 +2582,11 @@ export const PageCanvas = memo(function PageCanvas({
                           splitPageAt(page.id, contextMenu.pageY);
                           setContextMenu(null);
                         }}
-                        title="Tách nửa sau từ vị trí này lên đầu trang mới"
+                        title={t('page.splitPageTitle')}
                         className="flex flex-1 items-center justify-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium hover:bg-white dark:hover:bg-zinc-700"
                       >
                         <Scissors size={13} />
-                        <span>Tách trang</span>
+                        <span>{t('page.splitPage')}</span>
                       </button>
                     </div>
 
@@ -2598,7 +2601,7 @@ export const PageCanvas = memo(function PageCanvas({
                           className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
                         >
                           <Copy size={14} />
-                          <span>Sao chép vùng chọn</span>
+                          <span>{t('page.ctxCopySelection')}</span>
                         </button>
                         <button
                           type="button"
@@ -2609,7 +2612,7 @@ export const PageCanvas = memo(function PageCanvas({
                           className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
                         >
                           <Plus size={14} />
-                          <span>Nhân đôi vùng chọn</span>
+                          <span>{t('page.ctxDuplicateSelection')}</span>
                         </button>
                         <div className="my-1 h-px bg-zinc-200 dark:bg-zinc-700" />
                       </>
@@ -2634,7 +2637,7 @@ export const PageCanvas = memo(function PageCanvas({
                       className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
                     >
                       <TextT size={14} />
-                      <span>Thêm văn bản tại đây</span>
+                      <span>{t('page.ctxAddTextHere')}</span>
                     </button>
                     <button
                       type="button"
@@ -2646,7 +2649,7 @@ export const PageCanvas = memo(function PageCanvas({
                       className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
                     >
                       <ImageIcon size={14} />
-                      <span>Chèn ảnh tại đây...</span>
+                      <span>{t('page.ctxInsertImageHere')}</span>
                     </button>
 
                     <div className="my-1 h-px bg-zinc-200 dark:bg-zinc-700" />
@@ -2657,16 +2660,14 @@ export const PageCanvas = memo(function PageCanvas({
                         setContextMenu(null);
                         void copyPageAsPNG(page, themeId).then((ok) => {
                           showToast(
-                            ok
-                              ? 'Đã sao chép ảnh trang vào Clipboard'
-                              : 'Trình duyệt hạn chế copy ảnh trực tiếp — hãy dùng Xuất PNG'
+                            ok ? t('page.copiedPngToast') : t('page.copyPngFallbackToast')
                           );
                         });
                       }}
                       className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
                     >
                       <Copy size={14} />
-                      <span>Sao chép trang (Ảnh PNG)</span>
+                      <span>{t('page.ctxCopyPagePng')}</span>
                     </button>
                     <button
                       type="button"
@@ -2677,7 +2678,7 @@ export const PageCanvas = memo(function PageCanvas({
                       className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
                     >
                       <Copy size={14} />
-                      <span>Nhân đôi trang</span>
+                      <span>{t('page.duplicate')}</span>
                     </button>
                     <button
                       type="button"
@@ -2688,7 +2689,7 @@ export const PageCanvas = memo(function PageCanvas({
                       className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
                     >
                       <Plus size={14} />
-                      <span>Chèn trang mới phía trên</span>
+                      <span>{t('page.ctxInsertAbove')}</span>
                     </button>
                     <button
                       type="button"
@@ -2699,7 +2700,7 @@ export const PageCanvas = memo(function PageCanvas({
                       className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
                     >
                       <Plus size={14} />
-                      <span>Chèn trang mới bên dưới</span>
+                      <span>{t('page.insertBelow')}</span>
                     </button>
                     <button
                       type="button"
@@ -2712,7 +2713,7 @@ export const PageCanvas = memo(function PageCanvas({
                     >
                       <span className="flex items-center gap-2.5">
                         <Palette size={14} />
-                        <span>Đổi kiểu giấy...</span>
+                        <span>{t('page.ctxChangeTemplate')}</span>
                       </span>
                       <span className="text-[10px] text-zinc-400">
                         {contextMenu.showTemplates ? '▲' : '▼'}
@@ -2720,21 +2721,21 @@ export const PageCanvas = memo(function PageCanvas({
                     </button>
                     {contextMenu.showTemplates && (
                       <div className="mx-1 my-1 grid grid-cols-2 gap-1 rounded-lg bg-zinc-100 p-1 dark:bg-zinc-800">
-                        {PAPER_TEMPLATES.map((t) => (
+                        {PAPER_TEMPLATES.map((tpl) => (
                           <button
-                            key={t.id}
+                            key={tpl.id}
                             type="button"
                             onClick={() => {
-                              setPageTemplate(page.id, t.id);
+                              setPageTemplate(page.id, tpl.id);
                               setContextMenu(null);
                             }}
                             className={`rounded px-2 py-1 text-left text-[11px] ${
-                              page.template === t.id
+                              page.template === tpl.id
                                 ? 'bg-blue-600 text-white'
                                 : 'hover:bg-white dark:hover:bg-zinc-700'
                             }`}
                           >
-                            {t.label}
+                            {t(`paper.${tpl.id}`)}
                           </button>
                         ))}
                       </div>
@@ -2748,18 +2749,18 @@ export const PageCanvas = memo(function PageCanvas({
                       className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
                     >
                       <Export size={14} />
-                      <span>Xuất trang / Sổ tay...</span>
+                      <span>{t('page.ctxExport')}</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => {
                         setContextMenu(null);
-                        void printPages([page], `InkFolio — Trang ${pageIndex + 1}`);
+                        void printPages([page], t('page.printTitle', { n: pageIndex + 1 }));
                       }}
                       className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
                     >
                       <Printer size={14} />
-                      <span>In trang này (Ctrl+P)</span>
+                      <span>{t('page.ctxPrint')}</span>
                     </button>
 
                     <div className="my-1 h-px bg-zinc-200 dark:bg-zinc-700" />
@@ -2772,7 +2773,7 @@ export const PageCanvas = memo(function PageCanvas({
                       className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/50"
                     >
                       <Eraser size={14} />
-                      <span>Xóa sạch trang</span>
+                      <span>{t('page.ctxClearPage')}</span>
                     </button>
                     {totalPages > 1 && (
                       <button
@@ -2784,12 +2785,17 @@ export const PageCanvas = memo(function PageCanvas({
                         className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/50"
                       >
                         <Trash size={14} />
-                        <span>Xóa trang này</span>
+                        <span>{t('page.ctxDeleteThisPage')}</span>
                       </button>
                     )}
                     {clipboard && (
                       <div className="px-2.5 pt-1 text-[10px] text-zinc-400">
-                        Clipboard sẵn sàng ({clipboard.strokes.length + clipboard.textBlocks.length + clipboard.imageBlocks.length} mục)
+                        {t('page.clipboardReady', {
+                          count:
+                            clipboard.strokes.length +
+                            clipboard.textBlocks.length +
+                            clipboard.imageBlocks.length,
+                        })}
                       </div>
                     )}
                   </>

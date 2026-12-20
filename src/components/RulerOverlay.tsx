@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { ArrowsClockwise, X } from '@phosphor-icons/react';
 import { RULER_HEIGHT, snapRulerAngle } from '../engine/ruler';
+import { useT } from '../i18n';
 import { useAppStore } from '../store/useAppStore';
 
 interface Props {
@@ -10,6 +11,7 @@ interface Props {
 }
 
 export function RulerOverlay({ zoom, pageWidth, pageHeight }: Props) {
+  const { t } = useT();
   const { ruler, updateRuler, toggleRuler, darkMode } = useAppStore();
   const rulerRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{
@@ -169,21 +171,21 @@ export function RulerOverlay({ zoom, pageWidth, pageHeight }: Props) {
             e.stopPropagation();
             updateRuler({ angle: 0 });
           }}
-          title="Đặt lại 0 độ"
+          title={t('ruler.reset')}
           className="rounded bg-white/80 px-1.5 py-0.5 text-[10px] font-mono text-blue-700 shadow-xs hover:bg-white dark:bg-slate-800/90 dark:text-sky-300"
         >
           {ruler.angle.toFixed(0)}°
         </button>
 
         <span className="pointer-events-none hidden sm:inline text-[10px] opacity-70">
-          Kẻ sát mép thước để vẽ thẳng · Cuộn để xoay
+          {t('ruler.hint')}
         </span>
 
         <div className="flex items-center gap-1" onPointerDown={(e) => e.stopPropagation()}>
           <button
             type="button"
             onPointerDown={onRotatePointerDown}
-            title="Kéo để xoay góc thước"
+            title={t('ruler.rotate')}
             className="flex h-6 w-6 cursor-ew-resize items-center justify-center rounded-full bg-white/85 text-blue-600 shadow-xs hover:bg-white dark:bg-slate-800 dark:text-sky-300"
           >
             <ArrowsClockwise size={12} />
@@ -194,7 +196,7 @@ export function RulerOverlay({ zoom, pageWidth, pageHeight }: Props) {
               e.stopPropagation();
               toggleRuler();
             }}
-            title="Ẩn thước (R)"
+            title={t('ruler.hide')}
             className="flex h-6 w-6 items-center justify-center rounded-full bg-white/85 text-zinc-600 shadow-xs hover:text-red-500 dark:bg-slate-800 dark:text-zinc-300"
           >
             <X size={12} />

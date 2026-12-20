@@ -26,6 +26,7 @@ import {
 } from '../engine/paperRenderer';
 import { HIGHLIGHTER_SWATCHES, INK_SWATCHES, adaptInkColor } from '../engine/smartColor';
 import type { StampKind } from '../engine/stamps';
+import { useT } from '../i18n';
 import { useAppStore } from '../store/useAppStore';
 import type { ActiveTool, PenTool } from '../types/note';
 
@@ -36,6 +37,7 @@ function isPenTool(tool: ActiveTool): tool is PenTool {
 }
 
 export function FloatingToolbar() {
+  const { t } = useT();
   const {
     activeTool,
     setActiveTool,
@@ -123,27 +125,27 @@ export function FloatingToolbar() {
   const quickSizes = currentPen === 'highlighter' ? [7, 11, 16] : [2, 3.5, 6];
 
   const toolItems: { id: ActiveTool; label: string; shortcut: string; icon: React.ReactNode }[] = [
-    { id: 'ballpoint', label: 'Bút bi', shortcut: 'P', icon: <Pen size={17} /> },
-    { id: 'fountain', label: 'Bút máy', shortcut: '', icon: <PenNib size={17} /> },
-    { id: 'pencil', label: 'Bút chì', shortcut: '', icon: <PencilSimple size={17} /> },
-    { id: 'highlighter', label: 'Dạ quang', shortcut: 'H', icon: <Highlighter size={17} /> },
-    { id: 'eraser', label: 'Tẩy', shortcut: 'E', icon: <Eraser size={17} /> },
-    { id: 'lasso', label: 'Khoanh chọn', shortcut: 'L', icon: <Lasso size={17} /> },
-    { id: 'text', label: 'Văn bản / Toán / Code', shortcut: 'T', icon: <TextT size={17} /> },
-    { id: 'laser', label: 'Bút Laser trình chiếu', shortcut: 'K', icon: <Sparkle size={17} /> },
-    { id: 'pan', label: 'Kéo trang', shortcut: 'Space', icon: <Hand size={17} /> },
+    { id: 'ballpoint', label: t('tool.ballpoint'), shortcut: 'P', icon: <Pen size={17} /> },
+    { id: 'fountain', label: t('tool.fountain'), shortcut: '', icon: <PenNib size={17} /> },
+    { id: 'pencil', label: t('tool.pencil'), shortcut: '', icon: <PencilSimple size={17} /> },
+    { id: 'highlighter', label: t('tool.highlighter'), shortcut: 'H', icon: <Highlighter size={17} /> },
+    { id: 'eraser', label: t('tool.eraser'), shortcut: 'E', icon: <Eraser size={17} /> },
+    { id: 'lasso', label: t('tool.lasso'), shortcut: 'L', icon: <Lasso size={17} /> },
+    { id: 'text', label: t('tool.text'), shortcut: 'T', icon: <TextT size={17} /> },
+    { id: 'laser', label: t('tool.laser'), shortcut: 'K', icon: <Sparkle size={17} /> },
+    { id: 'pan', label: t('tool.pan'), shortcut: 'Space', icon: <Hand size={17} /> },
   ];
 
   const stampOptions: { id: StampKind; label: string }[] = [
-    { id: 'oxy', label: 'Hệ trục Oxy' },
-    { id: 'numberline', label: 'Trục số' },
-    { id: 'oxyz', label: 'Không gian Oxyz' },
-    { id: 'unit-circle', label: 'Đường tròn lượng giác' },
-    { id: 'parabola', label: 'Đồ thị Parabol y = x²' },
-    { id: 'sine-wave', label: 'Sóng lượng giác sin(x)' },
-    { id: 'matrix-3x3', label: 'Ma trận 3×3' },
-    { id: 'binary-tree', label: 'Cây nhị phân (Tree)' },
-    { id: 'flowchart', label: 'Lưu đồ thuật toán' },
+    { id: 'oxy', label: t('stamp.oxy') },
+    { id: 'numberline', label: t('stamp.numberline') },
+    { id: 'oxyz', label: t('stamp.oxyz') },
+    { id: 'unit-circle', label: t('stamp.unit-circle') },
+    { id: 'parabola', label: t('stamp.parabola') },
+    { id: 'sine-wave', label: t('stamp.sine-wave') },
+    { id: 'matrix-3x3', label: t('stamp.matrix-3x3') },
+    { id: 'binary-tree', label: t('stamp.binary-tree') },
+    { id: 'flowchart', label: t('stamp.flowchart') },
   ];
 
   return (
@@ -155,17 +157,17 @@ export function FloatingToolbar() {
       {settingsOpen && (
         <div className="pointer-events-auto w-80 rounded-2xl border border-zinc-200/90 bg-white/95 p-3.5 shadow-xl backdrop-blur-md dark:border-zinc-700/80 dark:bg-zinc-900/95 text-xs space-y-3">
           <div className="font-semibold text-zinc-900 dark:text-zinc-100">
-            Cử chỉ thông minh & Giấy
+            {t('toolbar.settingsHeader')}
           </div>
 
           <div className="space-y-2">
             <label className="flex items-center justify-between cursor-pointer">
               <div>
                 <div className="font-medium text-zinc-800 dark:text-zinc-200">
-                  Cảm ứng lực nhấn bút
+                  {t('toolbar.pressure')}
                 </div>
                 <div className="text-[11px] text-zinc-500">
-                  Bật để thanh đậm theo lực ấn, tắt để nét đều mượt
+                  {t('toolbar.pressureDesc')}
                 </div>
               </div>
               <input
@@ -179,9 +181,9 @@ export function FloatingToolbar() {
             <label className="flex items-center justify-between cursor-pointer">
               <div>
                 <div className="font-medium text-zinc-800 dark:text-zinc-200">
-                  Chống tỳ tay (Palm Rejection)
+                  {t('toolbar.palmRejection')}
                 </div>
-                <div className="text-[11px] text-zinc-500">Bút vẽ, ngón tay dùng để cuộn trang</div>
+                <div className="text-[11px] text-zinc-500">{t('toolbar.palmRejectionDesc')}</div>
               </div>
               <input
                 type="checkbox"
@@ -194,9 +196,9 @@ export function FloatingToolbar() {
             <label className="flex items-center justify-between cursor-pointer">
               <div>
                 <div className="font-medium text-zinc-800 dark:text-zinc-200">
-                  Gạch xóa (Scratch-out)
+                  {t('toolbar.scratchOut')}
                 </div>
-                <div className="text-[11px] text-zinc-500">Quệt qua lại lên nét chữ để xóa nhanh</div>
+                <div className="text-[11px] text-zinc-500">{t('toolbar.scratchOutDesc')}</div>
               </div>
               <input
                 type="checkbox"
@@ -209,10 +211,10 @@ export function FloatingToolbar() {
             <label className="flex items-center justify-between cursor-pointer">
               <div>
                 <div className="font-medium text-zinc-800 dark:text-zinc-200">
-                  Khoanh tròn để chọn (Instant Lasso)
+                  {t('toolbar.instantLasso')}
                 </div>
                 <div className="text-[11px] text-zinc-500">
-                  Vẽ vòng kín quanh nét cũ để chọn ngay không cần đổi bút
+                  {t('toolbar.instantLassoDesc')}
                 </div>
               </div>
               <input
@@ -226,9 +228,9 @@ export function FloatingToolbar() {
             <label className="flex items-center justify-between cursor-pointer">
               <div>
                 <div className="font-medium text-zinc-800 dark:text-zinc-200">
-                  Giữ tay nắn hình học
+                  {t('toolbar.holdToShape')}
                 </div>
-                <div className="text-[11px] text-zinc-500">Đường thẳng, mũi tên, tròn, vuông, tam giác</div>
+                <div className="text-[11px] text-zinc-500">{t('toolbar.holdToShapeDesc')}</div>
               </div>
               <input
                 type="checkbox"
@@ -242,7 +244,7 @@ export function FloatingToolbar() {
           {hasActivePage && activePageId && activePageTemplate && (
             <div className="pt-2 border-t border-zinc-200 dark:border-zinc-800 space-y-1.5">
               <div className="font-medium text-zinc-700 dark:text-zinc-300">
-                Mẫu giấy trang hiện tại
+                {t('toolbar.pageTemplate')}
               </div>
               <div className="grid grid-cols-3 gap-1">
                 {PAPER_TEMPLATES.map((tpl) => (
@@ -256,7 +258,7 @@ export function FloatingToolbar() {
                         : 'border-zinc-200 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800'
                     }`}
                   >
-                    {tpl.label}
+                    {t(`paper.${tpl.id}`)}
                   </button>
                 ))}
               </div>
@@ -264,7 +266,7 @@ export function FloatingToolbar() {
               {activePageTemplate !== 'blank' && (
                 <div className="pt-1.5 flex items-center justify-between gap-2">
                   <span className="text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
-                    Kích thước dòng / ô
+                    {t('toolbar.lineSpacing')}
                   </span>
                   <div className="flex items-center gap-1">
                     {SPACING_PRESET_LABELS.map((preset) => {
@@ -287,7 +289,7 @@ export function FloatingToolbar() {
                               : 'border-zinc-200 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800'
                           }`}
                         >
-                          {preset.label}
+                          {t(`spacing.${preset.id}`)}
                         </button>
                       );
                     })}
@@ -299,12 +301,10 @@ export function FloatingToolbar() {
 
           <div className="pt-2 border-t border-zinc-200 dark:border-zinc-800 text-[11px] text-zinc-500 space-y-1">
             <div className="font-medium text-zinc-700 dark:text-zinc-300">
-              {stylusDetected
-                ? 'Bút Stylus: Đã nhận diện tín hiệu bút'
-                : 'Bút Stylus: Chạm bút lên giấy để nhận diện'}
+              {stylusDetected ? t('toolbar.stylusOn') : t('toolbar.stylusOff')}
             </div>
-            <div>Phím tắt: `P` Bút · `H` Dạ quang · `E` Tẩy · `L` Khoanh · `T` Chữ · `K` Laser · `R` Thước · `F11` Toàn màn hình</div>
-            <div>`Ctrl+Z/Y` Hoàn tác · `Ctrl+K` Tìm · `Ctrl+G` Tổng quan trang · `Space+Kéo` Di chuyển</div>
+            <div>{t('toolbar.shortcuts1')}</div>
+            <div>{t('toolbar.shortcuts2')}</div>
           </div>
         </div>
       )}
@@ -313,7 +313,7 @@ export function FloatingToolbar() {
       {stampsOpen && activePageId && (
         <div className="pointer-events-auto w-60 rounded-2xl border border-zinc-200/90 bg-white/95 p-2.5 shadow-xl backdrop-blur-md dark:border-zinc-700/80 dark:bg-zinc-900/95 text-xs space-y-1">
           <div className="px-2 py-1 text-[11px] font-semibold text-zinc-500">
-            Chèn mẫu trục &amp; hình học nhanh
+            {t('toolbar.stampsHeader')}
           </div>
           {stampOptions.map((st) => (
             <button
@@ -369,7 +369,7 @@ export function FloatingToolbar() {
                     e.stopPropagation();
                     deletePenPreset(preset.id);
                   }}
-                  title="Xóa mẫu bút"
+                  title={t('toolbar.deletePreset')}
                   className="hidden group-hover/preset:flex -ml-1 mr-0.5 h-3.5 w-3.5 items-center justify-center rounded-full bg-zinc-200 text-zinc-700 hover:bg-red-500 hover:text-white dark:bg-zinc-700 dark:text-zinc-200"
                 >
                   <X size={8} />
@@ -381,7 +381,7 @@ export function FloatingToolbar() {
         <button
           type="button"
           onClick={() => saveCurrentAsPreset()}
-          title="Lưu màu & cỡ nét đang chọn thành mẫu nhanh"
+          title={t('toolbar.savePreset')}
           className="flex h-5 w-5 items-center justify-center rounded-full border border-dashed border-zinc-400 text-zinc-500 hover:border-blue-500 hover:text-blue-600 dark:border-zinc-600"
         >
           <Plus size={11} />
@@ -426,7 +426,7 @@ export function FloatingToolbar() {
                   : 'bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300'
               }`}
             >
-              Xóa cả nét
+              {t('eraser.stroke')}
             </button>
             <button
               type="button"
@@ -437,7 +437,7 @@ export function FloatingToolbar() {
                   : 'bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300'
               }`}
             >
-              Vùng nhỏ
+              {t('eraser.partial')}
             </button>
             <button
               type="button"
@@ -448,7 +448,7 @@ export function FloatingToolbar() {
                   : 'bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300'
               }`}
             >
-              Chỉ dạ quang
+              {t('eraser.highlighter')}
             </button>
           </div>
         ) : (
@@ -479,7 +479,7 @@ export function FloatingToolbar() {
               })}
 
               <label
-                title="Chọn màu tùy chỉnh"
+                title={t('toolbar.customColor')}
                 className="relative flex h-5 w-5 cursor-pointer items-center justify-center rounded-full border border-dashed border-zinc-400 text-[10px] font-bold text-zinc-500 hover:border-blue-500 overflow-hidden"
               >
                 <span>+</span>
@@ -503,7 +503,7 @@ export function FloatingToolbar() {
                   <button
                     key={sz}
                     type="button"
-                    title={`Cỡ nét ${sz}px`}
+                    title={t('toolbar.strokeSize', { size: sz })}
                     onClick={() => updateToolConfig(currentPen, { size: sz })}
                     className={`flex h-7 w-7 items-center justify-center rounded-lg transition-colors ${
                       selected
@@ -525,7 +525,7 @@ export function FloatingToolbar() {
                 step={0.5}
                 value={config.size}
                 onChange={(e) => updateToolConfig(currentPen, { size: parseFloat(e.target.value) })}
-                title={`Độ dày: ${config.size}px`}
+                title={t('toolbar.strokeThickness', { size: config.size })}
                 className="hidden sm:block w-16 accent-blue-600 cursor-pointer"
               />
             </div>
@@ -539,7 +539,7 @@ export function FloatingToolbar() {
           <button
             type="button"
             onClick={toggleRuler}
-            title="Thước kẻ thẳng (R)"
+            title={t('toolbar.ruler')}
             className={`flex h-9 w-9 items-center justify-center rounded-xl transition-colors ${
               rulerVisible
                 ? 'bg-blue-600 text-white shadow-sm'
@@ -555,7 +555,7 @@ export function FloatingToolbar() {
               setSettingsOpen(false);
               setStampsOpen((v) => !v);
             }}
-            title="Chèn hệ trục & hình học nhanh"
+            title={t('toolbar.stamps')}
             className={`flex h-9 w-9 items-center justify-center rounded-xl transition-colors disabled:opacity-40 ${
               stampsOpen
                 ? 'bg-blue-600 text-white shadow-sm'
@@ -568,7 +568,7 @@ export function FloatingToolbar() {
             type="button"
             disabled={!hasActivePage}
             onClick={() => imageInputRef.current?.click()}
-            title="Chèn hình ảnh vào trang"
+            title={t('toolbar.insertImage')}
             className="flex h-9 w-9 items-center justify-center rounded-xl text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-40 dark:text-zinc-300 dark:hover:bg-zinc-800"
           >
             <ImageIcon size={17} />
@@ -576,7 +576,7 @@ export function FloatingToolbar() {
           <button
             type="button"
             onClick={() => pdfInputRef.current?.click()}
-            title="Chèn PDF vào sổ tay hiện tại"
+            title={t('toolbar.insertPdf')}
             className="flex h-9 w-9 items-center justify-center rounded-xl text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
           >
             <FilePdf size={17} />
@@ -587,7 +587,7 @@ export function FloatingToolbar() {
               setStampsOpen(false);
               setSettingsOpen((v) => !v);
             }}
-            title="Cài đặt cử chỉ & Mẫu giấy"
+            title={t('toolbar.settings')}
             className={`flex h-9 w-9 items-center justify-center rounded-xl transition-colors ${
               settingsOpen
                 ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900'
