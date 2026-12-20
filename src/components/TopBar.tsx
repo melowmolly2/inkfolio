@@ -646,7 +646,7 @@ export function TopBar({
           </button>
 
           {langMenuOpen && (
-            <div className="absolute right-0 top-10 z-40 w-44 rounded-xl border border-zinc-200 bg-white/95 p-1.5 shadow-xl backdrop-blur-md dark:border-zinc-700 dark:bg-zinc-900/95">
+            <div className="absolute right-0 top-10 z-40 w-48 max-h-80 overflow-y-auto inkfolio-scroll rounded-xl border border-zinc-200 bg-white/95 p-1.5 shadow-xl backdrop-blur-md dark:border-zinc-700 dark:bg-zinc-900/95">
               <div className="px-2 py-1 text-[11px] font-semibold text-zinc-400 uppercase tracking-wider">
                 {t('topbar.languageHeader')}
               </div>

@@ -24,9 +24,20 @@
   <Resources>
     <Resource Language="en-US" />
     <Resource Language="vi-VN" />
+    <Resource Language="es-ES" />
+    <Resource Language="pt-BR" />
+    <Resource Language="fr-FR" />
+    <Resource Language="de-DE" />
+    <Resource Language="it-IT" />
+    <Resource Language="ru-RU" />
     <Resource Language="ja-JP" />
     <Resource Language="ko-KR" />
     <Resource Language="zh-CN" />
+    <Resource Language="zh-TW" />
+    <Resource Language="id-ID" />
+    <Resource Language="th-TH" />
+    <Resource Language="hi-IN" />
+    <Resource Language="tr-TR" />
   </Resources>
 
   <Applications>

@@ -20,8 +20,25 @@ describe('i18n translations', () => {
     }
   });
 
-  it('defines all 5 supported languages with complete keys', () => {
-    const languages: Language[] = ['vi', 'en', 'ja', 'ko', 'zh'];
+  it('defines all 16 supported languages with complete keys', () => {
+    const languages: Language[] = [
+      'vi',
+      'en',
+      'es',
+      'pt',
+      'fr',
+      'de',
+      'it',
+      'ru',
+      'ja',
+      'ko',
+      'zh',
+      'zh-TW',
+      'id',
+      'th',
+      'hi',
+      'tr',
+    ];
     expect(LANGUAGE_OPTIONS.map((o) => o.id)).toEqual(languages);
 
     const allKeys = Object.keys(TRANSLATIONS.vi) as TranslationKey[];
@@ -39,31 +56,29 @@ describe('i18n translations', () => {
   it('interpolates parameters cleanly across languages', () => {
     expect(translate('vi', 'page.of', { current: 2, total: 5 })).toBe('Trang 2 / 5');
     expect(translate('en', 'page.of', { current: 2, total: 5 })).toBe('Page 2 / 5');
+    expect(translate('es', 'page.of', { current: 2, total: 5 })).toBe('Página 2 / 5');
+    expect(translate('de', 'page.of', { current: 2, total: 5 })).toBe('Seite 2 / 5');
     expect(translate('ja', 'page.of', { current: 2, total: 5 })).toBe('ページ 2 / 5');
     expect(translate('ko', 'page.of', { current: 2, total: 5 })).toBe('페이지 2 / 5');
     expect(translate('zh', 'page.of', { current: 2, total: 5 })).toBe('第 2 / 5 页');
+    expect(translate('zh-TW', 'page.of', { current: 2, total: 5 })).toBe('第 2 / 5 頁');
+    expect(translate('ru', 'page.of', { current: 2, total: 5 })).toBe('Стр. 2 / 5');
+    expect(translate('th', 'page.of', { current: 2, total: 5 })).toBe('หน้า 2 / 5');
   });
 
   it('validates language codes and maps locale codes', () => {
-    expect(isSupportedLanguage('vi')).toBe(true);
-    expect(isSupportedLanguage('en')).toBe(true);
-    expect(isSupportedLanguage('ja')).toBe(true);
-    expect(isSupportedLanguage('ko')).toBe(true);
-    expect(isSupportedLanguage('zh')).toBe(true);
-    expect(isSupportedLanguage('fr')).toBe(false);
+    for (const opt of LANGUAGE_OPTIONS) {
+      expect(isSupportedLanguage(opt.id)).toBe(true);
+      expect(getLocaleCode(opt.id)).toBe(opt.locale);
+    }
+    expect(isSupportedLanguage('xx')).toBe(false);
     expect(isSupportedLanguage(null)).toBe(false);
-
-    expect(getLocaleCode('vi')).toBe('vi-VN');
-    expect(getLocaleCode('en')).toBe('en-US');
-    expect(getLocaleCode('ja')).toBe('ja-JP');
-    expect(getLocaleCode('ko')).toBe('ko-KR');
-    expect(getLocaleCode('zh')).toBe('zh-CN');
   });
 
   it('detects initial language from localStorage when present', () => {
     if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(LANGUAGE_STORAGE_KEY, 'ja');
-      expect(detectInitialLanguage()).toBe('ja');
+      localStorage.setItem(LANGUAGE_STORAGE_KEY, 'zh-TW');
+      expect(detectInitialLanguage()).toBe('zh-TW');
     }
   });
 });

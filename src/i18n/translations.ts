@@ -1,4 +1,22 @@
-export type Language = 'vi' | 'en' | 'ja' | 'ko' | 'zh';
+import { EXTRA_LOCALES } from './extraLocales';
+
+export type Language =
+  | 'vi'
+  | 'en'
+  | 'es'
+  | 'pt'
+  | 'fr'
+  | 'de'
+  | 'it'
+  | 'ru'
+  | 'ja'
+  | 'ko'
+  | 'zh'
+  | 'zh-TW'
+  | 'id'
+  | 'th'
+  | 'hi'
+  | 'tr';
 
 export interface LanguageOption {
   id: Language;
@@ -10,15 +28,28 @@ export interface LanguageOption {
 export const LANGUAGE_OPTIONS: LanguageOption[] = [
   { id: 'vi', label: 'Tiếng Việt', shortLabel: 'VI', locale: 'vi-VN' },
   { id: 'en', label: 'English', shortLabel: 'EN', locale: 'en-US' },
+  { id: 'es', label: 'Español', shortLabel: 'ES', locale: 'es-ES' },
+  { id: 'pt', label: 'Português', shortLabel: 'PT', locale: 'pt-BR' },
+  { id: 'fr', label: 'Français', shortLabel: 'FR', locale: 'fr-FR' },
+  { id: 'de', label: 'Deutsch', shortLabel: 'DE', locale: 'de-DE' },
+  { id: 'it', label: 'Italiano', shortLabel: 'IT', locale: 'it-IT' },
+  { id: 'ru', label: 'Русский', shortLabel: 'RU', locale: 'ru-RU' },
   { id: 'ja', label: '日本語', shortLabel: 'JA', locale: 'ja-JP' },
   { id: 'ko', label: '한국어', shortLabel: 'KO', locale: 'ko-KR' },
-  { id: 'zh', label: '简体中文', shortLabel: 'ZH', locale: 'zh-CN' },
+  { id: 'zh', label: '简体中文', shortLabel: '简中', locale: 'zh-CN' },
+  { id: 'zh-TW', label: '繁體中文', shortLabel: '繁中', locale: 'zh-TW' },
+  { id: 'id', label: 'Bahasa Indonesia', shortLabel: 'ID', locale: 'id-ID' },
+  { id: 'th', label: 'ไทย', shortLabel: 'TH', locale: 'th-TH' },
+  { id: 'hi', label: 'हिन्दी', shortLabel: 'HI', locale: 'hi-IN' },
+  { id: 'tr', label: 'Türkçe', shortLabel: 'TR', locale: 'tr-TR' },
 ];
+
+const SUPPORTED_LANGUAGE_SET = new Set<string>(LANGUAGE_OPTIONS.map((o) => o.id));
 
 export const LANGUAGE_STORAGE_KEY = 'inkfolio:lang';
 
 export function isSupportedLanguage(value: unknown): value is Language {
-  return value === 'vi' || value === 'en' || value === 'ja' || value === 'ko' || value === 'zh';
+  return typeof value === 'string' && SUPPORTED_LANGUAGE_SET.has(value);
 }
 
 export function getLocaleCode(lang: Language): string {
@@ -35,9 +66,20 @@ export function detectInitialLanguage(): Language {
   if (typeof navigator !== 'undefined' && navigator.language) {
     const lower = navigator.language.toLowerCase();
     if (lower.startsWith('vi')) return 'vi';
+    if (lower.startsWith('zh-tw') || lower.startsWith('zh-hk') || lower.startsWith('zh-hant')) return 'zh-TW';
+    if (lower.startsWith('zh')) return 'zh';
     if (lower.startsWith('ja')) return 'ja';
     if (lower.startsWith('ko')) return 'ko';
-    if (lower.startsWith('zh')) return 'zh';
+    if (lower.startsWith('es')) return 'es';
+    if (lower.startsWith('pt')) return 'pt';
+    if (lower.startsWith('fr')) return 'fr';
+    if (lower.startsWith('de')) return 'de';
+    if (lower.startsWith('it')) return 'it';
+    if (lower.startsWith('ru')) return 'ru';
+    if (lower.startsWith('id')) return 'id';
+    if (lower.startsWith('th')) return 'th';
+    if (lower.startsWith('hi')) return 'hi';
+    if (lower.startsWith('tr')) return 'tr';
     if (lower.startsWith('en')) return 'en';
   }
   return 'vi';
@@ -942,6 +984,17 @@ export const TRANSLATIONS: Record<Language, Record<TranslationKey, string>> = {
   ja,
   ko,
   zh,
+  'zh-TW': { ...en, ...EXTRA_LOCALES['zh-TW'] },
+  es: { ...en, ...EXTRA_LOCALES.es },
+  pt: { ...en, ...EXTRA_LOCALES.pt },
+  fr: { ...en, ...EXTRA_LOCALES.fr },
+  de: { ...en, ...EXTRA_LOCALES.de },
+  it: { ...en, ...EXTRA_LOCALES.it },
+  ru: { ...en, ...EXTRA_LOCALES.ru },
+  id: { ...en, ...EXTRA_LOCALES.id },
+  th: { ...en, ...EXTRA_LOCALES.th },
+  hi: { ...en, ...EXTRA_LOCALES.hi },
+  tr: { ...en, ...EXTRA_LOCALES.tr },
 };
 
 export function translate(
