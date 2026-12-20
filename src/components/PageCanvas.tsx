@@ -36,7 +36,7 @@ import {
 import { renderPdfPageToCanvas } from '../engine/pdfImport';
 import { detectRulerEdgeLock, projectPointOntoRulerEdge } from '../engine/ruler';
 import { recognizeShape } from '../engine/shapeRecognition';
-import { INK_SWATCHES, adaptInkColor, getHighlighterComposite } from '../engine/smartColor';
+import { adaptInkColor, getHighlighterComposite, getInkSwatches } from '../engine/smartColor';
 import {
   computeBBox,
   computeShapeBBox,
@@ -369,6 +369,7 @@ export const PageCanvas = memo(function PageCanvas({
     zoom,
     themeId,
     darkMode,
+    colorblindSafePalette,
     isActivePage,
     ruler,
     selection,
@@ -425,6 +426,7 @@ export const PageCanvas = memo(function PageCanvas({
       zoom: s.zoom,
       themeId: s.themeId,
       darkMode: s.darkMode,
+      colorblindSafePalette: s.colorblindSafePalette,
       isActivePage: s.activePageId === page.id,
       ruler: s.ruler.visible && s.activePageId === page.id ? s.ruler : null,
       selection: s.selection && s.selection.pageId === page.id ? s.selection : null,
@@ -2293,7 +2295,7 @@ export const PageCanvas = memo(function PageCanvas({
                 >
                   {activeSelection.strokeIds.length > 0 && (
                     <>
-                      {INK_SWATCHES.slice(0, 5).map((sw) => (
+                      {getInkSwatches(colorblindSafePalette).slice(0, 5).map((sw) => (
                         <button
                           key={sw.hex}
                           type="button"

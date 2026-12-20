@@ -1,19 +1,53 @@
-export const INK_SWATCHES = [
+export interface ColorSwatch {
+  readonly name: string;
+  readonly hex: string;
+}
+
+export const INK_SWATCHES: readonly ColorSwatch[] = [
   { name: 'Đen than', hex: '#18181b' },
   { name: 'Xanh Cobalt', hex: '#2563eb' },
   { name: 'Đỏ son', hex: '#dc2626' },
   { name: 'Xanh lá', hex: '#15803d' },
   { name: 'Hổ phách', hex: '#d97706' },
   { name: 'Tím mận', hex: '#7c3aed' },
-] as const;
+];
 
-export const HIGHLIGHTER_SWATCHES = [
+/**
+ * Okabe-Ito colorblind-safe ink palette (distinguishable across
+ * Deuteranopia, Protanopia, and Tritanopia).
+ */
+export const COLORBLIND_INK_SWATCHES: readonly ColorSwatch[] = [
+  { name: 'Black (#000000)', hex: '#000000' },
+  { name: 'Okabe Blue (#0072B2)', hex: '#0072b2' },
+  { name: 'Vermilion (#D55E00)', hex: '#d55e00' },
+  { name: 'Bluish Green (#009E73)', hex: '#009e73' },
+  { name: 'Orange (#E69F00)', hex: '#e69f00' },
+  { name: 'Reddish Purple (#CC79A7)', hex: '#cc79a7' },
+];
+
+export const HIGHLIGHTER_SWATCHES: readonly ColorSwatch[] = [
   { name: 'Vàng chanh', hex: '#fde047' },
   { name: 'Bạc hà', hex: '#86efac' },
   { name: 'Xanh trời', hex: '#7dd3fc' },
   { name: 'Hồng phấn', hex: '#f9a8d4' },
   { name: 'Cam nhạt', hex: '#fdba74' },
-] as const;
+];
+
+export const COLORBLIND_HIGHLIGHTER_SWATCHES: readonly ColorSwatch[] = [
+  { name: 'Okabe Yellow (#F0E442)', hex: '#f0e442' },
+  { name: 'Sky Blue (#56B4E9)', hex: '#56b4e9' },
+  { name: 'Okabe Orange (#E69F00)', hex: '#e69f00' },
+  { name: 'Reddish Purple (#CC79A7)', hex: '#cc79a7' },
+  { name: 'Bluish Green (#009E73)', hex: '#009e73' },
+];
+
+export function getInkSwatches(colorblindSafe: boolean): readonly ColorSwatch[] {
+  return colorblindSafe ? COLORBLIND_INK_SWATCHES : INK_SWATCHES;
+}
+
+export function getHighlighterSwatches(colorblindSafe: boolean): readonly ColorSwatch[] {
+  return colorblindSafe ? COLORBLIND_HIGHLIGHTER_SWATCHES : HIGHLIGHTER_SWATCHES;
+}
 
 function parseHex(hex: string): [number, number, number] | null {
   const clean = hex.trim().replace(/^#/, '');

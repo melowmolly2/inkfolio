@@ -21,7 +21,7 @@ import {
   hitTestStroke,
   splitStrokeByEraser,
 } from '../engine/strokeRenderer';
-import { getTheme, type ThemeId } from '../engine/themes';
+import { getTheme, resolveSystemTheme, type ThemeId } from '../engine/themes';
 import {
   LANGUAGE_STORAGE_KEY,
   detectInitialLanguage,
@@ -118,6 +118,8 @@ interface AppState {
   holdToShapeEnabled: boolean;
   zoom: number;
   themeId: ThemeId;
+  followSystemTheme: boolean;
+  colorblindSafePalette: boolean;
   language: Language;
   darkMode: boolean;
   focusMode: boolean;
@@ -158,6 +160,9 @@ interface AppState {
   toggleHoldToShape: () => void;
   setZoom: (zoom: number) => void;
   setTheme: (themeId: ThemeId) => void;
+  setFollowSystemTheme: (enabled: boolean) => void;
+  syncSystemTheme: () => void;
+  toggleColorblindSafePalette: () => void;
   setLanguage: (language: Language) => void;
   toggleDarkMode: () => void;
   setFocusMode: (enabled: boolean) => void;
@@ -543,6 +548,8 @@ export const useAppStore = create<AppState>((set, get) => {
     holdToShapeEnabled: true,
     zoom: 1,
     themeId: 'light',
+    followSystemTheme: false,
+    colorblindSafePalette: false,
     language: detectInitialLanguage(),
     darkMode: false,
     focusMode: false,
@@ -579,6 +586,8 @@ export const useAppStore = create<AppState>((set, get) => {
 
       const [
         savedTheme,
+        savedFollowSystem,
+        savedColorblindSafe,
         savedLanguage,
         savedDark,
         savedPalm,
@@ -596,6 +605,8 @@ export const useAppStore = create<AppState>((set, get) => {
         serverSync,
       ] = await Promise.all([
         getMeta<ThemeId>('themeId'),
+        getMeta<boolean>('followSystemTheme'),
+        getMeta<boolean>('colorblindSafePalette'),
         getMeta<Language>('language'),
         getMeta<boolean>('darkMode'),
         getMeta<boolean>('palmRejection'),
@@ -645,7 +656,11 @@ export const useAppStore = create<AppState>((set, get) => {
 
       const activeNb =
         notebooks.find((n) => n.id === savedActiveId) ?? notebooks[0] ?? null;
-      const themeId: ThemeId = savedTheme ?? (savedDark ? 'dark' : 'light');
+      const followSystemTheme = savedFollowSystem ?? false;
+      const colorblindSafePalette = savedColorblindSafe ?? false;
+      const themeId: ThemeId = followSystemTheme
+        ? resolveSystemTheme()
+        : (savedTheme ?? (savedDark ? 'dark' : 'light'));
       const dark = applyThemeDom(themeId);
       const language: Language = isSupportedLanguage(savedLanguage)
         ? savedLanguage
@@ -688,6 +703,8 @@ export const useAppStore = create<AppState>((set, get) => {
         toolConfigs: restoredToolConfigs,
         eraserMode: restoredEraserMode,
         themeId,
+        followSystemTheme,
+        colorblindSafePalette,
         language,
         darkMode: dark,
         palmRejection: savedPalm ?? true,
@@ -836,11 +853,47 @@ export const useAppStore = create<AppState>((set, get) => {
     setTheme: (themeId) => {
       const isDark = applyThemeDom(themeId);
       const lang = get().language;
-      set({ themeId, darkMode: isDark });
+      set({ themeId, darkMode: isDark, followSystemTheme: false });
       void setMeta('themeId', themeId);
       void setMeta('darkMode', isDark);
+      void setMeta('followSystemTheme', false);
       const themeLabel = translate(lang, `theme.${themeId}` as TranslationKey);
       get().showToast(translate(lang, 'topbar.themeTitle', { theme: themeLabel }));
+    },
+
+    setFollowSystemTheme: (enabled) => {
+      const lang = get().language;
+      if (enabled) {
+        const resolved = resolveSystemTheme();
+        const isDark = applyThemeDom(resolved);
+        set({ followSystemTheme: true, themeId: resolved, darkMode: isDark });
+        void setMeta('followSystemTheme', true);
+        void setMeta('themeId', resolved);
+        void setMeta('darkMode', isDark);
+        get().showToast(translate(lang, 'theme.system'));
+      } else {
+        set({ followSystemTheme: false });
+        void setMeta('followSystemTheme', false);
+      }
+    },
+
+    syncSystemTheme: () => {
+      if (!get().followSystemTheme) return;
+      const resolved = resolveSystemTheme();
+      const isDark = applyThemeDom(resolved);
+      if (get().themeId !== resolved || get().darkMode !== isDark) {
+        set({ themeId: resolved, darkMode: isDark });
+      }
+    },
+
+    toggleColorblindSafePalette: () => {
+      const next = !get().colorblindSafePalette;
+      const lang = get().language;
+      set({ colorblindSafePalette: next });
+      void setMeta('colorblindSafePalette', next);
+      get().showToast(
+        translate(lang, next ? 'theme.colorblindOnToast' : 'theme.colorblindOffToast')
+      );
     },
 
     setLanguage: (language) => {

@@ -8,11 +8,13 @@ import {
   CloudCheck,
   CornersOut,
   Export,
+  Eye,
   FolderSimple,
   Globe,
   MagnifyingGlass,
   Microphone,
   Minus,
+  Monitor,
   Palette,
   Pause,
   PenNib,
@@ -60,6 +62,10 @@ export function TopBar({
     setZoom,
     themeId,
     setTheme,
+    followSystemTheme,
+    setFollowSystemTheme,
+    colorblindSafePalette,
+    toggleColorblindSafePalette,
     alwaysOnTop,
     toggleAlwaysOnTop,
     addAudioRecording,
@@ -99,6 +105,10 @@ export function TopBar({
         setZoom: s.setZoom,
         themeId: s.themeId,
         setTheme: s.setTheme,
+        followSystemTheme: s.followSystemTheme,
+        setFollowSystemTheme: s.setFollowSystemTheme,
+        colorblindSafePalette: s.colorblindSafePalette,
+        toggleColorblindSafePalette: s.toggleColorblindSafePalette,
         alwaysOnTop: s.alwaysOnTop,
         toggleAlwaysOnTop: s.toggleAlwaysOnTop,
         addAudioRecording: s.addAudioRecording,
@@ -691,12 +701,32 @@ export function TopBar({
           </button>
 
           {themeMenuOpen && (
-            <div className="absolute right-0 top-10 z-40 w-52 rounded-xl border border-zinc-200 bg-white/95 p-1.5 shadow-xl backdrop-blur-md dark:border-zinc-700 dark:bg-zinc-900/95">
+            <div className="absolute right-0 top-10 z-40 w-64 max-h-[75vh] overflow-y-auto inkfolio-scroll rounded-xl border border-zinc-200 bg-white/95 p-1.5 shadow-xl backdrop-blur-md dark:border-zinc-700 dark:bg-zinc-900/95">
+              {/* System Auto */}
+              <button
+                type="button"
+                onClick={() => {
+                  setFollowSystemTheme(true);
+                  setThemeMenuOpen(false);
+                }}
+                className={`w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors mb-1 ${
+                  followSystemTheme
+                    ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
+                    : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800'
+                }`}
+              >
+                <span className="flex items-center gap-2">
+                  <Monitor size={14} />
+                  <span>{t('theme.system')}</span>
+                </span>
+                {followSystemTheme && <Check size={14} weight="bold" />}
+              </button>
+
               <div className="px-2 py-1 text-[11px] font-semibold text-zinc-400 uppercase tracking-wider">
                 {t('topbar.themeMenuHeader')}
               </div>
-              {APP_THEMES.map((themeItem) => {
-                const selected = themeItem.id === themeId;
+              {APP_THEMES.filter((item) => !item.isHighContrast).map((themeItem) => {
+                const selected = !followSystemTheme && themeItem.id === themeId;
                 return (
                   <button
                     key={themeItem.id}
@@ -727,6 +757,67 @@ export function TopBar({
                   </button>
                 );
               })}
+
+              <div className="my-1.5 h-px bg-zinc-200 dark:bg-zinc-700/80" />
+              <div className="px-2 py-1 text-[11px] font-semibold text-zinc-400 uppercase tracking-wider">
+                {t('theme.accessibilityHeader')}
+              </div>
+              {APP_THEMES.filter((item) => item.isHighContrast).map((themeItem) => {
+                const selected = !followSystemTheme && themeItem.id === themeId;
+                return (
+                  <button
+                    key={themeItem.id}
+                    type="button"
+                    onClick={() => {
+                      setTheme(themeItem.id);
+                      setThemeMenuOpen(false);
+                    }}
+                    className={`w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                      selected
+                        ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
+                        : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2">
+                      <span className="flex items-center -space-x-1">
+                        {themeItem.swatchPreview.map((col, idx) => (
+                          <span
+                            key={idx}
+                            className="h-3.5 w-3.5 rounded-full border border-zinc-400"
+                            style={{ backgroundColor: col }}
+                          />
+                        ))}
+                      </span>
+                      <span>{t(`theme.${themeItem.id}` as TranslationKey)}</span>
+                    </span>
+                    {selected && <Check size={14} weight="bold" />}
+                  </button>
+                );
+              })}
+
+              <button
+                type="button"
+                onClick={toggleColorblindSafePalette}
+                title={t('theme.colorblindPaletteDesc')}
+                className={`mt-1 w-full flex items-start justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
+                  colorblindSafePalette
+                    ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
+                    : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800'
+                }`}
+              >
+                <span className="flex items-start gap-2 min-w-0">
+                  <Eye size={14} className="mt-0.5 shrink-0" />
+                  <span className="min-w-0">
+                    <span className="block font-medium leading-tight">
+                      {t('theme.colorblindPalette')}
+                    </span>
+                    <span className="block text-[10px] opacity-75 leading-snug mt-0.5">
+                      {t('theme.colorblindPaletteDesc')}
+                    </span>
+                  </span>
+                </span>
+                {colorblindSafePalette && <Check size={14} weight="bold" className="mt-0.5 shrink-0" />}
+              </button>
             </div>
           )}
         </div>

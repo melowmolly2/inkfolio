@@ -46,6 +46,8 @@ export function App() {
     sidebarOpen,
     setSidebarOpen,
     themeId,
+    followSystemTheme,
+    syncSystemTheme,
     focusMode,
     setFocusMode,
     clearSelection,
@@ -78,6 +80,8 @@ export function App() {
         sidebarOpen: s.sidebarOpen,
         setSidebarOpen: s.setSidebarOpen,
         themeId: s.themeId,
+        followSystemTheme: s.followSystemTheme,
+        syncSystemTheme: s.syncSystemTheme,
         focusMode: s.focusMode,
         setFocusMode: s.setFocusMode,
         clearSelection: s.clearSelection,
@@ -110,6 +114,21 @@ export function App() {
   useEffect(() => {
     void init();
   }, [init]);
+
+  useEffect(() => {
+    if (!followSystemTheme || typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return;
+    }
+    const darkMql = window.matchMedia('(prefers-color-scheme: dark)');
+    const contrastMql = window.matchMedia('(prefers-contrast: more)');
+    const handleChange = () => syncSystemTheme();
+    darkMql.addEventListener('change', handleChange);
+    contrastMql.addEventListener('change', handleChange);
+    return () => {
+      darkMql.removeEventListener('change', handleChange);
+      contrastMql.removeEventListener('change', handleChange);
+    };
+  }, [followSystemTheme, syncSystemTheme]);
 
   const activeTheme = getTheme(themeId);
 

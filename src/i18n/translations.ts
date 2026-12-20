@@ -138,13 +138,24 @@ const vi = {
   'topbar.export': 'Xuất',
   'topbar.exportTitle': 'Xuất PDF / PNG / SVG / JSON',
 
-  // Themes
+  // Themes & Accessibility
   'theme.light': 'Giấy sáng',
   'theme.sepia': 'Sepia ấm',
+  'theme.matcha': 'Xanh Matcha dịu',
+  'theme.catppuccin': 'Catppuccin Latte',
   'theme.dark': 'Tối Charcoal',
+  'theme.oled': 'OLED Đen tuyền',
   'theme.dracula': 'Dracula',
   'theme.monokai': 'Monokai',
   'theme.nord': 'Nord',
+  'theme.high-contrast-light': 'Tương phản cao (Sáng)',
+  'theme.high-contrast-dark': 'Tương phản cao (Tối)',
+  'theme.system': 'Theo hệ thống (Tự động)',
+  'theme.accessibilityHeader': 'Trợ năng & Tương phản cao',
+  'theme.colorblindPalette': 'Bảng màu thân thiện mù màu',
+  'theme.colorblindPaletteDesc': 'Chuẩn Okabe-Ito dễ phân biệt cho mọi dạng mù màu',
+  'theme.colorblindOnToast': 'Đã bật bảng màu thân thiện người mù màu (Okabe-Ito)',
+  'theme.colorblindOffToast': 'Đã chuyển về bảng màu mực tiêu chuẩn',
 
   // Sidebar
   'sidebar.newNotebook': 'Sổ tay mới',
@@ -432,10 +443,21 @@ const en: Record<TranslationKey, string> = {
 
   'theme.light': 'Light Paper',
   'theme.sepia': 'Warm Sepia',
+  'theme.matcha': 'Soft Matcha',
+  'theme.catppuccin': 'Catppuccin Latte',
   'theme.dark': 'Charcoal Dark',
+  'theme.oled': 'OLED Pure Black',
   'theme.dracula': 'Dracula',
   'theme.monokai': 'Monokai',
   'theme.nord': 'Nord',
+  'theme.high-contrast-light': 'High Contrast (Light)',
+  'theme.high-contrast-dark': 'High Contrast (Dark)',
+  'theme.system': 'Follow System (Auto)',
+  'theme.accessibilityHeader': 'Accessibility & High Contrast',
+  'theme.colorblindPalette': 'Colorblind-safe ink palette',
+  'theme.colorblindPaletteDesc': 'Okabe-Ito palette distinguishable for all vision types',
+  'theme.colorblindOnToast': 'Enabled colorblind-safe ink palette (Okabe-Ito)',
+  'theme.colorblindOffToast': 'Switched to standard ink palette',
 
   'sidebar.newNotebook': 'New notebook',
   'sidebar.importPdf': 'Import PDF',

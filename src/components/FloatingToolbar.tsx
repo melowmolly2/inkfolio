@@ -24,7 +24,7 @@ import {
   detectSpacingPreset,
   getSpacingForTemplate,
 } from '../engine/paperRenderer';
-import { HIGHLIGHTER_SWATCHES, INK_SWATCHES, adaptInkColor } from '../engine/smartColor';
+import { adaptInkColor, getHighlighterSwatches, getInkSwatches } from '../engine/smartColor';
 import type { StampKind } from '../engine/stamps';
 import { useT } from '../i18n';
 import { useAppStore } from '../store/useAppStore';
@@ -64,6 +64,7 @@ export function FloatingToolbar() {
     toggleHoldToShape,
     stylusDetected,
     darkMode,
+    colorblindSafePalette,
     activePageId,
     activePageTemplate,
     activePageLineSpacing,
@@ -101,6 +102,7 @@ export function FloatingToolbar() {
         toggleHoldToShape: s.toggleHoldToShape,
         stylusDetected: s.stylusDetected,
         darkMode: s.darkMode,
+        colorblindSafePalette: s.colorblindSafePalette,
         activePageId: page?.id ?? null,
         activePageTemplate: page?.template ?? null,
         activePageLineSpacing: page?.lineSpacing ?? 32,
@@ -121,7 +123,10 @@ export function FloatingToolbar() {
 
   const currentPen: PenTool = isPenTool(activeTool) ? activeTool : 'ballpoint';
   const config = toolConfigs[currentPen];
-  const swatches = currentPen === 'highlighter' ? HIGHLIGHTER_SWATCHES : INK_SWATCHES;
+  const swatches =
+    currentPen === 'highlighter'
+      ? getHighlighterSwatches(colorblindSafePalette)
+      : getInkSwatches(colorblindSafePalette);
   const quickSizes = currentPen === 'highlighter' ? [7, 11, 16] : [2, 3.5, 6];
 
   const toolItems: { id: ActiveTool; label: string; shortcut: string; icon: React.ReactNode }[] = [

@@ -7,6 +7,15 @@ import { getFolderPathLabel, getFolderPathSegments } from '../folders';
 import { selectByLasso } from '../gestures';
 import { createStampStrokes, type StampKind } from '../stamps';
 import {
+  COLORBLIND_HIGHLIGHTER_SWATCHES,
+  COLORBLIND_INK_SWATCHES,
+  getHighlighterSwatches,
+  getInkSwatches,
+  HIGHLIGHTER_SWATCHES,
+  INK_SWATCHES,
+} from '../smartColor';
+import { APP_THEMES, getTheme, resolveSystemTheme, type ThemeId } from '../themes';
+import {
   hasDivergedNotebookContent,
   notebookToObsidianMarkdown,
 } from '../../storage/localSync';
@@ -254,5 +263,57 @@ describe('Native Unicode PDF Export', () => {
     };
     const md = notebookToObsidianMarkdown(nb, { includeSvgEmbeds: false, folderPath });
     expect(md).toContain('folder: "Năm 2 HK1 / Giải tích Chương 1"');
+  });
+});
+
+
+describe('Themes & Accessibility (High Contrast + Okabe-Ito Colorblind Palette)', () => {
+  it('exposes all 11 themes including OLED, Matcha, Catppuccin, and WCAG High Contrast pairs', () => {
+    const ids = APP_THEMES.map((t) => t.id);
+    const expected: ThemeId[] = [
+      'light',
+      'sepia',
+      'matcha',
+      'catppuccin',
+      'dark',
+      'oled',
+      'dracula',
+      'monokai',
+      'nord',
+      'high-contrast-light',
+      'high-contrast-dark',
+    ];
+    expect(ids).toEqual(expected);
+
+    expect(getTheme('oled').isDark).toBe(true);
+    expect(getTheme('oled').paperBg).toBe('#000000');
+    expect(getTheme('matcha').isDark).toBe(false);
+    expect(getTheme('catppuccin').isDark).toBe(false);
+
+    const hcLight = getTheme('high-contrast-light');
+    const hcDark = getTheme('high-contrast-dark');
+    expect(hcLight.isHighContrast).toBe(true);
+    expect(hcLight.isDark).toBe(false);
+    expect(hcDark.isHighContrast).toBe(true);
+    expect(hcDark.isDark).toBe(true);
+
+    expect(ids).toContain(resolveSystemTheme());
+  });
+
+  it('switches ink and highlighter swatches to the Okabe-Ito colorblind-safe palette when enabled', () => {
+    expect(getInkSwatches(false)).toBe(INK_SWATCHES);
+    expect(getInkSwatches(true)).toBe(COLORBLIND_INK_SWATCHES);
+    expect(COLORBLIND_INK_SWATCHES.map((s) => s.hex)).toEqual([
+      '#000000',
+      '#0072b2',
+      '#d55e00',
+      '#009e73',
+      '#e69f00',
+      '#cc79a7',
+    ]);
+
+    expect(getHighlighterSwatches(false)).toBe(HIGHLIGHTER_SWATCHES);
+    expect(getHighlighterSwatches(true)).toBe(COLORBLIND_HIGHLIGHTER_SWATCHES);
+    expect(COLORBLIND_HIGHLIGHTER_SWATCHES.length).toBeGreaterThanOrEqual(5);
   });
 });
