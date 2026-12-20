@@ -155,3 +155,29 @@ jobs:
           tag_name: ${{ env.TAG_NAME }}
           files: ${{ env.APK_PATH }}
           fail_on_unmatched_files: true
+
+  publish-winget:
+    name: Publish to WinGet
+    needs: publish-tauri
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - name: Check WINGET_TOKEN
+        id: check-token
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          if [ -n "$WINGET_TOKEN" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::WINGET_TOKEN is not set; skipping WinGet submission."
+          fi
+
+      - name: Submit new version to WinGet
+        if: steps.check-token.outputs.configured == 'true'
+        uses: vedantmgoyal9/winget-releaser@main
+        with:
+          identifier: melowmolly2.InkFolio
+          installers-regex: 'x64-setup\.exe$'
+          token: ${{ secrets.WINGET_TOKEN }}
