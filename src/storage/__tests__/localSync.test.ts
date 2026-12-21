@@ -17,7 +17,9 @@ vi.mock('../db', () => ({
 }));
 
 import {
+  cloudNotebookFileName,
   getLocalServerSyncStatus,
+  hasDivergedNotebookContent,
   notebookBaseName,
   notebookToObsidianMarkdown,
   restoreSerializedPackage,
@@ -73,6 +75,73 @@ describe('localSync storage & Obsidian serialization', () => {
     const slugPart = base.slice(0, base.lastIndexOf('-'));
     expect(slugPart.length).toBeLessThanOrEqual(48);
     expect(base.endsWith('-xyz987')).toBe(true);
+  });
+
+  it('cloudNotebookFileName builds stable ID-based filenames', () => {
+    expect(cloudNotebookFileName('nb-abc_123')).toBe('nb-abc_123.inkfolio.json');
+    expect(cloudNotebookFileName('nb/weird id!')).toBe('nb-weird-id.inkfolio.json');
+  });
+
+  it('hasDivergedNotebookContent detects deletions, stroke moves, and text edits', () => {
+    const base = makeSampleNotebook({
+      pages: [
+        {
+          id: 'p1',
+          width: 794,
+          height: 1123,
+          template: 'ruled',
+          lineSpacing: 32,
+          strokes: [
+            {
+              id: 's1',
+              tool: 'ballpoint',
+              color: '#000',
+              size: 2,
+              opacity: 1,
+              points: [
+                { x: 10, y: 10, pressure: 0.5, t: 1 },
+                { x: 50, y: 50, pressure: 0.5, t: 2 },
+              ],
+              bbox: { minX: 10, minY: 10, maxX: 50, maxY: 50 },
+            },
+          ],
+          textBlocks: [
+            {
+              id: 't1',
+              x: 20,
+              y: 20,
+              width: 120,
+              height: 40,
+              content: 'Hello',
+              fontSize: 16,
+              color: '#000',
+              bgColor: 'transparent',
+            },
+          ],
+          imageBlocks: [],
+        },
+      ],
+    });
+
+    // Identical content (even with different updatedAt) -> not diverged
+    const sameContentDifferentTs = { ...structuredClone(base), updatedAt: base.updatedAt + 5000 };
+    expect(hasDivergedNotebookContent(base, sameContentDifferentTs)).toBe(false);
+
+    // Stroke deleted locally -> diverged
+    const deletedStroke = structuredClone(base);
+    deletedStroke.pages[0].strokes = [];
+    expect(hasDivergedNotebookContent(deletedStroke, base)).toBe(true);
+
+    // Stroke moved (same ID, different coords/bbox) -> diverged
+    const movedStroke = structuredClone(base);
+    movedStroke.pages[0].strokes[0].points[0].x = 120;
+    movedStroke.pages[0].strokes[0].bbox.minX = 120;
+    expect(hasDivergedNotebookContent(movedStroke, base)).toBe(true);
+
+    // Text block content edited (same ID) -> diverged
+    const editedText = structuredClone(base);
+    editedText.pages[0].textBlocks[0].content = 'Hello world';
+    expect(hasDivergedNotebookContent(editedText, base)).toBe(true);
   });
 
   it('notebookBaseName transliterates đ/Đ into d/D cleanly', () => {
@@ -188,6 +257,12 @@ describe('localSync storage & Obsidian serialization', () => {
     expect(pkg.format).toBe('inkfolio-v1');
     expect(pkg.assets).toHaveLength(1);
     expect(pkg.assets[0].id).toBe('img-small');
+    expect(pkg.skippedAssets).toHaveLength(1);
+    expect(pkg.skippedAssets?.[0]).toMatchObject({
+      id: 'img-huge',
+      name: 'huge.bin',
+      reason: 'too_large',
+    });
 
     // Clear DB and restore
     memDb.assets.clear();

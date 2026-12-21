@@ -478,6 +478,7 @@ export const PageCanvas = memo(function PageCanvas({
   const bgCanvasRef = useRef<HTMLCanvasElement>(null);
   const committedCanvasRef = useRef<HTMLCanvasElement>(null);
   const activeCanvasRef = useRef<HTMLCanvasElement>(null);
+  const predictedPathRef = useRef<SVGPathElement>(null);
   const activeCtxRef = useRef<CanvasRenderingContext2D | null>(null);
   const prepaintedStrokeRef = useRef<Stroke | null>(null);
   const stylusMarkedRef = useRef(false);
@@ -1387,12 +1388,56 @@ export const PageCanvas = memo(function PageCanvas({
         scheduleEraseFlush();
       } else if (d.mode === 'draw' && !d.snappedShape && d.tool !== 'highlighter') {
         drawIncrementalPenPoints(false);
+        // Transient 1-2 point predicted stroke tip via zero-VRAM SVG overlay to cut perceived latency
+        const predEl = predictedPathRef.current;
+        if (predEl) {
+          const predictedRaw =
+            typeof nativeEv.getPredictedEvents === 'function'
+              ? nativeEv.getPredictedEvents().slice(0, 2)
+              : [];
+          if (predictedRaw.length > 0 && d.points.length > 0) {
+            const cfg = toolConfigs[d.tool];
+            const adapted = adaptInkColor(cfg.color, darkMode);
+            const alpha = d.tool === 'pencil' ? cfg.opacity * 0.78 : cfg.opacity;
+            const lastPt = d.points[d.points.length - 1];
+            const baseW = d.tool === 'pencil' ? cfg.size * 0.85 : cfg.size;
+            const width = Math.max(
+              1,
+              baseW * (pressureEnabled ? 0.55 + Math.min(1, Math.max(0.05, lastPt.pressure)) * 0.8 : 1)
+            );
+            let pathD = `M ${d.liveAnchorX.toFixed(1)} ${d.liveAnchorY.toFixed(1)} L ${lastPt.x.toFixed(1)} ${lastPt.y.toFixed(1)}`;
+            for (const pev of predictedRaw) {
+              const rawP = toLogicalPoint(pev, rect, zoom, pressureEnabled);
+              const projected =
+                d.lockedRulerEdge && ruler && isActivePage
+                  ? {
+                      ...rawP,
+                      ...projectPointOntoRulerEdge(
+                        rawP,
+                        ruler,
+                        d.lockedRulerEdge,
+                        Math.max(1, cfg.size * 0.4)
+                      ),
+                    }
+                  : rawP;
+              pathD += ` L ${projected.x.toFixed(1)} ${projected.y.toFixed(1)}`;
+            }
+            predEl.setAttribute('d', pathD);
+            predEl.setAttribute('stroke', adapted);
+            predEl.setAttribute('stroke-width', width.toFixed(2));
+            predEl.setAttribute('stroke-opacity', alpha.toFixed(2));
+          } else {
+            predEl.setAttribute('d', '');
+          }
+        }
       } else if (d.mode === 'draw' || d.mode === 'lasso') {
+        predictedPathRef.current?.setAttribute('d', '');
         scheduleLivePreview();
       }
     },
     [
       clearDwellTimer,
+      darkMode,
       drawIncrementalPenPoints,
       isActivePage,
       pressureEnabled,
@@ -1460,6 +1505,12 @@ export const PageCanvas = memo(function PageCanvas({
         stylusMarkedRef.current = true;
         markStylusDetected();
       }
+    }
+
+    // Palm rejection: ignore palm-sized touch contacts (width/height >= 32px) immediately even before stylus hover
+    const isPalmContact = e.pointerType === 'touch' && (e.width >= 32 || e.height >= 32);
+    if (palmRejection && isPalmContact) {
+      return;
     }
 
     // Palm rejection: pen draws with touchAction: 'none'; fingers scroll/pinch smoothly unless pen is active/nearby
@@ -1603,7 +1654,12 @@ export const PageCanvas = memo(function PageCanvas({
     if (palmRejection && e.pointerType === 'touch' && activeTool !== 'pan') {
       const prev = touchPointersRef.current.get(e.pointerId);
       if (!prev) return;
-      if (drawingRef.current.active || performance.now() - lastPenTimeRef.current < 500) {
+      if (
+        e.width >= 32 ||
+        e.height >= 32 ||
+        drawingRef.current.active ||
+        performance.now() - lastPenTimeRef.current < 500
+      ) {
         touchPointersRef.current.clear();
         pinchDistRef.current = null;
         return;
@@ -1689,11 +1745,13 @@ export const PageCanvas = memo(function PageCanvas({
     }
 
     const clearActiveOverlay = () => {
+      predictedPathRef.current?.setAttribute('d', '');
       if (canvas) {
         const ctx = getActiveCtx();
         ctx?.clearRect(0, 0, canvas.width, canvas.height);
       }
     };
+    predictedPathRef.current?.setAttribute('d', '');
 
     if (mode === 'lasso') {
       clearActiveOverlay();
@@ -1755,7 +1813,10 @@ export const PageCanvas = memo(function PageCanvas({
         if (scratch.triggered) {
           clearActiveOverlay();
           eraseStrokesByIds(page.id, scratch.erasedIds);
-          showToast(`Đã gạch xóa ${scratch.erasedIds.length} nét`);
+          showToast(`Đã gạch xóa ${scratch.erasedIds.length} nét`, {
+            label: t('topbar.undo'),
+            onClick: () => useAppStore.getState().undo(),
+          });
           return;
         }
       }
@@ -2280,6 +2341,18 @@ export const PageCanvas = memo(function PageCanvas({
               style={{ touchAction: 'none' }}
               className={`absolute inset-0 h-full w-full ${cursorClass}`}
             />
+            <svg
+              viewBox={`0 0 ${page.width} ${page.height}`}
+              className="pointer-events-none absolute inset-0 h-full w-full"
+            >
+              <path
+                ref={predictedPathRef}
+                d=""
+                fill="none"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
 
             {/* Audio-synced ink highlight overlay */}
             {audioPlaybackTime !== null && (

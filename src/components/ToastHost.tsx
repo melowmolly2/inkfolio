@@ -3,6 +3,7 @@ import { useAppStore } from '../store/useAppStore';
 
 export function ToastHost() {
   const toast = useAppStore((s) => s.toast);
+  const dismissToast = useAppStore((s) => s.dismissToast);
   if (!toast) return null;
 
   return (
@@ -12,6 +13,18 @@ export function ToastHost() {
     >
       <Sparkle size={14} weight="fill" className="text-blue-400 dark:text-blue-600 shrink-0" />
       <span>{toast.message}</span>
+      {toast.action && (
+        <button
+          type="button"
+          onClick={() => {
+            toast.action?.onClick();
+            dismissToast();
+          }}
+          className="pointer-events-auto ml-1 rounded-full bg-blue-500/20 px-2.5 py-0.5 text-[11px] font-semibold text-blue-300 transition-colors hover:bg-blue-500/35 dark:bg-blue-600/15 dark:text-blue-700 dark:hover:bg-blue-600/25"
+        >
+          {toast.action.label}
+        </button>
+      )}
     </div>
   );
 }

@@ -99,8 +99,8 @@ describe('githubSync', () => {
     expect(ok.message).toContain('melowmolly2/inkfolio-notes');
   });
 
-  it('uploads new local notebooks, updates stale remote ones with sha, and downloads newer remote notebooks', async () => {
-    const localNewer = makeNotebook('nb-1', 'Giải tích 2', 5000);
+  it('uploads new local notebooks with ID filename, updates stale remote ones with sha, and downloads newer remote notebooks', async () => {
+    const localNewer = makeNotebook('nb-1', 'Giải tích 2 (đã sửa)', 5000);
     const localOnly = makeNotebook('nb-2', 'Triết học', 6000);
     const remoteOlder = makeNotebook('nb-1', 'Giải tích 2', 2000);
     const remoteOnly = makeNotebook('nb-3', 'Xác suất thống kê', 7000);
@@ -176,11 +176,73 @@ describe('githubSync', () => {
     expect(result.skipped).toBe(0);
     expect(result.importedNotebooks.map((n) => n.id)).toEqual(['nb-3']);
 
-    // Update of existing remote file includes its sha; brand-new file omits sha
+    // Update of existing legacy remote file includes its sha; brand-new file uses stable ID filename & omits sha
     const updatePut = putPayloads.find((p) => p.url.includes('giai-tich-2-nb-1'));
-    const addPut = putPayloads.find((p) => p.url.includes('triet-hoc'));
+    const addPut = putPayloads.find((p) => p.url.includes('nb-2.inkfolio.json'));
     expect(updatePut?.body.sha).toBe('sha-nb-1');
     expect(addPut?.body.sha).toBeUndefined();
+    // Compact JSON (no pretty-print indentation)
+    expect(decodeBase64ToUtf8(addPut!.body.content)).not.toContain('\n  ');
+  });
+
+  it('preserves local changes as conflict copy on 409 SHA mismatch and continues syncing remaining notebooks', async () => {
+    const localA = makeNotebook('nb-conflict-a', 'Ghi chú A (local)', 8000);
+    const localB = makeNotebook('nb-ok-b', 'Ghi chú B', 9000);
+    const remoteAStale = makeNotebook('nb-conflict-a', 'Ghi chú A (old)', 2000);
+    const remoteAFresh = makeNotebook('nb-conflict-a', 'Ghi chú A (remote newest)', 9500);
+
+    let getCountA = 0;
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+
+      if (method === 'GET' && url.includes('/contents/inkfolio?ref=main')) {
+        return new Response(
+          JSON.stringify([
+            {
+              type: 'file',
+              name: 'nb-conflict-a.inkfolio.json',
+              path: 'inkfolio/nb-conflict-a.inkfolio.json',
+              sha: 'sha-old',
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+
+      if (method === 'GET' && url.includes('nb-conflict-a.inkfolio.json')) {
+        getCountA++;
+        const nb = getCountA === 1 ? remoteAStale : remoteAFresh;
+        const pkg = { format: 'inkfolio-v1', exportedAt: nb.updatedAt, notebook: nb, assets: [] };
+        return new Response(
+          JSON.stringify({
+            type: 'file',
+            name: 'nb-conflict-a.inkfolio.json',
+            path: 'inkfolio/nb-conflict-a.inkfolio.json',
+            sha: getCountA === 1 ? 'sha-old' : 'sha-fresh',
+            content: encodeUtf8ToBase64(JSON.stringify(pkg)),
+          }),
+          { status: 200 }
+        );
+      }
+
+      if (method === 'PUT' && url.includes('nb-conflict-a.inkfolio.json')) {
+        return new Response('Conflict', { status: 409, statusText: 'Conflict' });
+      }
+
+      if (method === 'PUT' && url.includes('nb-ok-b.inkfolio.json')) {
+        return new Response(JSON.stringify({ content: { sha: 'sha-b' } }), { status: 201 });
+      }
+
+      return new Response('Not Found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const result = await syncAllWithGitHub(baseConfig, [localA, localB], mockFetch);
+    expect(result.uploaded).toBe(1); // nb-ok-b still succeeded!
+    expect(result.downloaded).toBe(1);
+    expect(result.warnings.length).toBeGreaterThanOrEqual(1);
+    expect(result.importedNotebooks.some((n) => n.id.startsWith('nb-conflict-'))).toBe(true);
+    expect(result.importedNotebooks.some((n) => n.id === 'nb-conflict-a' && n.title === 'Ghi chú A (remote newest)')).toBe(true);
   });
 
   it('handles 404 remote folder gracefully on first sync and uploads local notebooks', async () => {

@@ -1,9 +1,15 @@
 import type { Notebook } from '../types/note';
+import { saveNotebook } from './db';
 import {
+  buildConflictCopy,
+  cloudNotebookFileName,
+  computeNotebookContentHash,
   hasDivergedNotebookContent,
   notebookBaseName,
   restoreSerializedPackage,
   serializeNotebookPackage,
+  type SerializedNotebookPackage,
+  type SkippedAssetInfo,
 } from './localSync';
 
 export interface WebDavConfig {
@@ -21,6 +27,7 @@ export interface WebDavRemoteFile {
   lastModified: number;
   contentLength: number;
   isCollection: boolean;
+  etag?: string;
 }
 
 export interface WebDavSyncResult {
@@ -29,9 +36,54 @@ export interface WebDavSyncResult {
   skipped: number;
   syncedAt: number;
   importedNotebooks: Notebook[];
+  warnings: string[];
 }
 
 export const WEBDAV_CONFIG_STORAGE_KEY = 'inkfolio:webdav:config';
+const WEBDAV_SYNC_STATE_KEY = 'inkfolio:webdav:syncState';
+
+interface WebDavNotebookSyncState {
+  etag?: string;
+  contentHash?: string;
+  fileName?: string;
+}
+
+function loadWebDavSyncState(): Record<string, WebDavNotebookSyncState> {
+  try {
+    if (typeof localStorage === 'undefined') return {};
+    const raw = localStorage.getItem(WEBDAV_SYNC_STATE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, WebDavNotebookSyncState>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveWebDavSyncState(state: Record<string, WebDavNotebookSyncState>): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(WEBDAV_SYNC_STATE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function collectSkippedAssetWarnings(nbTitle: string, skippedAssets?: SkippedAssetInfo[]): string[] {
+  if (!skippedAssets || skippedAssets.length === 0) return [];
+  return skippedAssets.map((a) => {
+    const mb = (a.sizeBytes / (1024 * 1024)).toFixed(1);
+    return `"${nbTitle}": bỏ qua tệp "${a.name}" (${mb} MB > 18 MB).`;
+  });
+}
+
+class WebDavHttpError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
 
 const DEFAULT_WEBDAV_CONFIG: WebDavConfig = {
   serverUrl: '',
@@ -163,12 +215,16 @@ export function parsePropfindResponse(xmlText: string): WebDavRemoteFile[] {
     const parsedLen = lenRaw ? Number.parseInt(lenRaw, 10) : 0;
     const contentLength = Number.isFinite(parsedLen) && parsedLen > 0 ? parsedLen : 0;
 
+    const etagRaw = extractTagContent(block, 'getetag');
+    const etag = etagRaw ? etagRaw.trim() : undefined;
+
     files.push({
       href: hrefRaw,
       name: decodedName,
       lastModified,
       contentLength,
       isCollection,
+      ...(etag ? { etag } : {}),
     });
   }
 
@@ -188,6 +244,7 @@ const PROPFIND_BODY = `<?xml version="1.0" encoding="utf-8" ?>
     <d:resourcetype/>
     <d:getlastmodified/>
     <d:getcontentlength/>
+    <d:getetag/>
   </d:prop>
 </d:propfind>`;
 
@@ -272,21 +329,34 @@ export async function listWebDavFiles(
 export async function uploadNotebookToWebDav(
   config: WebDavConfig,
   notebook: Notebook,
-  fetchImpl: typeof fetch = fetch
-): Promise<void> {
-  const fileName = `${notebookBaseName(notebook)}.inkfolio.json`;
+  fetchImpl: typeof fetch = fetch,
+  opts?: { fileName?: string; ifMatchEtag?: string }
+): Promise<{ etag?: string; skippedAssets?: SkippedAssetInfo[] }> {
+  const fileName = opts?.fileName ?? cloudNotebookFileName(notebook.id);
   const url = buildWebDavUrl(config.serverUrl, config.remotePath, fileName);
   const pkg = await serializeNotebookPackage(notebook);
+  const extraHeaders: Record<string, string> = {
+    'Content-Type': 'application/json; charset=utf-8',
+  };
+  if (opts?.ifMatchEtag) {
+    extraHeaders['If-Match'] = opts.ifMatchEtag;
+  }
   const res = await fetchImpl(url, {
     method: 'PUT',
-    headers: makeHeaders(config, {
-      'Content-Type': 'application/json; charset=utf-8',
-    }),
+    headers: makeHeaders(config, extraHeaders),
     body: JSON.stringify(pkg),
   });
   if (!res.ok) {
-    throw new Error(`Không thể tải lên "${notebook.title}" (HTTP ${res.status})`);
+    throw new WebDavHttpError(
+      `Không thể tải lên "${notebook.title}" (HTTP ${res.status})`,
+      res.status
+    );
   }
+  const responseEtag = res.headers?.get?.('etag') ?? undefined;
+  return {
+    ...(responseEtag ? { etag: responseEtag } : {}),
+    ...(pkg.skippedAssets ? { skippedAssets: pkg.skippedAssets } : {}),
+  };
 }
 
 export async function syncAllWithWebDav(
@@ -308,73 +378,189 @@ export async function syncAllWithWebDav(
     localById.set(nb.id, nb);
   }
 
+  const syncState = loadWebDavSyncState();
   const handledRemoteNames = new Set<string>();
   const importedNotebooks: Notebook[] = [];
+  const warnings: string[] = [];
   let uploaded = 0;
   let downloaded = 0;
   let skipped = 0;
 
-  // 1. Compare local notebooks against remote files
-  for (const local of localNotebooks) {
-    const fileName = `${notebookBaseName(local)}.inkfolio.json`;
-    const remote = remoteByName.get(fileName);
-    if (remote) handledRemoteNames.add(fileName);
+  const fetchRemotePackage = async (
+    fileName: string
+  ): Promise<{ pkg: SerializedNotebookPackage; etag?: string } | null> => {
+    const url = buildWebDavUrl(config.serverUrl, config.remotePath, fileName);
+    const res = await fetchImpl(url, { method: 'GET', headers: makeHeaders(config) });
+    if (!res.ok) return null;
+    const pkg = (await res.json()) as SerializedNotebookPackage;
+    if (pkg?.format !== 'inkfolio-v1' || !pkg?.notebook) return null;
+    const etag = res.headers?.get?.('etag') ?? undefined;
+    return { pkg, ...(etag ? { etag } : {}) };
+  };
 
-    // 2s tolerance for HTTP Last-Modified second precision
-    if (!remote || local.updatedAt > remote.lastModified + 2000) {
-      await uploadNotebookToWebDav(config, local, fetchImpl);
+  const preserveConflictAndPullRemote = async (
+    local: Notebook,
+    remotePkg: SerializedNotebookPackage,
+    fileName: string,
+    etag?: string
+  ) => {
+    const conflictCopy = buildConflictCopy(local, 'WebDAV conflict');
+    await saveNotebook(conflictCopy);
+    importedNotebooks.push(conflictCopy);
+    const restored = await restoreSerializedPackage(remotePkg);
+    importedNotebooks.push(restored);
+    syncState[restored.id] = {
+      ...(etag ? { etag } : {}),
+      contentHash: computeNotebookContentHash(restored),
+      fileName,
+    };
+    downloaded++;
+    warnings.push(`Xung đột trên "${local.title}" — đã giữ bản sao cục bộ và tải bản WebDAV.`);
+  };
+
+  const uploadWithPreconditionRecovery = async (
+    local: Notebook,
+    fileName: string,
+    ifMatchEtag?: string
+  ) => {
+    const localHash = computeNotebookContentHash(local);
+    try {
+      const putResult = await uploadNotebookToWebDav(config, local, fetchImpl, {
+        fileName,
+        ifMatchEtag,
+      });
+      warnings.push(...collectSkippedAssetWarnings(local.title, putResult.skippedAssets));
+      syncState[local.id] = {
+        etag: putResult.etag ?? ifMatchEtag,
+        contentHash: localHash,
+        fileName,
+      };
       uploaded++;
-    } else if (remote.lastModified > local.updatedAt + 2000) {
-      const url = buildWebDavUrl(config.serverUrl, config.remotePath, fileName);
-      const res = await fetchImpl(url, { method: 'GET', headers: makeHeaders(config) });
-      if (!res.ok) continue;
-      const pkg = await res.json();
-      if (pkg?.format === 'inkfolio-v1' && pkg?.notebook) {
-        const incoming = pkg.notebook as Notebook;
-        if (incoming.updatedAt > local.updatedAt) {
-          const restored = await restoreSerializedPackage(pkg);
-          importedNotebooks.push(restored);
-          downloaded++;
-        } else if (hasDivergedNotebookContent(local, incoming)) {
-          // Conflict-safe duplicate if both changed around the same timestamp
-          const copyPkg = {
-            ...pkg,
-            notebook: {
-              ...incoming,
-              id: `nb-${crypto.randomUUID()}`,
-              title: `${incoming.title} (WebDAV conflict)`,
-            },
-          };
-          const restored = await restoreSerializedPackage(copyPkg);
-          importedNotebooks.push(restored);
-          downloaded++;
-        } else {
-          skipped++;
+    } catch (err) {
+      if (err instanceof WebDavHttpError && err.status === 412) {
+        // Remote file changed on server since our PROPFIND/last sync — fetch and preserve conflict copy
+        const fetched = await fetchRemotePackage(fileName);
+        if (fetched) {
+          const remoteHash = computeNotebookContentHash(fetched.pkg.notebook);
+          if (remoteHash === localHash) {
+            syncState[local.id] = {
+              etag: fetched.etag,
+              contentHash: remoteHash,
+              fileName,
+            };
+            skipped++;
+            return;
+          }
+          await preserveConflictAndPullRemote(local, fetched.pkg, fileName, fetched.etag);
+          return;
         }
+        warnings.push(`"${local.title}": máy chủ báo xung đột ETag (HTTP 412), hãy đồng bộ lại.`);
+        return;
       }
+      throw err;
+    }
+  };
+
+  // 1. Compare local notebooks against remote files (ID-based first, legacy slug fallback)
+  for (const local of localNotebooks) {
+    const idFileName = cloudNotebookFileName(local.id);
+    const prevState = syncState[local.id];
+    const legacyFileName = `${notebookBaseName(local)}.inkfolio.json`;
+    const remote =
+      remoteByName.get(idFileName) ??
+      (prevState?.fileName ? remoteByName.get(prevState.fileName) : undefined) ??
+      remoteByName.get(legacyFileName);
+
+    const targetFileName = remote ? remote.name : idFileName;
+    if (remote) handledRemoteNames.add(remote.name);
+
+    const localHash = computeNotebookContentHash(local);
+
+    if (!remote) {
+      await uploadWithPreconditionRecovery(local, targetFileName);
+      continue;
+    }
+
+    // Fast path via ETag when remote has not changed since our last sync
+    if (prevState?.etag && remote.etag && prevState.etag === remote.etag) {
+      if (prevState.contentHash && localHash !== prevState.contentHash) {
+        await uploadWithPreconditionRecovery(local, targetFileName, remote.etag);
+      } else {
+        skipped++;
+      }
+      continue;
+    }
+
+    const remoteEtagChanged = Boolean(prevState?.etag && remote.etag && prevState.etag !== remote.etag);
+    const localChangedSinceSync = Boolean(prevState?.contentHash && localHash !== prevState.contentHash);
+
+    if (remoteEtagChanged || remote.lastModified > local.updatedAt + 2000) {
+      const fetched = await fetchRemotePackage(targetFileName);
+      if (!fetched) continue;
+      const incoming = fetched.pkg.notebook;
+      const remoteHash = computeNotebookContentHash(incoming);
+      const effectiveEtag = fetched.etag ?? remote.etag;
+
+      if (localHash === remoteHash) {
+        syncState[local.id] = { etag: effectiveEtag, contentHash: localHash, fileName: targetFileName };
+        skipped++;
+      } else if (remoteEtagChanged && localChangedSinceSync) {
+        await preserveConflictAndPullRemote(local, fetched.pkg, targetFileName, effectiveEtag);
+      } else if (incoming.updatedAt > local.updatedAt || (remoteEtagChanged && !localChangedSinceSync)) {
+        const restored = await restoreSerializedPackage(fetched.pkg);
+        importedNotebooks.push(restored);
+        syncState[restored.id] = {
+          etag: effectiveEtag,
+          contentHash: remoteHash,
+          fileName: targetFileName,
+        };
+        downloaded++;
+      } else if (hasDivergedNotebookContent(local, incoming)) {
+        await preserveConflictAndPullRemote(local, fetched.pkg, targetFileName, effectiveEtag);
+      } else {
+        skipped++;
+      }
+    } else if (local.updatedAt > remote.lastModified + 2000 || localChangedSinceSync) {
+      await uploadWithPreconditionRecovery(local, targetFileName, remote.etag);
     } else {
+      syncState[local.id] = {
+        etag: remote.etag ?? prevState?.etag,
+        contentHash: localHash,
+        fileName: targetFileName,
+      };
       skipped++;
     }
   }
 
-  // 2. Pull any remote notebooks that don't exist locally yet
+  // 2. Pull any remaining remote notebooks (new from other devices or renamed legacy files)
   for (const remote of remoteFiles) {
     if (handledRemoteNames.has(remote.name)) continue;
-    const url = buildWebDavUrl(config.serverUrl, config.remotePath, remote.name);
-    const res = await fetchImpl(url, { method: 'GET', headers: makeHeaders(config) });
-    if (!res.ok) continue;
-    const pkg = await res.json();
-    if (pkg?.format !== 'inkfolio-v1' || !pkg?.notebook) continue;
-    const incoming = pkg.notebook as Notebook;
+    const fetched = await fetchRemotePackage(remote.name);
+    if (!fetched) continue;
+    const incoming = fetched.pkg.notebook;
+    const effectiveEtag = fetched.etag ?? remote.etag;
+    const remoteHash = computeNotebookContentHash(incoming);
     const existing = localById.get(incoming.id);
-    if (!existing || incoming.updatedAt > existing.updatedAt) {
-      const restored = await restoreSerializedPackage(pkg);
+
+    if (!existing) {
+      const restored = await restoreSerializedPackage(fetched.pkg);
       importedNotebooks.push(restored);
+      syncState[restored.id] = { etag: effectiveEtag, contentHash: remoteHash, fileName: remote.name };
+      downloaded++;
+    } else if (computeNotebookContentHash(existing) === remoteHash) {
+      syncState[existing.id] = { etag: effectiveEtag, contentHash: remoteHash, fileName: remote.name };
+      skipped++;
+    } else if (incoming.updatedAt > existing.updatedAt) {
+      const restored = await restoreSerializedPackage(fetched.pkg);
+      importedNotebooks.push(restored);
+      syncState[restored.id] = { etag: effectiveEtag, contentHash: remoteHash, fileName: remote.name };
       downloaded++;
     } else {
       skipped++;
     }
   }
+
+  saveWebDavSyncState(syncState);
 
   return {
     uploaded,
@@ -382,5 +568,6 @@ export async function syncAllWithWebDav(
     skipped,
     syncedAt: Date.now(),
     importedNotebooks,
+    warnings,
   };
 }

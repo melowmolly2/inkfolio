@@ -93,9 +93,15 @@ interface ClipboardData {
   markerSynced: boolean;
 }
 
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
+
 export interface ToastItem {
   id: number;
   message: string;
+  action?: ToastAction;
 }
 
 interface AppState {
@@ -149,7 +155,8 @@ interface AppState {
   toast: ToastItem | null;
 
   init: () => Promise<void>;
-  showToast: (message: string) => void;
+  showToast: (message: string, action?: ToastAction) => void;
+  dismissToast: () => void;
 
   setActiveTool: (tool: ActiveTool) => void;
   updateToolConfig: (tool: PenTool, patch: Partial<ToolConfig>) => void;
@@ -317,8 +324,10 @@ const DEFAULT_RULER_STATE: RulerState = {
 };
 
 const MAX_HISTORY = 60;
+const FOLDER_SYNC_DEBOUNCE_MS = 10_000;
 const saveTimers = new Map<string, number>();
 const saveIdleHandles = new Map<string, number>();
+const folderSyncTimers = new Map<string, number>();
 let pointerDrawingActive = false;
 let getStoreRef: (() => AppState) | null = null;
 let toastTimer: number | null = null;
@@ -355,9 +364,19 @@ function collectReferencedAssetIds(notebooks: Notebook[]): Set<string> {
 }
 
 export function flushPendingNotebookSaves(): void {
-  if (!getStoreRef || (saveTimers.size === 0 && saveIdleHandles.size === 0)) return;
-  const notebooks = getStoreRef().notebooks;
-  const pendingIds = new Set<string>([...saveTimers.keys(), ...saveIdleHandles.keys()]);
+  if (
+    !getStoreRef ||
+    (saveTimers.size === 0 && saveIdleHandles.size === 0 && folderSyncTimers.size === 0)
+  ) {
+    return;
+  }
+  const state = getStoreRef();
+  const notebooks = state.notebooks;
+  const pendingIds = new Set<string>([
+    ...saveTimers.keys(),
+    ...saveIdleHandles.keys(),
+    ...folderSyncTimers.keys(),
+  ]);
 
   for (const nbId of pendingIds) {
     const timer = saveTimers.get(nbId);
@@ -372,9 +391,22 @@ export function flushPendingNotebookSaves(): void {
       }
       saveIdleHandles.delete(nbId);
     }
+    const hadFolderSync = folderSyncTimers.has(nbId);
+    const folderTimer = folderSyncTimers.get(nbId);
+    if (folderTimer !== undefined) {
+      window.clearTimeout(folderTimer);
+      folderSyncTimers.delete(nbId);
+    }
     const latest = notebooks.find((n) => n.id === nbId);
     if (latest) {
       void saveNotebook(latest);
+      if (hadFolderSync) {
+        if (state.syncDirPath) {
+          void syncNotebookViaLocalServer(latest, state.folders).catch(() => undefined);
+        } else if (state.syncDirHandle) {
+          void syncNotebookToFolder(state.syncDirHandle, latest, state.folders).catch(() => undefined);
+        }
+      }
     }
   }
 }
@@ -397,15 +429,13 @@ function scheduleNotebookSave(notebook: Notebook, getState: () => AppState, setS
     saveIdleHandles.delete(notebook.id);
   }
 
-  const runPersist = async () => {
+  const runFolderSync = async () => {
     if (pointerDrawingActive) {
-      scheduleNotebookSave(notebook, getState, setState);
+      scheduleFolderSync();
       return;
     }
     const latest = getState().notebooks.find((n) => n.id === notebook.id);
     if (!latest) return;
-    await saveNotebook(latest);
-
     const dirPath = getState().syncDirPath;
     const dir = getState().syncDirHandle;
     if (dirPath) {
@@ -425,6 +455,33 @@ function scheduleNotebookSave(notebook: Notebook, getState: () => AppState, setS
         setState({ syncStatus: 'error' });
       }
     }
+  };
+
+  const scheduleFolderSync = () => {
+    const existingFolderTimer = folderSyncTimers.get(notebook.id);
+    if (existingFolderTimer !== undefined) {
+      window.clearTimeout(existingFolderTimer);
+      folderSyncTimers.delete(notebook.id);
+    }
+    const dirPath = getState().syncDirPath;
+    const dir = getState().syncDirHandle;
+    if (!dirPath && !dir) return;
+    const ft = window.setTimeout(() => {
+      folderSyncTimers.delete(notebook.id);
+      void runFolderSync();
+    }, FOLDER_SYNC_DEBOUNCE_MS);
+    folderSyncTimers.set(notebook.id, ft);
+  };
+
+  const runPersist = async () => {
+    if (pointerDrawingActive) {
+      scheduleNotebookSave(notebook, getState, setState);
+      return;
+    }
+    const latest = getState().notebooks.find((n) => n.id === notebook.id);
+    if (!latest) return;
+    await saveNotebook(latest);
+    scheduleFolderSync();
   };
 
   const timer = window.setTimeout(() => {
@@ -595,13 +652,21 @@ export const useAppStore = create<AppState>((set, get) => {
     syncStatus: 'idle',
     toast: null,
 
-    showToast: (message) => {
+    showToast: (message, action) => {
       const id = toastSeq++;
-      set({ toast: { id, message } });
+      set({ toast: { id, message, ...(action ? { action } : {}) } });
       if (toastTimer) window.clearTimeout(toastTimer);
       toastTimer = window.setTimeout(() => {
         if (get().toast?.id === id) set({ toast: null });
-      }, 2400);
+      }, action ? 4200 : 2400);
+    },
+
+    dismissToast: () => {
+      if (toastTimer) {
+        window.clearTimeout(toastTimer);
+        toastTimer = null;
+      }
+      set({ toast: null });
     },
 
     init: async () => {

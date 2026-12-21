@@ -52,7 +52,7 @@ function CloudSyncModalContent() {
   const [githubConfig, setGithubConfig] = useState<GitHubSyncConfig>(() => loadGitHubConfig());
   const [testing, setTesting] = useState(false);
   const [syncing, setSyncing] = useState(false);
-  const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string; warnings?: string[] } | null>(null);
 
   const switchTab = (next: CloudProviderTab) => {
     setTab(next);
@@ -116,8 +116,14 @@ function CloudSyncModalContent() {
         down: result.downloaded,
         skip: result.skipped,
       });
-      setStatusMsg({ ok: true, text: summary });
-      showToast(summary);
+      setStatusMsg({
+        ok: true,
+        text: summary,
+        warnings: result.warnings.length > 0 ? result.warnings : undefined,
+      });
+      showToast(
+        result.warnings.length > 0 ? `${summary} (${result.warnings.length} cảnh báo)` : summary
+      );
     } catch (err) {
       setStatusMsg({
         ok: false,
@@ -321,19 +327,30 @@ function CloudSyncModalContent() {
           )}
 
           {statusMsg && (
-            <div
-              className={`flex items-start gap-2 rounded-xl px-3 py-2 text-xs ${
-                statusMsg.ok
-                  ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
-                  : 'bg-red-50 text-red-700 dark:bg-red-950/50 dark:text-red-300'
-              }`}
-            >
-              {statusMsg.ok ? (
-                <CheckCircle size={15} className="mt-0.5 shrink-0" />
-              ) : (
-                <WarningCircle size={15} className="mt-0.5 shrink-0" />
+            <div className="space-y-1.5">
+              <div
+                className={`flex items-start gap-2 rounded-xl px-3 py-2 text-xs ${
+                  statusMsg.ok
+                    ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
+                    : 'bg-red-50 text-red-700 dark:bg-red-950/50 dark:text-red-300'
+                }`}
+              >
+                {statusMsg.ok ? (
+                  <CheckCircle size={15} className="mt-0.5 shrink-0" />
+                ) : (
+                  <WarningCircle size={15} className="mt-0.5 shrink-0" />
+                )}
+                <span>{statusMsg.text}</span>
+              </div>
+              {statusMsg.warnings && statusMsg.warnings.length > 0 && (
+                <div className="rounded-xl bg-amber-50 px-3 py-2 text-[11px] text-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
+                  <ul className="list-disc space-y-0.5 pl-4">
+                    {statusMsg.warnings.map((w, idx) => (
+                      <li key={idx}>{w}</li>
+                    ))}
+                  </ul>
+                </div>
               )}
-              <span>{statusMsg.text}</span>
             </div>
           )}
 

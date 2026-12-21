@@ -1,12 +1,13 @@
 import type { Notebook } from '../types/note';
+import { saveNotebook } from './db';
 import {
-  hasDivergedNotebookContent,
-  notebookBaseName,
+  buildConflictCopy,
+  cloudNotebookFileName,
+  computeNotebookContentHash,
   restoreSerializedPackage,
   serializeNotebookPackage,
+  type SerializedNotebookPackage,
 } from './localSync';
-
-type SerializedNotebookPackage = Awaited<ReturnType<typeof serializeNotebookPackage>>;
 
 export interface GitHubSyncConfig {
   repo: string; // "owner/repo" or full GitHub URL
@@ -22,9 +23,71 @@ export interface GitHubSyncResult {
   skipped: number;
   syncedAt: number;
   importedNotebooks: Notebook[];
+  warnings: string[];
 }
 
 export const GITHUB_CONFIG_STORAGE_KEY = 'inkfolio:github:config';
+const GITHUB_SYNCED_HASHES_KEY = 'inkfolio:github:syncedHashes';
+
+function loadGitHubSyncedHashes(): Record<string, string> {
+  try {
+    if (typeof localStorage === 'undefined') return {};
+    const raw = localStorage.getItem(GITHUB_SYNCED_HASHES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveGitHubSyncedHashes(hashes: Record<string, string>): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(GITHUB_SYNCED_HASHES_KEY, JSON.stringify(hashes));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function collectSkippedAssetWarnings(nbTitle: string, pkg: SerializedNotebookPackage): string[] {
+  if (!pkg.skippedAssets || pkg.skippedAssets.length === 0) return [];
+  return pkg.skippedAssets.map((a) => {
+    const mb = (a.sizeBytes / (1024 * 1024)).toFixed(1);
+    return `"${nbTitle}": bỏ qua tệp "${a.name}" (${mb} MB > 18 MB).`;
+  });
+}
+
+function hasLocalUniqueItems(local: Notebook, remote: Notebook): boolean {
+  const remoteStrokeIds = new Set<string>();
+  const remoteTextIds = new Set<string>();
+  const remoteImageIds = new Set<string>();
+  for (const p of remote.pages) {
+    for (const s of p.strokes) remoteStrokeIds.add(s.id);
+    for (const t of p.textBlocks) remoteTextIds.add(t.id);
+    for (const img of p.imageBlocks) remoteImageIds.add(img.id);
+  }
+  for (const p of local.pages) {
+    for (const s of p.strokes) {
+      if (!remoteStrokeIds.has(s.id)) return true;
+    }
+    for (const t of p.textBlocks) {
+      if (!remoteTextIds.has(t.id)) return true;
+    }
+    for (const img of p.imageBlocks) {
+      if (!remoteImageIds.has(img.id)) return true;
+    }
+  }
+  return false;
+}
+
+class GitHubHttpError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
 
 const DEFAULT_GITHUB_CONFIG: GitHubSyncConfig = {
   repo: '',
@@ -290,7 +353,10 @@ async function putGitHubFile(
     body: JSON.stringify(body),
   });
   if (!res.ok) {
-    throw new Error(`Không thể tải lên "${filePath}" (${res.status} ${res.statusText}).`);
+    throw new GitHubHttpError(
+      `Không thể tải lên "${filePath}" (${res.status} ${res.statusText}).`,
+      res.status
+    );
   }
 }
 
@@ -340,11 +406,81 @@ export async function syncAllWithGitHub(
     localById.set(nb.id, nb);
   }
 
+  const syncedHashes = loadGitHubSyncedHashes();
   const handledLocalIds = new Set<string>();
   const importedNotebooks: Notebook[] = [];
+  const warnings: string[] = [];
   let uploaded = 0;
   let downloaded = 0;
   let skipped = 0;
+
+  const preserveConflictAndPullRemote = async (localNb: Notebook, remotePkg: SerializedNotebookPackage) => {
+    const conflictCopy = buildConflictCopy(localNb, 'GitHub conflict');
+    await saveNotebook(conflictCopy);
+    importedNotebooks.push(conflictCopy);
+    const restored = await restoreSerializedPackage(remotePkg);
+    importedNotebooks.push(restored);
+    syncedHashes[restored.id] = computeNotebookContentHash(restored);
+    downloaded++;
+    warnings.push(`Xung đột trên "${localNb.title}" — đã giữ bản sao cục bộ và tải bản GitHub.`);
+  };
+
+  const uploadWithConflictRecovery = async (
+    localNb: Notebook,
+    targetPath: string,
+    sha: string | undefined,
+    commitMsg: string
+  ) => {
+    const serialized = await serializeNotebookPackage(localNb);
+    warnings.push(...collectSkippedAssetWarnings(localNb.title, serialized));
+    try {
+      await putGitHubFile(
+        owner,
+        repo,
+        branch,
+        targetPath,
+        JSON.stringify(serialized),
+        commitMsg,
+        config.token,
+        sha,
+        fetchImpl
+      );
+      syncedHashes[localNb.id] = computeNotebookContentHash(localNb);
+      uploaded++;
+    } catch (err) {
+      if (err instanceof GitHubHttpError && (err.status === 409 || err.status === 422)) {
+        // Remote file changed mid-sync; refetch remote and preserve local as a conflict copy
+        const latestRaw = await fetchRemoteFileContent(
+          owner,
+          repo,
+          branch,
+          { name: targetPath.split('/').pop() ?? targetPath, path: targetPath, sha: '', type: 'file' },
+          config.token,
+          fetchImpl
+        );
+        if (latestRaw) {
+          try {
+            const latestPkg = JSON.parse(latestRaw) as SerializedNotebookPackage;
+            if (latestPkg.format === 'inkfolio-v1' && latestPkg.notebook) {
+              const latestHash = computeNotebookContentHash(latestPkg.notebook);
+              if (latestHash === computeNotebookContentHash(localNb)) {
+                syncedHashes[localNb.id] = latestHash;
+                skipped++;
+                return;
+              }
+              await preserveConflictAndPullRemote(localNb, latestPkg);
+              return;
+            }
+          } catch {
+            // Fall through to warning
+          }
+        }
+        warnings.push(`"${localNb.title}": tệp trên GitHub vừa thay đổi (HTTP ${err.status}), hãy đồng bộ lại.`);
+        return;
+      }
+      throw err;
+    }
+  };
 
   // 2. Reconcile remote notebooks with local notebooks
   for (const entry of remoteEntries) {
@@ -367,55 +503,77 @@ export async function syncAllWithGitHub(
     if (!localNb) {
       const restored = await restoreSerializedPackage(pkg);
       importedNotebooks.push(restored);
+      syncedHashes[restored.id] = computeNotebookContentHash(restored);
       downloaded++;
       continue;
     }
 
     handledLocalIds.add(localNb.id);
 
-    const timeDiff = remoteNb.updatedAt - localNb.updatedAt;
-    if (timeDiff > 1000) {
-      const restored = await restoreSerializedPackage(pkg);
-      importedNotebooks.push(restored);
-      downloaded++;
-    } else if (timeDiff < -1000 || hasDivergedNotebookContent(localNb, remoteNb)) {
-      const serialized = await serializeNotebookPackage(localNb);
-      await putGitHubFile(
-        owner,
-        repo,
-        branch,
-        entry.path,
-        JSON.stringify(serialized, null, 2),
-        `sync(inkfolio): update ${localNb.title}`,
-        config.token,
-        entry.sha,
-        fetchImpl
-      );
-      uploaded++;
-    } else {
+    const localHash = computeNotebookContentHash(localNb);
+    const remoteHash = computeNotebookContentHash(remoteNb);
+    const baseHash = syncedHashes[localNb.id];
+
+    if (localHash === remoteHash) {
+      syncedHashes[localNb.id] = localHash;
       skipped++;
+      continue;
+    }
+
+    if (baseHash) {
+      const localChanged = localHash !== baseHash;
+      const remoteChanged = remoteHash !== baseHash;
+      if (!localChanged && remoteChanged) {
+        const restored = await restoreSerializedPackage(pkg);
+        importedNotebooks.push(restored);
+        syncedHashes[restored.id] = remoteHash;
+        downloaded++;
+      } else if (localChanged && !remoteChanged) {
+        await uploadWithConflictRecovery(
+          localNb,
+          entry.path,
+          entry.sha,
+          `sync(inkfolio): update ${localNb.title}`
+        );
+      } else {
+        // Both sides diverged since last sync — never silently overwrite
+        await preserveConflictAndPullRemote(localNb, pkg);
+      }
+      continue;
+    }
+
+    // No baseline hash yet (first sync on this device)
+    const timeDiff = remoteNb.updatedAt - localNb.updatedAt;
+    if (Math.abs(timeDiff) <= 1000) {
+      await preserveConflictAndPullRemote(localNb, pkg);
+    } else if (timeDiff > 1000) {
+      if (hasLocalUniqueItems(localNb, remoteNb)) {
+        await preserveConflictAndPullRemote(localNb, pkg);
+      } else {
+        const restored = await restoreSerializedPackage(pkg);
+        importedNotebooks.push(restored);
+        syncedHashes[restored.id] = remoteHash;
+        downloaded++;
+      }
+    } else {
+      await uploadWithConflictRecovery(
+        localNb,
+        entry.path,
+        entry.sha,
+        `sync(inkfolio): update ${localNb.title}`
+      );
     }
   }
 
-  // 3. Upload local notebooks that do not exist remotely yet
+  // 3. Upload local notebooks that do not exist remotely yet (stable ID-based filename)
   for (const nb of localNotebooks) {
     if (handledLocalIds.has(nb.id)) continue;
-    const fileName = `${notebookBaseName(nb)}.inkfolio.json`;
+    const fileName = cloudNotebookFileName(nb.id);
     const targetPath = basePath ? `${basePath}/${fileName}` : fileName;
-    const serialized = await serializeNotebookPackage(nb);
-    await putGitHubFile(
-      owner,
-      repo,
-      branch,
-      targetPath,
-      JSON.stringify(serialized, null, 2),
-      `sync(inkfolio): add ${nb.title}`,
-      config.token,
-      undefined,
-      fetchImpl
-    );
-    uploaded++;
+    await uploadWithConflictRecovery(nb, targetPath, undefined, `sync(inkfolio): add ${nb.title}`);
   }
+
+  saveGitHubSyncedHashes(syncedHashes);
 
   return {
     uploaded,
@@ -423,5 +581,6 @@ export async function syncAllWithGitHub(
     skipped,
     syncedAt: Date.now(),
     importedNotebooks,
+    warnings,
   };
 }

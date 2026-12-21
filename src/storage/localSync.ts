@@ -4,7 +4,7 @@ import { saveExportedBlob, type SaveFileResult } from '../engine/saveFile';
 import type { AssetRecord, Folder, Notebook } from '../types/note';
 import { getAsset, saveAsset, saveNotebook } from './db';
 
-interface SerializedAsset {
+export interface SerializedAsset {
   id: string;
   mimeType: string;
   name: string;
@@ -12,12 +12,22 @@ interface SerializedAsset {
   createdAt: number;
 }
 
-interface SerializedNotebookPackage {
+export interface SkippedAssetInfo {
+  id: string;
+  name: string;
+  sizeBytes: number;
+  reason: 'too_large';
+}
+
+export interface SerializedNotebookPackage {
   format: 'inkfolio-v1';
   exportedAt: number;
   notebook: Notebook;
   assets: SerializedAsset[];
+  skippedAssets?: SkippedAssetInfo[];
 }
+
+export const MAX_SYNC_ASSET_BYTES = 18 * 1024 * 1024;
 
 function slugify(input: string): string {
   return (
@@ -37,15 +47,33 @@ export function notebookBaseName(nb: Notebook): string {
   return `${slugify(nb.title)}-${nb.id.slice(0, 6)}`;
 }
 
+/** Stable ID-based filename for cloud sync (WebDAV / GitHub) so renaming a notebook never creates duplicate remote files. */
+export function cloudNotebookFileName(notebookId: string): string {
+  const safeId = notebookId.replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'notebook';
+  return `${safeId}.inkfolio.json`;
+}
+
 async function blobToBase64(blob: Blob): Promise<string> {
+  if (typeof FileReader !== 'undefined') {
+    return new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = typeof reader.result === 'string' ? reader.result : '';
+        const commaIdx = result.indexOf(',');
+        resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+      };
+      reader.onerror = () => reject(reader.error ?? new Error('Không thể đọc dữ liệu đính kèm'));
+      reader.readAsDataURL(blob);
+    });
+  }
   const buffer = await blob.arrayBuffer();
   const bytes = new Uint8Array(buffer);
-  let binary = '';
+  const chunks: string[] = [];
   const chunkSize = 0x8000;
   for (let i = 0; i < bytes.length; i += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+    chunks.push(String.fromCharCode(...bytes.subarray(i, i + chunkSize)));
   }
-  return btoa(binary);
+  return btoa(chunks.join(''));
 }
 
 function base64ToBlob(base64: string, mimeType: string): Blob {
@@ -72,11 +100,20 @@ export async function serializeNotebookPackage(notebook: Notebook): Promise<Seri
   }
 
   const assets: SerializedAsset[] = [];
+  const skippedAssets: SkippedAssetInfo[] = [];
   for (const id of assetIds) {
     const record = await getAsset(id);
     if (!record) continue;
-    // Keep reasonable size limit (~18MB per asset)
-    if (record.blob.size > 18 * 1024 * 1024) continue;
+    // Keep reasonable size limit (~18MB per asset) and report skipped files instead of failing silently
+    if (record.blob.size > MAX_SYNC_ASSET_BYTES) {
+      skippedAssets.push({
+        id: record.id,
+        name: record.name || record.id,
+        sizeBytes: record.blob.size,
+        reason: 'too_large',
+      });
+      continue;
+    }
     assets.push({
       id: record.id,
       mimeType: record.mimeType,
@@ -91,6 +128,7 @@ export async function serializeNotebookPackage(notebook: Notebook): Promise<Seri
     exportedAt: Date.now(),
     notebook,
     assets,
+    ...(skippedAssets.length > 0 ? { skippedAssets } : {}),
   };
 }
 
@@ -174,36 +212,65 @@ export async function buildObsidianSvgAttachments(
   return attachments;
 }
 
-export function hasDivergedNotebookContent(local: Notebook, incoming: Notebook): boolean {
-  if (local.updatedAt === incoming.updatedAt) return false;
-  const incomingStrokeIds = new Set<string>();
-  const incomingTextIds = new Set<string>();
-  const incomingImageIds = new Set<string>();
-  for (const p of incoming.pages) {
-    for (const s of p.strokes) incomingStrokeIds.add(s.id);
-    for (const t of p.textBlocks) incomingTextIds.add(t.id);
-    for (const img of p.imageBlocks) incomingImageIds.add(img.id);
+function fnv1aUpdate(hash: number, str: string): number {
+  let h = hash;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
   }
-  for (const p of local.pages) {
-    for (const s of p.strokes) {
-      if (!incomingStrokeIds.has(s.id)) return true;
-    }
-    for (const t of p.textBlocks) {
-      if (!incomingTextIds.has(t.id)) return true;
-    }
-    for (const img of p.imageBlocks) {
-      if (!incomingImageIds.has(img.id)) return true;
-    }
-  }
-  return false;
+  return h >>> 0;
 }
 
-function buildConflictCopy(local: Notebook): Notebook {
+/** Deterministic content fingerprint covering additions, deletions, stroke moves/edits, and text/image changes. */
+export function computeNotebookContentHash(notebook: Notebook): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  const feed = (part: string) => {
+    h1 = fnv1aUpdate(h1, part);
+    h2 = fnv1aUpdate(h2, `${part.length}:${part}`);
+  };
+
+  feed(`t:${notebook.title}|f:${notebook.folderId ?? ''}|g:${notebook.tags.join(',')}|pc:${notebook.pages.length}`);
+  for (const p of notebook.pages) {
+    feed(
+      `|p:${p.id}:${p.template}:${p.pdfAssetId ?? ''}:${p.pdfPageIndex ?? ''}:${p.bookmarkTitle ?? ''}:${p.strokes.length}:${p.textBlocks.length}:${p.imageBlocks.length}:${p.audioRecordings?.length ?? 0}`
+    );
+    for (const s of p.strokes) {
+      const pts = s.points;
+      const first = pts[0];
+      const mid = pts[pts.length >> 1];
+      const last = pts[pts.length - 1];
+      const shapeKey = s.shape ? JSON.stringify(s.shape) : '';
+      feed(
+        `|s:${s.id}:${s.tool}:${s.color}:${s.size}:${s.opacity}:${pts.length}:${Math.round(s.bbox.minX * 10)},${Math.round(s.bbox.minY * 10)},${Math.round(s.bbox.maxX * 10)},${Math.round(s.bbox.maxY * 10)}:${first ? `${Math.round(first.x * 10)},${Math.round(first.y * 10)}` : ''}:${mid ? `${Math.round(mid.x * 10)},${Math.round(mid.y * 10)}` : ''}:${last ? `${Math.round(last.x * 10)},${Math.round(last.y * 10)}` : ''}:${shapeKey}`
+      );
+    }
+    for (const t of p.textBlocks) {
+      feed(`|tb:${t.id}:${Math.round(t.x)},${Math.round(t.y)},${Math.round(t.width)},${Math.round(t.height)}:${t.fontSize}:${t.color}:${t.content}`);
+    }
+    for (const img of p.imageBlocks) {
+      feed(`|ib:${img.id}:${img.assetId}:${Math.round(img.x)},${Math.round(img.y)},${Math.round(img.width)},${Math.round(img.height)}:${img.rotation ?? 0}`);
+    }
+    if (p.audioRecordings) {
+      for (const rec of p.audioRecordings) {
+        feed(`|ar:${rec.id}:${rec.assetId}:${rec.durationMs}`);
+      }
+    }
+  }
+  return `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
+}
+
+export function hasDivergedNotebookContent(local: Notebook, incoming: Notebook): boolean {
+  return computeNotebookContentHash(local) !== computeNotebookContentHash(incoming);
+}
+
+export function buildConflictCopy(local: Notebook, label?: string): Notebook {
   const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
+  const suffix = label ? `${label} ${stamp}` : `Conflict ${stamp}`;
   return {
     ...local,
     id: `nb-conflict-${crypto.randomUUID()}`,
-    title: `${local.title} (Conflict ${stamp})`,
+    title: `${local.title} (${suffix})`,
     updatedAt: Date.now(),
   };
 }
