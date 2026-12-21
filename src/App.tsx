@@ -15,7 +15,9 @@ import { TopBar } from './components/TopBar';
 import { printPages } from './engine/export';
 import { getTheme } from './engine/themes';
 import { clampZoom, computeWheelZoom } from './engine/zoom';
-import { isTauriRuntime } from './storage/localSync';
+import { computeNotebookContentHash, isTauriRuntime } from './storage/localSync';
+import { loadGitHubConfig, syncAllWithGitHub } from './storage/githubSync';
+import { loadWebDavConfig, syncAllWithWebDav } from './storage/webdavSync';
 import { flushPendingNotebookSaves, useAppStore } from './store/useAppStore';
 import { useT } from './i18n';
 
@@ -158,6 +160,126 @@ export function App() {
   useEffect(() => {
     void init();
   }, [init]);
+
+  // Background cloud auto-sync (GitHub & WebDAV) when enabled in Cloud Sync settings
+  useEffect(() => {
+    if (!initialized || typeof window === 'undefined') return;
+
+    let cancelled = false;
+    const timers: number[] = [];
+    const lastRunAt: Record<'github' | 'webdav', number> = { github: 0, webdav: 0 };
+    const didStartupRun: Record<'github' | 'webdav', boolean> = { github: false, webdav: false };
+    const RESUME_COOLDOWN_MS = 60_000;
+
+    const runAutoSync = async (provider: 'github' | 'webdav', reason: 'startup' | 'interval' | 'resume') => {
+      if (cancelled) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      if (reason === 'interval' && typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return;
+      }
+      const now = Date.now();
+      if (reason === 'resume' && now - lastRunAt[provider] < RESUME_COOLDOWN_MS) {
+        return;
+      }
+
+      const ghCfg = provider === 'github' ? loadGitHubConfig() : null;
+      const wdCfg = provider === 'webdav' ? loadWebDavConfig() : null;
+      if (provider === 'github' && (!ghCfg?.autoSync || !ghCfg.repo.trim() || !ghCfg.token.trim())) return;
+      if (provider === 'webdav' && (!wdCfg?.autoSync || !wdCfg.serverUrl.trim())) return;
+
+      lastRunAt[provider] = now;
+      const state = useAppStore.getState();
+      const currentNotebooks = state.notebooks;
+      const snapshotHashes: Record<string, string> = {};
+      for (const nb of currentNotebooks) {
+        snapshotHashes[nb.id] = computeNotebookContentHash(nb);
+      }
+
+      try {
+        const result =
+          provider === 'github'
+            ? await syncAllWithGitHub(ghCfg!, currentNotebooks)
+            : await syncAllWithWebDav(wdCfg!, currentNotebooks);
+        if (cancelled) return;
+
+        if (result.importedNotebooks.length > 0 || result.deletedNotebookIds.length > 0) {
+          useAppStore
+            .getState()
+            .mergeSyncedNotebooks(result.importedNotebooks, snapshotHashes, result.deletedNotebookIds);
+        }
+        if (result.uploaded > 0 || result.downloaded > 0 || result.warnings.length > 0) {
+          const msg = t('cloud.autoSyncToast', { up: result.uploaded, down: result.downloaded });
+          useAppStore
+            .getState()
+            .showToast(
+              result.warnings.length > 0 ? `${msg} (${result.warnings.length})` : msg
+            );
+        }
+      } catch (err) {
+        // Keep background auto-sync quiet on transient offline/mutex errors
+        console.warn(`[InkFolio auto-sync:${provider}]`, err);
+      }
+    };
+
+    const scheduleAll = () => {
+      while (timers.length > 0) {
+        const id = timers.pop()!;
+        window.clearTimeout(id);
+        window.clearInterval(id);
+      }
+
+      const ghCfg = loadGitHubConfig();
+      if (ghCfg.autoSync && ghCfg.repo.trim() && ghCfg.token.trim()) {
+        const ms = Math.max(1, ghCfg.autoSyncIntervalMin ?? 5) * 60_000;
+        if (!didStartupRun.github) {
+          timers.push(
+            window.setTimeout(() => {
+              didStartupRun.github = true;
+              void runAutoSync('github', 'startup');
+            }, 3000)
+          );
+        }
+        timers.push(window.setInterval(() => void runAutoSync('github', 'interval'), ms));
+      }
+
+      const wdCfg = loadWebDavConfig();
+      if (wdCfg.autoSync && wdCfg.serverUrl.trim()) {
+        const ms = Math.max(1, wdCfg.autoSyncIntervalMin ?? 5) * 60_000;
+        if (!didStartupRun.webdav) {
+          timers.push(
+            window.setTimeout(() => {
+              didStartupRun.webdav = true;
+              void runAutoSync('webdav', 'startup');
+            }, 4000)
+          );
+        }
+        timers.push(window.setInterval(() => void runAutoSync('webdav', 'interval'), ms));
+      }
+    };
+
+    const handleResume = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void runAutoSync('github', 'resume');
+      void runAutoSync('webdav', 'resume');
+    };
+
+    scheduleAll();
+    window.addEventListener('inkfolio:cloud:config-changed', scheduleAll);
+    window.addEventListener('online', handleResume);
+    document.addEventListener('visibilitychange', handleResume);
+
+    return () => {
+      cancelled = true;
+      while (timers.length > 0) {
+        const id = timers.pop()!;
+        window.clearTimeout(id);
+        window.clearInterval(id);
+      }
+      window.removeEventListener('inkfolio:cloud:config-changed', scheduleAll);
+      window.removeEventListener('online', handleResume);
+      document.removeEventListener('visibilitychange', handleResume);
+    };
+  }, [initialized, t]);
 
   useEffect(() => {
     if (!followSystemTheme || typeof window === 'undefined' || typeof window.matchMedia !== 'function') {

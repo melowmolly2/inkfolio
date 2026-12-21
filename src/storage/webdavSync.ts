@@ -23,6 +23,7 @@ export interface WebDavConfig {
   password: string;
   rememberPassword: boolean;
   autoSync: boolean;
+  autoSyncIntervalMin?: number;
 }
 
 export interface WebDavRemoteFile {
@@ -115,7 +116,13 @@ const DEFAULT_WEBDAV_CONFIG: WebDavConfig = {
   password: '',
   rememberPassword: false,
   autoSync: false,
+  autoSyncIntervalMin: 5,
 };
+
+function clampAutoSyncInterval(val: unknown): number {
+  const n = typeof val === 'number' && Number.isFinite(val) ? Math.round(val) : 5;
+  return Math.max(1, Math.min(120, n));
+}
 
 export function loadWebDavConfig(): WebDavConfig {
   try {
@@ -130,6 +137,7 @@ export function loadWebDavConfig(): WebDavConfig {
       password: parsed.rememberPassword && typeof parsed.password === 'string' ? parsed.password : '',
       rememberPassword: Boolean(parsed.rememberPassword),
       autoSync: Boolean(parsed.autoSync),
+      autoSyncIntervalMin: clampAutoSyncInterval(parsed.autoSyncIntervalMin),
     };
   } catch {
     return { ...DEFAULT_WEBDAV_CONFIG };
@@ -142,8 +150,12 @@ export function saveWebDavConfig(config: WebDavConfig): void {
     const toPersist: WebDavConfig = {
       ...config,
       password: config.rememberPassword ? config.password : '',
+      autoSyncIntervalMin: clampAutoSyncInterval(config.autoSyncIntervalMin),
     };
     localStorage.setItem(WEBDAV_CONFIG_STORAGE_KEY, JSON.stringify(toPersist));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('inkfolio:cloud:config-changed'));
+    }
   } catch {
     // Ignore storage quota or restricted context errors
   }

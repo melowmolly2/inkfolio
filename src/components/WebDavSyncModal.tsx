@@ -28,6 +28,7 @@ import { useAppStore } from '../store/useAppStore';
 type CloudProviderTab = 'github' | 'webdav';
 
 const CLOUD_TAB_STORAGE_KEY = 'inkfolio:cloud:provider';
+const AUTO_SYNC_INTERVAL_OPTIONS = [2, 5, 10, 15, 30] as const;
 
 function loadInitialTab(): CloudProviderTab {
   try {
@@ -274,6 +275,48 @@ function CloudSyncModalContent() {
                 />
                 <span>{t('github.rememberToken')}</span>
               </label>
+
+              <div className="space-y-1.5 rounded-xl border border-zinc-200/80 bg-zinc-50/70 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-800/40">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-zinc-700 dark:text-zinc-200">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(githubConfig.autoSync)}
+                      onChange={(e) =>
+                        updateGitHub({
+                          autoSync: e.target.checked,
+                          ...(e.target.checked && githubConfig.token.trim() ? { rememberToken: true } : {}),
+                        })
+                      }
+                      className="rounded border-zinc-300 text-blue-600"
+                    />
+                    <span>{t('cloud.autoSync')}</span>
+                  </label>
+                  {githubConfig.autoSync && (
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                        {t('cloud.autoSyncInterval')}
+                      </span>
+                      <select
+                        value={githubConfig.autoSyncIntervalMin ?? 5}
+                        onChange={(e) => updateGitHub({ autoSyncIntervalMin: Number(e.target.value) })}
+                        className="rounded-md border border-zinc-300 bg-white px-2 py-0.5 text-xs text-zinc-800 outline-none focus:border-blue-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
+                      >
+                        {AUTO_SYNC_INTERVAL_OPTIONS.map((m) => (
+                          <option key={m} value={m}>
+                            {t('cloud.autoSyncMinutes', { m })}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+                {githubConfig.autoSync && (
+                  <p className="text-[11px] leading-snug text-zinc-500 dark:text-zinc-400">
+                    {t('cloud.autoSyncHint')}
+                  </p>
+                )}
+              </div>
             </>
           ) : (
             <>
@@ -339,6 +382,50 @@ function CloudSyncModalContent() {
                 />
                 <span>{t('webdav.rememberPassword')}</span>
               </label>
+
+              <div className="space-y-1.5 rounded-xl border border-zinc-200/80 bg-zinc-50/70 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-800/40">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-zinc-700 dark:text-zinc-200">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(webdavConfig.autoSync)}
+                      onChange={(e) =>
+                        updateWebDav({
+                          autoSync: e.target.checked,
+                          ...(e.target.checked && webdavConfig.password.trim()
+                            ? { rememberPassword: true }
+                            : {}),
+                        })
+                      }
+                      className="rounded border-zinc-300 text-blue-600"
+                    />
+                    <span>{t('cloud.autoSync')}</span>
+                  </label>
+                  {webdavConfig.autoSync && (
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                        {t('cloud.autoSyncInterval')}
+                      </span>
+                      <select
+                        value={webdavConfig.autoSyncIntervalMin ?? 5}
+                        onChange={(e) => updateWebDav({ autoSyncIntervalMin: Number(e.target.value) })}
+                        className="rounded-md border border-zinc-300 bg-white px-2 py-0.5 text-xs text-zinc-800 outline-none focus:border-blue-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
+                      >
+                        {AUTO_SYNC_INTERVAL_OPTIONS.map((m) => (
+                          <option key={m} value={m}>
+                            {t('cloud.autoSyncMinutes', { m })}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+                {webdavConfig.autoSync && (
+                  <p className="text-[11px] leading-snug text-zinc-500 dark:text-zinc-400">
+                    {t('cloud.autoSyncHint')}
+                  </p>
+                )}
+              </div>
             </>
           )}
 

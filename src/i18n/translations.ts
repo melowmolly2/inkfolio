@@ -435,6 +435,11 @@ const vi = {
   'github.token': 'Personal Access Token (PAT)',
   'github.tokenPlaceholder': 'github_pat_... hoặc ghp_...',
   'github.rememberToken': 'Ghi nhớ token trên thiết bị này (localStorage)',
+  'cloud.autoSync': 'Tự động đồng bộ định kỳ',
+  'cloud.autoSyncInterval': 'Chu kỳ',
+  'cloud.autoSyncMinutes': '{m} phút',
+  'cloud.autoSyncHint': 'Tự đồng bộ khi mở app, theo chu kỳ, và khi quay lại cửa sổ (chỉ tải lên khi có thay đổi).',
+  'cloud.autoSyncToast': 'Tự động đồng bộ: ↑{up} ↓{down}',
 
   // Handwriting & Math OCR
   'ocr.title': 'Nhận dạng chữ viết tay & Công thức (OCR)',
@@ -801,6 +806,11 @@ const en: Record<TranslationKey, string> = {
   'github.token': 'Personal Access Token (PAT)',
   'github.tokenPlaceholder': 'github_pat_... or ghp_...',
   'github.rememberToken': 'Remember token on this device (localStorage)',
+  'cloud.autoSync': 'Auto-sync periodically',
+  'cloud.autoSyncInterval': 'Interval',
+  'cloud.autoSyncMinutes': '{m} min',
+  'cloud.autoSyncHint': 'Syncs on startup, periodically, and when returning to the app (only uploads changes).',
+  'cloud.autoSyncToast': 'Auto-synced: ↑{up} ↓{down}',
 
   // Handwriting & Math OCR
   'ocr.title': 'Handwriting & Math OCR',

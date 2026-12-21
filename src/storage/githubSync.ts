@@ -23,6 +23,8 @@ export interface GitHubSyncConfig {
   basePath: string;
   token: string;
   rememberToken: boolean;
+  autoSync?: boolean;
+  autoSyncIntervalMin?: number;
 }
 
 export interface GitHubSyncResult {
@@ -214,7 +216,14 @@ const DEFAULT_GITHUB_CONFIG: GitHubSyncConfig = {
   basePath: 'inkfolio',
   token: '',
   rememberToken: false,
+  autoSync: false,
+  autoSyncIntervalMin: 5,
 };
+
+function clampAutoSyncInterval(val: unknown): number {
+  const n = typeof val === 'number' && Number.isFinite(val) ? Math.round(val) : 5;
+  return Math.max(1, Math.min(120, n));
+}
 
 const GITHUB_API_BASE = 'https://api.github.com';
 
@@ -230,6 +239,8 @@ export function loadGitHubConfig(): GitHubSyncConfig {
       basePath: typeof parsed.basePath === 'string' ? parsed.basePath : 'inkfolio',
       token: parsed.rememberToken && typeof parsed.token === 'string' ? parsed.token : '',
       rememberToken: Boolean(parsed.rememberToken),
+      autoSync: Boolean(parsed.autoSync),
+      autoSyncIntervalMin: clampAutoSyncInterval(parsed.autoSyncIntervalMin),
     };
   } catch {
     return { ...DEFAULT_GITHUB_CONFIG };
@@ -242,8 +253,13 @@ export function saveGitHubConfig(config: GitHubSyncConfig): void {
     const toPersist: GitHubSyncConfig = {
       ...config,
       token: config.rememberToken ? config.token : '',
+      autoSync: Boolean(config.autoSync),
+      autoSyncIntervalMin: clampAutoSyncInterval(config.autoSyncIntervalMin),
     };
     localStorage.setItem(GITHUB_CONFIG_STORAGE_KEY, JSON.stringify(toPersist));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('inkfolio:cloud:config-changed'));
+    }
   } catch {
     // Ignore storage quota or restricted context errors
   }
