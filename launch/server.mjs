@@ -107,7 +107,6 @@ function readJsonBody(req) {
 
 function openNativeFolderDialog(initialDir) {
   return new Promise((resolve, reject) => {
-    const safeInit = (initialDir || '').replace(/'/g, "''");
     const psScript = `
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Windows.Forms
@@ -121,8 +120,9 @@ $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
 $dlg.Description = 'Chon thu muc dong bo cho InkFolio (OneDrive, Obsidian...)'
 $dlg.UseDescriptionForTitle = $true
 $dlg.ShowNewFolderButton = $true
-if ('${safeInit}' -ne '' -and (Test-Path '${safeInit}')) {
-  $dlg.SelectedPath = '${safeInit}'
+$initDir = $env:INKFOLIO_INITIAL_DIR
+if ($initDir -and (Test-Path -LiteralPath $initDir)) {
+  $dlg.SelectedPath = $initDir
 }
 $result = $dlg.ShowDialog($owner)
 $owner.Dispose()
@@ -134,7 +134,12 @@ if ($result -eq [System.Windows.Forms.DialogResult]::OK -and $dlg.SelectedPath) 
     execFile(
       'powershell.exe',
       ['-NoProfile', '-STA', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded],
-      { windowsHide: true, encoding: 'utf8', maxBuffer: 1024 * 1024 },
+      {
+        windowsHide: true,
+        encoding: 'utf8',
+        maxBuffer: 1024 * 1024,
+        env: { ...process.env, INKFOLIO_INITIAL_DIR: typeof initialDir === 'string' ? initialDir : '' },
+      },
       (err, stdout) => {
         if (err) {
           reject(err);
@@ -305,23 +310,28 @@ async function handleApiRequest(req, res, urlPath) {
         }
       }
 
-      // Remove stale renamed or moved copies sharing the same notebook ID suffix (-<id6>)
-      const suffixMatch = baseName.match(/-([a-zA-Z0-9_-]{4,12})$/);
+      // Remove stale renamed or moved copies sharing the same notebook ID suffix (-<alnumId>)
+      const suffixMatch = baseName.match(/-([a-zA-Z0-9]{4,12})$/);
       if (suffixMatch) {
         const idSuffix = suffixMatch[1];
+        const samePath = (a, b) =>
+          process.platform === 'win32'
+            ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase()
+            : path.resolve(a) === path.resolve(b);
         const cleanupStale = (dir, depth) => {
           if (depth > 8) return;
           try {
             const entries = fs.readdirSync(dir, { withFileTypes: true });
             for (const entry of entries) {
+              if (entry.isSymbolicLink()) continue;
               const full = path.join(dir, entry.name);
               if (entry.isDirectory()) {
                 if (entry.name === 'attachments' || entry.name.startsWith('.')) continue;
                 cleanupStale(full, depth + 1);
               } else if (entry.isFile()) {
                 if (
-                  (entry.name.endsWith(`-${idSuffix}.inkfolio.json`) && full !== jsonPath) ||
-                  (entry.name.endsWith(`-${idSuffix}.md`) && full !== mdPath)
+                  (entry.name.endsWith(`-${idSuffix}.inkfolio.json`) && !samePath(full, jsonPath)) ||
+                  (entry.name.endsWith(`-${idSuffix}.md`) && !samePath(full, mdPath))
                 ) {
                   fs.unlinkSync(full);
                 }

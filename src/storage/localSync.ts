@@ -138,8 +138,22 @@ function slugify(input: string): string {
   );
 }
 
+/**
+ * Extracts a collision-resistant alphanumeric suffix from a notebook ID so
+ * prefixed IDs (`nb-<uuid>`, `nb-conflict-<uuid>`) never collapse to `-nb-con`
+ * or 12-bit prefixes, while preserving legacy 6-char suffixes for plain IDs.
+ */
+export function notebookIdSuffix(id: string): string {
+  const stripped = id.replace(/^nb-(?:conflict-)?/i, '');
+  const clean = stripped.replace(/[^a-zA-Z0-9]/g, '');
+  if (stripped !== id && clean.length >= 6) {
+    return clean.slice(0, 8);
+  }
+  return (clean || id.replace(/[^a-zA-Z0-9]/g, '') || '000000').slice(0, 6);
+}
+
 export function notebookBaseName(nb: Notebook): string {
-  return `${slugify(nb.title)}-${nb.id.slice(0, 6)}`;
+  return `${slugify(nb.title)}-${notebookIdSuffix(nb.id)}`;
 }
 
 /** Stable ID-based filename for cloud sync (WebDAV / GitHub) so renaming a notebook never creates duplicate remote files. */
@@ -638,17 +652,20 @@ export async function syncNotebookToFolder(
   folders: Folder[] = []
 ): Promise<void> {
   const base = notebookBaseName(notebook);
-  const idSuffix = notebook.id.slice(0, 6);
+  const idSuffix = notebookIdSuffix(notebook.id);
   const pkg = await serializeNotebookPackage(notebook);
   const folderSegments = getFolderPathSegments(notebook.folderId, folders);
   const folderPath = getFolderPathLabel(notebook.folderId, folders);
 
   let targetDir = dirHandle;
+  let actualFolderSegments: string[] = [];
   for (const seg of folderSegments) {
     try {
       targetDir = await targetDir.getDirectoryHandle(seg, { create: true });
+      actualFolderSegments.push(seg);
     } catch {
       targetDir = dirHandle;
+      actualFolderSegments = [];
       break;
     }
   }
@@ -685,7 +702,9 @@ export async function syncNotebookToFolder(
 
   // Recursively remove stale renamed or moved copies for the same notebook ID suffix
   if (idSuffix) {
-    const targetPathKey = folderSegments.join('/');
+    const targetPathKey = actualFolderSegments.join('/').toLowerCase();
+    const jsonNameLower = jsonName.toLowerCase();
+    const mdNameLower = mdName.toLowerCase();
     const cleanupStaleRecursive = async (
       currentDir: FileSystemDirectoryHandle,
       pathPrefix: string[],
@@ -696,7 +715,7 @@ export async function syncNotebookToFolder(
         const entries = (currentDir as unknown as {
           values: () => AsyncIterable<FileSystemHandle>;
         }).values();
-        const curPathKey = pathPrefix.join('/');
+        const curPathKey = pathPrefix.join('/').toLowerCase();
         const staleNames: string[] = [];
         for await (const entry of entries) {
           if (entry.kind === 'directory') {
@@ -710,10 +729,11 @@ export async function syncNotebookToFolder(
           }
           if (entry.kind !== 'file') continue;
           const isSameDir = curPathKey === targetPathKey;
+          const entryLower = entry.name.toLowerCase();
           if (
             (entry.name.endsWith(`-${idSuffix}.inkfolio.json`) &&
-              (!isSameDir || entry.name !== jsonName)) ||
-            (entry.name.endsWith(`-${idSuffix}.md`) && (!isSameDir || entry.name !== mdName))
+              (!isSameDir || entryLower !== jsonNameLower)) ||
+            (entry.name.endsWith(`-${idSuffix}.md`) && (!isSameDir || entryLower !== mdNameLower))
           ) {
             staleNames.push(entry.name);
           }
@@ -787,6 +807,7 @@ export async function importNotebooksFromFolder(
           imported.push(conflictCopy);
         }
         const nb = await restoreSerializedPackage(pkg);
+        existingMap.set(nb.id, nb);
         imported.push(nb);
       }
     }
@@ -950,6 +971,7 @@ export async function importNotebooksViaLocalServer(
           imported.push(conflictCopy);
         }
         const nb = await restoreSerializedPackage(pkg);
+        existingMap.set(nb.id, nb);
         imported.push(nb);
       }
     } catch {

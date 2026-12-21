@@ -361,9 +361,9 @@ pub fn import_ms_journal_ink_path(path: String) -> Result<NativeInkPayload, Stri
 
     let mut cover_color = "#2563eb".to_string();
     if let Ok(raw_color) = conn.query_row::<String, _, _>("SELECT color FROM metadata LIMIT 1", [], |r| r.get(0)) {
-        if raw_color.len() == 9 {
+        if raw_color.is_ascii() && raw_color.len() == 9 && raw_color.starts_with('#') {
             cover_color = format!("#{}", &raw_color[3..]);
-        } else if raw_color.len() >= 7 {
+        } else if raw_color.is_ascii() && raw_color.len() == 7 && raw_color.starts_with('#') {
             cover_color = raw_color;
         }
     }
@@ -556,13 +556,61 @@ pub fn import_ms_journal_ink_path(path: String) -> Result<NativeInkPayload, Stri
     })
 }
 
+const ALLOWED_IMPORT_EXTENSIONS: &[&str] = &[
+    "pdf",
+    "goodnotes",
+    "note",
+    "sdocx",
+    "xopp",
+    "xoj",
+    "excalidraw",
+    "inkml",
+    "ink",
+    "json",
+    "svg",
+    "png",
+    "jpg",
+    "jpeg",
+    "webp",
+    "gif",
+    "mp3",
+    "wav",
+    "m4a",
+    "ogg",
+    "webm",
+    "md",
+    "txt",
+    "zip",
+];
+
 #[tauri::command]
 pub fn read_local_file_bytes(path: String) -> Result<Vec<u8>, String> {
-    let meta = fs::metadata(&path).map_err(|e| format!("Không thể đọc thông tin tệp: {e}"))?;
+    use std::io::Read as _;
+    let target = Path::new(&path);
+    let ext = target
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !ALLOWED_IMPORT_EXTENSIONS.contains(&ext.as_str()) {
+        return Err(format!("Định dạng tệp nhập không được hỗ trợ: .{ext}"));
+    }
+    let meta = fs::metadata(target).map_err(|e| format!("Không thể đọc thông tin tệp: {e}"))?;
+    if !meta.is_file() {
+        return Err("Đường dẫn không phải tệp thông thường".to_string());
+    }
     if meta.len() > MAX_READ_BYTES {
         return Err("Tệp vượt quá giới hạn 150 MB cho định dạng này".to_string());
     }
-    fs::read(&path).map_err(|e| format!("Không thể đọc tệp: {e}"))
+    let file = fs::File::open(target).map_err(|e| format!("Không thể mở tệp: {e}"))?;
+    let mut buf = Vec::with_capacity(meta.len().min(MAX_READ_BYTES) as usize);
+    file.take(MAX_READ_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Không thể đọc tệp: {e}"))?;
+    if buf.len() as u64 > MAX_READ_BYTES {
+        return Err("Tệp vượt quá giới hạn 150 MB cho định dạng này".to_string());
+    }
+    Ok(buf)
 }
 
 #[cfg(test)]

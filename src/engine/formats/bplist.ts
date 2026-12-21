@@ -140,7 +140,10 @@ export function parseBinaryPlist(data: Uint8Array): PlistValue {
     return { len: value, dataPos: nextPos };
   };
 
-  const parseObject = (index: number): PlistValue => {
+  const MAX_PLIST_DEPTH = 64;
+
+  const parseObject = (index: number, depth = 0): PlistValue => {
+    if (depth > MAX_PLIST_DEPTH) return null;
     if (index < 0 || index >= numObjects) return null;
     const cached = cache.get(index);
     if (cached !== undefined) return cached;
@@ -221,23 +224,25 @@ export function parseBinaryPlist(data: Uint8Array): PlistValue {
           const refPos = dataPos + i * objectRefSize;
           if (refPos + objectRefSize > offsetTableOffset) break;
           const refIdx = readUIntBE(data, refPos, objectRefSize);
-          arr.push(parseObject(refIdx));
+          arr.push(parseObject(refIdx, depth + 1));
         }
         visiting.delete(index);
         return arr;
       }
       case 0xd0: {
         const { len, dataPos } = readLength(low, pos + 1);
-        const dict: PlistDict = {};
+        const dict: PlistDict = Object.create(null) as PlistDict;
         cache.set(index, dict);
         const valsBase = dataPos + len * objectRefSize;
         for (let i = 0; i < len; i++) {
           const kPos = dataPos + i * objectRefSize;
           const vPos = valsBase + i * objectRefSize;
           if (vPos + objectRefSize > offsetTableOffset) break;
-          const kObj = parseObject(readUIntBE(data, kPos, objectRefSize));
+          const kObj = parseObject(readUIntBE(data, kPos, objectRefSize), depth + 1);
           const key = typeof kObj === 'string' ? kObj : String(kObj ?? '');
-          dict[key] = parseObject(readUIntBE(data, vPos, objectRefSize));
+          const val = parseObject(readUIntBE(data, vPos, objectRefSize), depth + 1);
+          if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+          dict[key] = val;
         }
         visiting.delete(index);
         return dict;

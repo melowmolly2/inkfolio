@@ -180,7 +180,8 @@ function parseSpatialHashStrokes(
     let ySum = 0;
     for (const p of densePts) ySum += p.y;
     const meanY = ySum / densePts.length;
-    const pageIdx = Math.max(0, Math.floor(meanY / Math.max(1, pageHeightDoc)));
+    const rawPageIdx = Number.isFinite(meanY) ? Math.floor(meanY / Math.max(1, pageHeightDoc)) : 0;
+    const pageIdx = Math.max(0, Math.min(MAX_NOTABILITY_PAGES - 1, rawPageIdx));
     const pageOffsetY = pageIdx * pageHeightDoc;
 
     const scaledPts: StrokePoint[] = densePts.map((p) => ({
@@ -218,11 +219,24 @@ function parseSpatialHashStrokes(
   }
 }
 
+const MAX_NOTABILITY_PLIST_BYTES = 64 * 1024 * 1024;
+const MAX_NOTABILITY_PAGES = 1000;
+
 /**
  * Import a Notability `.note` bundle (ZIP containing binary `Session.plist`).
  */
 export function importNotabilityNoteBuffer(buffer: Uint8Array, fileName = 'notability.note'): Notebook {
-  const files = unzipSync(buffer);
+  let sessionSize = 0;
+  const files = unzipSync(buffer, {
+    filter(file) {
+      if (!file.name.endsWith('Session.plist')) return false;
+      sessionSize += file.originalSize;
+      if (sessionSize > MAX_NOTABILITY_PLIST_BYTES) {
+        throw new Error('Session.plist vượt quá giới hạn giải nén an toàn (64 MB).');
+      }
+      return true;
+    },
+  });
   const sessionKey = Object.keys(files).find((k) => k.endsWith('Session.plist'));
   if (!sessionKey) {
     throw new Error('Không tìm thấy Session.plist bên trong tệp Notability (.note).');

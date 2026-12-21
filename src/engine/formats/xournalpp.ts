@@ -197,6 +197,8 @@ async function gzipBytes(raw: Uint8Array): Promise<Uint8Array> {
   return raw;
 }
 
+const MAX_XOPP_DECOMPRESSED_BYTES = 64 * 1024 * 1024;
+
 async function gunzipIfNeeded(raw: Uint8Array): Promise<Uint8Array> {
   if (raw.length >= 2 && raw[0] === 0x1f && raw[1] === 0x8b) {
     if (typeof DecompressionStream !== 'undefined') {
@@ -204,7 +206,31 @@ async function gunzipIfNeeded(raw: Uint8Array): Promise<Uint8Array> {
       copy.set(raw);
       const ds = new DecompressionStream('gzip');
       const stream = new Blob([copy]).stream().pipeThrough(ds);
-      return new Uint8Array(await new Response(stream).arrayBuffer());
+      const reader = stream.getReader();
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value) continue;
+          total += value.byteLength;
+          if (total > MAX_XOPP_DECOMPRESSED_BYTES) {
+            await reader.cancel();
+            throw new Error('Tệp Xournal++ vượt quá giới hạn giải nén an toàn (64 MB).');
+          }
+          chunks.push(value);
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      const out = new Uint8Array(total);
+      let offset = 0;
+      for (const chunk of chunks) {
+        out.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      return out;
     }
   }
   return raw;

@@ -158,6 +158,17 @@ fn is_safe_folder_segment(seg: &str) -> bool {
     })
 }
 
+fn is_same_fs_path(a: &Path, b: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        a == b
+    }
+}
+
 fn cleanup_stale_synced_copies(
     root: &Path,
     id_suffix: &str,
@@ -175,17 +186,23 @@ fn cleanup_stale_synced_copies(
     let md_tail = format!("-{id_suffix}.md");
     for entry in entries.flatten() {
         let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if path.is_dir() {
+        if meta.is_dir() {
             if name == "attachments" || name.starts_with('.') {
                 continue;
             }
             cleanup_stale_synced_copies(&path, id_suffix, keep_json, keep_md, depth + 1);
-        } else if path.is_file()
-            && ((name.ends_with(&json_tail) && path != keep_json)
-                || (name.ends_with(&md_tail) && path != keep_md))
+        } else if meta.is_file()
+            && ((name.ends_with(&json_tail) && !is_same_fs_path(&path, keep_json))
+                || (name.ends_with(&md_tail) && !is_same_fs_path(&path, keep_md)))
         {
             let _ = fs::remove_file(&path);
         }
@@ -228,9 +245,7 @@ fn sync_notebook_files(
 
     if let Some((_, id_suffix)) = base_name.rsplit_once('-') {
         if (4..=12).contains(&id_suffix.len())
-            && id_suffix
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && id_suffix.bytes().all(|b| b.is_ascii_alphanumeric())
         {
             let keep_json = target_dir.join(format!("{base_name}.inkfolio.json"));
             let keep_md = target_dir.join(format!("{base_name}.md"));
@@ -262,12 +277,37 @@ fn sync_notebook_files(
     Ok(sync_dir)
 }
 
+const ALLOWED_EXPORT_EXTENSIONS: &[&str] = &[
+    "pdf",
+    "png",
+    "svg",
+    "json",
+    "xopp",
+    "excalidraw",
+    "inkml",
+    "md",
+    "txt",
+];
+
 #[tauri::command]
 fn write_exported_file(path: String, data_base64: String) -> Result<String, String> {
     use base64::Engine as _;
     let target = Path::new(&path);
     if path.trim().is_empty() {
         return Err("Đường dẫn lưu tệp không hợp lệ".to_string());
+    }
+    let ext = target
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !ALLOWED_EXPORT_EXTENSIONS.contains(&ext.as_str()) {
+        return Err(format!("Định dạng tệp xuất không được hỗ trợ: .{ext}"));
+    }
+    if let Ok(meta) = fs::symlink_metadata(target) {
+        if meta.file_type().is_symlink() {
+            return Err("Không được ghi đè tệp liên kết tượng trưng (symlink)".to_string());
+        }
     }
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data_base64.as_bytes())

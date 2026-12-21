@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import DOMPurify from 'dompurify';
-import { notebookToObsidianMarkdown } from '../../storage/localSync';
+import { buildConflictCopy, notebookBaseName, notebookToObsidianMarkdown } from '../../storage/localSync';
+import { buildPageSvgString } from '../export';
 import { exportNotebookToExcalidrawJson, importExcalidrawJson } from '../formats/excalidraw';
 import { importInkMLString } from '../formats/inkml';
 import { parseMsJournalInkBlob } from '../formats/msJournalInk';
@@ -213,5 +214,89 @@ describe('Security & Malformed Inputs / Edge Cases', () => {
     const nb = importSvgString(svg, 'edge.svg');
     expect(nb.pages[0].strokes).toHaveLength(1);
     expect(nb.pages[0].strokes[0].shape?.kind).toBe('rectangle');
+  });
+
+  it('renderMarkdownWithMath blocks KaTeX placeholder attribute-breakout XSS', () => {
+    const payload = '[click](https://example.com "$x$<img src=x onerror=alert(1)>")';
+    const html = renderMarkdownWithMath(payload);
+    // KaTeX HTML must never be injected inside an HTML attribute (title="...")
+    expect(html).not.toContain('title="<span');
+    expect(html).not.toMatch(/<img\b[^>]*onerror=/i);
+    expect(html).toContain('href="https://example.com"');
+  });
+
+  it('buildPageSvgString escapes malicious color and bgColor attributes against SVG/XML injection', async () => {
+    const malicious = '#000" onload="alert(1)';
+    const svg = await buildPageSvgString(
+      {
+        id: 'p-xss',
+        width: 400,
+        height: 400,
+        template: 'blank',
+        lineSpacing: 32,
+        strokes: [
+          {
+            id: 's-xss',
+            tool: 'ballpoint',
+            color: malicious,
+            size: 3,
+            opacity: 1,
+            points: [
+              { x: 10, y: 10, pressure: 0.5, tiltX: 0, tiltY: 0, t: 1 },
+              { x: 80, y: 80, pressure: 0.5, tiltX: 0, tiltY: 0, t: 2 },
+            ],
+            shape: {
+              kind: 'line',
+              points: [
+                { x: 10, y: 10 },
+                { x: 80, y: 80 },
+              ],
+            },
+            bbox: { minX: 10, minY: 10, maxX: 80, maxY: 80 },
+          },
+        ],
+        textBlocks: [
+          {
+            id: 'tb-xss',
+            x: 20,
+            y: 20,
+            width: 150,
+            height: 60,
+            content: 'Hello',
+            fontSize: 16,
+            color: malicious,
+            bgColor: malicious,
+          },
+        ],
+        imageBlocks: [],
+      },
+      'light',
+      { includePdfBg: false, includeImages: false }
+    );
+    expect(svg).not.toContain('" onload="');
+    expect(svg).toContain('&quot; onload=&quot;alert(1)');
+  });
+
+  it('notebookBaseName assigns unique hyphen-free ID suffixes to conflict copies', () => {
+    const baseNb: Notebook = {
+      id: 'nb-a1b2c3d4-e5f6-7890-abcd-ef1234567890',
+      title: 'Giải tích',
+      folderId: null,
+      tags: [],
+      coverColor: '#2563eb',
+      defaultTemplate: 'ruled',
+      defaultPageSize: 'a4',
+      createdAt: 1,
+      updatedAt: 2,
+      pages: [],
+    };
+    const c1 = buildConflictCopy(baseNb);
+    const c2 = buildConflictCopy(baseNb);
+    const name1 = notebookBaseName(c1);
+    const name2 = notebookBaseName(c2);
+    expect(name1).not.toBe(name2);
+    expect(name1).not.toContain('-nb-con');
+    expect(name2).not.toContain('-nb-con');
+    expect(notebookBaseName(baseNb)).toBe('giai-tich-a1b2c3d4');
   });
 });

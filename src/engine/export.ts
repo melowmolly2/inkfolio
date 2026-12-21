@@ -292,7 +292,9 @@ export async function buildPageSvgString(
   }
 
   for (const stroke of page.strokes) {
-    const color = stroke.tool === 'highlighter' ? stroke.color : adaptInkColor(stroke.color, darkMode);
+    const rawColor =
+      stroke.tool === 'highlighter' ? stroke.color : adaptInkColor(stroke.color, darkMode);
+    const color = escapeXml(rawColor);
     const opacity = stroke.tool === 'highlighter' ? 0.38 : stroke.opacity;
 
     if (stroke.shape) {
@@ -343,7 +345,8 @@ export async function buildPageSvgString(
   }
 
   for (const tb of page.textBlocks) {
-    const col = adaptInkColor(tb.color, darkMode);
+    const col = escapeXml(adaptInkColor(tb.color, darkMode));
+    const safeBgColor = escapeXml(tb.bgColor);
     const maxCharsPerLine = Math.max(12, Math.floor((tb.width - 16) / (tb.fontSize * 0.58)));
     const wrappedLines: string[] = [];
     for (const para of tb.content.split('\n')) {
@@ -365,7 +368,7 @@ export async function buildPageSvgString(
       if (cur) wrappedLines.push(cur);
     }
     elements.push(
-      `<rect x="${tb.x}" y="${tb.y}" width="${tb.width}" height="${tb.height}" rx="8" fill="${tb.bgColor}" />`
+      `<rect x="${tb.x}" y="${tb.y}" width="${tb.width}" height="${tb.height}" rx="8" fill="${safeBgColor}" />`
     );
     wrappedLines.forEach((ln, idx) => {
       const y = tb.y + 18 + idx * tb.fontSize * 1.4;

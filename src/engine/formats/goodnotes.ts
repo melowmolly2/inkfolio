@@ -142,7 +142,7 @@ function lz4BlockDecompress(src: Uint8Array, expectedSize: number): Uint8Array {
     }
   }
 
-  return out.subarray(0, outPos);
+  return outPos === out.length ? out : out.slice(0, outPos);
 }
 
 const MAX_LZ4_BLOCK_BYTES = 32 * 1024 * 1024;
@@ -703,11 +703,28 @@ function parseGoodNotesPageStrokes(raw: Uint8Array, scale: number): Stroke[] {
   return strokes;
 }
 
+const MAX_GOODNOTES_ZIP_BYTES = 128 * 1024 * 1024;
+const MAX_GOODNOTES_ZIP_ENTRIES = 5000;
+
 /**
  * Import a GoodNotes 5 / 6 `.goodnotes` package (ZIP + protobuf records + bv41/bv4- LZ4 + tpl blobs).
  */
 export function importGoodNotesBuffer(buffer: Uint8Array, fileName = 'goodnotes.goodnotes'): Notebook {
-  const files = unzipSync(buffer);
+  let totalUncompressed = 0;
+  let entryCount = 0;
+  const files = unzipSync(buffer, {
+    filter(file) {
+      entryCount++;
+      if (entryCount > MAX_GOODNOTES_ZIP_ENTRIES) {
+        throw new Error('Tệp GoodNotes chứa quá nhiều mục (vượt giới hạn an toàn).');
+      }
+      totalUncompressed += file.originalSize;
+      if (totalUncompressed > MAX_GOODNOTES_ZIP_BYTES) {
+        throw new Error('Tệp GoodNotes vượt quá giới hạn giải nén an toàn (128 MB).');
+      }
+      return true;
+    },
+  });
   const memberIds = Object.keys(files)
     .filter((k) => k.startsWith('notes/') && !k.endsWith('/'))
     .map((k) => k.slice('notes/'.length));

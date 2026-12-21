@@ -2,10 +2,27 @@ import DOMPurify from 'dompurify';
 import katex from 'katex';
 import { marked } from 'marked';
 
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function createNonce(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID().replace(/-/g, '');
+  }
+  return `${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
+}
+
 /**
  * Renders Markdown containing $$...$$ display math and $...$ inline math.
- * Extracts math expressions into placeholders before Marked parses Markdown
- * so underscores, asterisks, and LaTeX backslashes are never mangled.
+ * Extracts math expressions into random-nonce placeholders before Marked parses Markdown
+ * so underscores, asterisks, and LaTeX backslashes are never mangled, then substitutes
+ * KaTeX output *before* DOMPurify sanitization to prevent attribute-breakout XSS.
  */
 export function renderMarkdownWithMath(
   raw: string,
@@ -13,33 +30,34 @@ export function renderMarkdownWithMath(
 ): string {
   if (!raw) return '';
 
+  const nonce = createNonce();
   const codeTokens: { token: string; raw: string }[] = [];
   const mathTokens: { token: string; expr: string; display: boolean }[] = [];
   let idx = 0;
 
   // 0. Protect fenced code blocks and inline code spans so $ inside code is never parsed as math
   let working = raw.replace(/(^|\n)(```|~~~)[\s\S]*?\n\2[ \t]*(?=\n|$)/g, (match) => {
-    const token = `INKFOLIOCODEBLOCK${idx++}ENDTOKEN`;
+    const token = `INKFOLIOCODEBLOCK${nonce}N${idx++}ENDTOKEN`;
     codeTokens.push({ token, raw: match });
     return token;
   });
 
   working = working.replace(/(`+)([^\n`]+?)\1/g, (match) => {
-    const token = `INKFOLIOCODEINLINE${idx++}ENDTOKEN`;
+    const token = `INKFOLIOCODEINLINE${nonce}N${idx++}ENDTOKEN`;
     codeTokens.push({ token, raw: match });
     return token;
   });
 
   // 1. Extract display math $$...$$
   working = working.replace(/\$\$([\s\S]+?)\$\$/g, (_match, expr: string) => {
-    const token = `INKFOLIOMATHBLOCK${idx++}ENDTOKEN`;
+    const token = `INKFOLIOMATHBLOCK${nonce}N${idx++}ENDTOKEN`;
     mathTokens.push({ token, expr: expr.trim(), display: true });
     return `\n\n${token}\n\n`;
   });
 
   // 2. Extract inline math $...$ (avoid matching escaped \$ or empty $$)
   working = working.replace(/(?<!\\)\$([^\n$]+?)(?<!\\)\$/g, (_match, expr: string) => {
-    const token = `INKFOLIOMATHINLINE${idx++}ENDTOKEN`;
+    const token = `INKFOLIOMATHINLINE${nonce}N${idx++}ENDTOKEN`;
     mathTokens.push({ token, expr: expr.trim(), display: false });
     return token;
   });
@@ -50,23 +68,54 @@ export function renderMarkdownWithMath(
     working = working.replaceAll(item.token, () => item.raw);
   }
 
-  const parsedHtml = marked.parse(working, {
+  let html = marked.parse(working, {
     breaks: true,
     gfm: true,
   }) as string;
 
-  let sanitized =
-    typeof DOMPurify?.sanitize === 'function' ? DOMPurify.sanitize(parsedHtml) : parsedHtml;
+  // 3. Substitute KaTeX only in text nodes (never inside HTML tag attributes)
+  //    and ALWAYS before DOMPurify.sanitize so broken-out markup can never bypass sanitization.
+  if (mathTokens.length > 0) {
+    const tokenMap = new Map<string, string>();
+    for (const item of mathTokens) {
+      const rendered = katex.renderToString(item.expr, {
+        displayMode: item.display,
+        output: mathOutput,
+        throwOnError: false,
+        strict: false,
+      });
+      tokenMap.set(item.token, rendered);
+    }
 
-  for (const item of mathTokens) {
-    const rendered = katex.renderToString(item.expr, {
-      displayMode: item.display,
-      output: mathOutput,
-      throwOnError: false,
-      strict: false,
-    });
-    sanitized = sanitized.replaceAll(item.token, () => rendered);
+    const tokenPattern = new RegExp(`INKFOLIOMATH(?:BLOCK|INLINE)${nonce}N\\d+ENDTOKEN`, 'g');
+    // Split on HTML tags so tokens inside tag attributes (e.g. <a title="...">) stay plain text
+    const parts = html.split(/(<[^>]*>)/g);
+    for (let i = 0; i < parts.length; i++) {
+      if (i % 2 === 1) {
+        // Inside an HTML tag: restore raw math expression escaped as text, never inject HTML
+        parts[i] = parts[i].replace(tokenPattern, (tok) => {
+          const entry = mathTokens.find((m) => m.token === tok);
+          return entry ? escapeHtml(entry.display ? `$$${entry.expr}$$` : `$${entry.expr}$`) : '';
+        });
+      } else {
+        parts[i] = parts[i].replace(tokenPattern, (tok) => tokenMap.get(tok) ?? '');
+      }
+    }
+    html = parts.join('');
   }
 
-  return sanitized;
+  if (typeof DOMPurify?.sanitize === 'function') {
+    return DOMPurify.sanitize(html, {
+      USE_PROFILES: { html: true, mathMl: true, svg: true },
+      ADD_TAGS: ['semantics', 'annotation'],
+      ADD_ATTR: ['encoding', 'aria-hidden', 'xmlns'],
+    });
+  }
+
+  // Fail closed in browser runtimes if DOMPurify failed to initialize
+  if (typeof window !== 'undefined') {
+    return escapeHtml(raw);
+  }
+
+  return html;
 }

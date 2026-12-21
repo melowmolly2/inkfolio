@@ -200,14 +200,17 @@ function parsePageIdOrder(data: Uint8Array): string[] {
   return ids;
 }
 
-function skipUnknownObject(reader: BinaryReader, childCount: number): void {
+const MAX_SAMSUNG_DEPTH = 64;
+
+function skipUnknownObject(reader: BinaryReader, childCount: number, depth = 0): void {
+  if (depth > MAX_SAMSUNG_DEPTH) return;
   for (let i = 0; i < childCount && reader.remaining() >= 7; i++) {
     const size = reader.readInt32();
     reader.readByte();
     const nested = reader.readShort();
     if (size < 0 || size > reader.remaining()) return;
     reader.skip(size);
-    skipUnknownObject(reader, nested);
+    skipUnknownObject(reader, nested, depth + 1);
   }
 }
 
@@ -271,7 +274,8 @@ function parseObjectBase(objectType: number, data: Uint8Array): RawSamsungStroke
   }
 }
 
-function parseObjects(reader: BinaryReader, count: number, out: RawSamsungStroke[]): void {
+function parseObjects(reader: BinaryReader, count: number, out: RawSamsungStroke[], depth = 0): void {
+  if (depth > MAX_SAMSUNG_DEPTH) return;
   for (let i = 0; i < count && reader.remaining() >= 3; i++) {
     const objectType = reader.readByte();
     const childCount = reader.readShort();
@@ -287,10 +291,10 @@ function parseObjects(reader: BinaryReader, count: number, out: RawSamsungStroke
         break;
       }
       if (objectType === OBJECT_TYPE_CONTAINER && childCount > 0) {
-        parseObjects(reader, childCount, out);
+        parseObjects(reader, childCount, out, depth + 1);
       }
     } else {
-      skipUnknownObject(reader, childCount);
+      skipUnknownObject(reader, childCount, depth + 1);
     }
   }
 }
@@ -355,11 +359,31 @@ function parseSamsungPage(data: Uint8Array): { width: number; height: number; ra
   };
 }
 
+const MAX_SAMSUNG_ZIP_BYTES = 128 * 1024 * 1024;
+const MAX_SAMSUNG_ZIP_ENTRIES = 5000;
+
 /**
  * Import a Samsung Notes `.sdocx` container (ZIP + binary `.page` + 5.5 fixed-point delta strokes).
  */
 export function importSamsungNotesBuffer(buffer: Uint8Array, fileName = 'samsung.sdocx'): Notebook {
-  const files = unzipSync(buffer);
+  let totalUncompressed = 0;
+  let entryCount = 0;
+  const files = unzipSync(buffer, {
+    filter(file) {
+      entryCount++;
+      if (entryCount > MAX_SAMSUNG_ZIP_ENTRIES) {
+        throw new Error('Tệp Samsung Notes chứa quá nhiều mục (vượt giới hạn an toàn).');
+      }
+      const needed =
+        file.name.endsWith('.page') || file.name === 'note.note' || file.name === 'pageIdInfo.dat';
+      if (!needed) return false;
+      totalUncompressed += file.originalSize;
+      if (totalUncompressed > MAX_SAMSUNG_ZIP_BYTES) {
+        throw new Error('Tệp Samsung Notes vượt quá giới hạn giải nén an toàn (128 MB).');
+      }
+      return true;
+    },
+  });
   const pageFiles = Object.keys(files).filter((k) => k.endsWith('.page'));
   if (pageFiles.length === 0 && !('note.note' in files)) {
     throw new Error('Không tìm thấy cấu trúc Samsung Notes (.sdocx) hợp lệ.');

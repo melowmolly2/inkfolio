@@ -94,7 +94,7 @@ describe('Obsidian Rich SVG Sync & Named Bookmarks', () => {
     };
     const md = notebookToObsidianMarkdown(nb, { includeSvgEmbeds: true });
     expect(md).toContain('## Trang 1 — Đạo hàm & Cực trị');
-    expect(md).toContain('![[attachments/giai-tich-1-nb-123-p1.svg]]');
+    expect(md).toContain('![[attachments/giai-tich-1-123456-p1.svg]]');
   });
 
   it('builds valid standalone SVG string from page strokes', async () => {

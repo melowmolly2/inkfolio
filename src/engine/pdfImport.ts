@@ -292,9 +292,9 @@ export async function renderPdfPageToCanvas(
   if (signal) {
     if (signal.aborted) {
       onAbort();
-      return;
+    } else {
+      signal.addEventListener('abort', onAbort, { once: true });
     }
-    signal.addEventListener('abort', onAbort, { once: true });
   }
 
   try {

@@ -590,6 +590,8 @@ export function fitImageDimensions(
   };
 }
 
+let initInFlight: Promise<void> | null = null;
+
 export const useAppStore = create<AppState>((set, get) => {
   getStoreRef = get;
   const applyThemeDom = (themeId: ThemeId) => {
@@ -708,8 +710,11 @@ export const useAppStore = create<AppState>((set, get) => {
 
     init: async () => {
       if (get().initialized) return;
+      if (initInFlight) return initInFlight;
 
-      const [
+      initInFlight = (async () => {
+        try {
+          const [
         savedTheme,
         savedFollowSystem,
         savedColorblindSafe,
@@ -847,6 +852,11 @@ export const useAppStore = create<AppState>((set, get) => {
       if (typeof indexedDB !== 'undefined') {
         void pruneOrphanAssets(collectReferencedAssetIds(notebooks));
       }
+        } finally {
+          initInFlight = null;
+        }
+      })();
+      return initInFlight;
     },
 
     setActiveTool: (tool) => {
@@ -1647,24 +1657,17 @@ export const useAppStore = create<AppState>((set, get) => {
     },
 
     deleteAudioRecording: (pageId, recordingId) => {
-      let removedAssetId: string | null = null;
       mutateActiveNotebookPages((pages) =>
         pages.map((p) => {
           if (p.id !== pageId) return p;
-          const target = (p.audioRecordings ?? []).find((r) => r.id === recordingId);
-          if (target) removedAssetId = target.assetId;
           return {
             ...p,
             audioRecordings: (p.audioRecordings ?? []).filter((r) => r.id !== recordingId),
           };
         })
       );
-      if (removedAssetId) {
-        const stillUsed = collectReferencedAssetIds(get().notebooks);
-        if (!stillUsed.has(removedAssetId)) {
-          void deleteAssetsBatch([removedAssetId]);
-        }
-      }
+      // Keep the IndexedDB audio blob intact while this deletion remains undoable;
+      // unreferenced blobs are cleaned up by pruneOrphanAssets on next startup.
       get().showToast('Đã xóa bản ghi âm');
     },
 
