@@ -20,13 +20,38 @@ export interface PdfTextMatch {
   matchIndex: number;
 }
 
+const MAX_CACHED_PDF_DOCS = 5;
 const pdfDocCache = new Map<string, Promise<PDFDocumentProxy>>();
 const pdfOutlineCache = new Map<string, Promise<PdfOutlineNode[]>>();
 const pdfTextCache = new Map<string, Promise<Map<number, string>>>();
 
+function evictOldestPdfDocsIfNeeded(): void {
+  while (pdfDocCache.size > MAX_CACHED_PDF_DOCS) {
+    const oldestKey = pdfDocCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const evictedPromise = pdfDocCache.get(oldestKey);
+    pdfDocCache.delete(oldestKey);
+    pdfOutlineCache.delete(oldestKey);
+    pdfTextCache.delete(oldestKey);
+    evictedPromise
+      ?.then(async (doc) => {
+        await doc.cleanup?.();
+        await (doc as unknown as { destroy?: () => Promise<void> }).destroy?.();
+      })
+      .catch(() => {
+        // Ignore cleanup errors for partially loaded PDFs
+      });
+  }
+}
+
 export async function getPdfDocument(assetId: string): Promise<PDFDocumentProxy> {
   const cached = pdfDocCache.get(assetId);
-  if (cached) return cached;
+  if (cached) {
+    // Refresh LRU recency order
+    pdfDocCache.delete(assetId);
+    pdfDocCache.set(assetId, cached);
+    return cached;
+  }
 
   const promise = (async () => {
     try {
@@ -42,6 +67,7 @@ export async function getPdfDocument(assetId: string): Promise<PDFDocumentProxy>
   })();
 
   pdfDocCache.set(assetId, promise);
+  evictOldestPdfDocsIfNeeded();
   return promise;
 }
 

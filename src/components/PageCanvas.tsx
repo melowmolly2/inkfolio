@@ -717,6 +717,10 @@ export const PageCanvas = memo(function PageCanvas({
       for (const c of canvases) {
         c.removeEventListener('contextlost', onContextLost);
         c.removeEventListener('contextrestored', onContextRestored);
+        // Explicitly release GPU backing store on unmount/off-screen/remount
+        // so Chromium/WebView2 reclaims VRAM immediately instead of waiting for GC.
+        c.width = 0;
+        c.height = 0;
       }
       document.removeEventListener('visibilitychange', checkLostContexts);
       window.removeEventListener('focus', checkLostContexts);

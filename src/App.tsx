@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import {
   ArrowClockwise,
@@ -6,26 +6,43 @@ import {
   CornersIn,
   Plus,
 } from '@phosphor-icons/react';
-import { ExportModal } from './components/ExportModal';
 import { FloatingToolbar } from './components/FloatingToolbar';
-import { NewNotebookModal } from './components/NewNotebookModal';
-import { OcrModal } from './components/OcrModal';
 import { PageCanvas } from './components/PageCanvas';
-import { PageOverviewModal } from './components/PageOverviewModal';
-import { PdfOutlinePanel } from './components/PdfOutlinePanel';
-import { SearchModal } from './components/SearchModal';
 import { Sidebar } from './components/Sidebar';
-import { SplitViewPane } from './components/SplitViewPane';
 import { TabBar } from './components/TabBar';
 import { ToastHost } from './components/ToastHost';
 import { TopBar } from './components/TopBar';
-import { WebDavSyncModal } from './components/WebDavSyncModal';
 import { printPages } from './engine/export';
 import { getTheme } from './engine/themes';
 import { clampZoom, computeWheelZoom } from './engine/zoom';
 import { isTauriRuntime } from './storage/localSync';
 import { flushPendingNotebookSaves, useAppStore } from './store/useAppStore';
 import { useT } from './i18n';
+
+const ExportModal = lazy(() =>
+  import('./components/ExportModal').then((m) => ({ default: m.ExportModal }))
+);
+const NewNotebookModal = lazy(() =>
+  import('./components/NewNotebookModal').then((m) => ({ default: m.NewNotebookModal }))
+);
+const OcrModal = lazy(() =>
+  import('./components/OcrModal').then((m) => ({ default: m.OcrModal }))
+);
+const PageOverviewModal = lazy(() =>
+  import('./components/PageOverviewModal').then((m) => ({ default: m.PageOverviewModal }))
+);
+const PdfOutlinePanel = lazy(() =>
+  import('./components/PdfOutlinePanel').then((m) => ({ default: m.PdfOutlinePanel }))
+);
+const SearchModal = lazy(() =>
+  import('./components/SearchModal').then((m) => ({ default: m.SearchModal }))
+);
+const SplitViewPane = lazy(() =>
+  import('./components/SplitViewPane').then((m) => ({ default: m.SplitViewPane }))
+);
+const WebDavSyncModal = lazy(() =>
+  import('./components/WebDavSyncModal').then((m) => ({ default: m.WebDavSyncModal }))
+);
 
 interface WebKitGestureEvent extends UIEvent {
   scale: number;
@@ -68,6 +85,13 @@ export function App() {
     splitNotebookId,
     splitRatio,
     setSplitRatio,
+    searchOpen,
+    pageOverviewOpen,
+    newNotebookOpen,
+    exportOpen,
+    webdavModalOpen,
+    ocrModalOpen,
+    pdfOutlineOpen,
   } = useAppStore(
     useShallow((s) => {
       const activeNb = s.notebooks.find((n) => n.id === s.activeNotebookId) ?? null;
@@ -105,6 +129,13 @@ export function App() {
         splitNotebookId: s.splitNotebookId,
         splitRatio: s.splitRatio,
         setSplitRatio: s.setSplitRatio,
+        searchOpen: s.searchOpen,
+        pageOverviewOpen: s.pageOverviewOpen,
+        newNotebookOpen: s.newNotebookOpen,
+        exportOpen: s.exportOpen,
+        webdavModalOpen: s.webdavModalOpen,
+        ocrModalOpen: s.ocrModalOpen,
+        pdfOutlineOpen: s.pdfOutlineOpen,
       };
     })
   );
@@ -589,7 +620,11 @@ export function App() {
 
       <div ref={workspaceRowRef} className="flex flex-1 min-h-0 overflow-hidden">
         {!focusMode && <Sidebar />}
-        {!focusMode && <PdfOutlinePanel />}
+        {!focusMode && pdfOutlineOpen && (
+          <Suspense fallback={null}>
+            <PdfOutlinePanel />
+          </Suspense>
+        )}
 
         <main
           ref={scrollRef}
@@ -662,19 +697,23 @@ export function App() {
               style={{ width: `${Math.round(splitRatio * 100)}%` }}
               className="h-full min-w-[260px] shrink-0"
             >
-              <SplitViewPane />
+              <Suspense fallback={null}>
+                <SplitViewPane />
+              </Suspense>
             </div>
           </>
         )}
       </div>
 
       <FloatingToolbar />
-      <SearchModal />
-      <PageOverviewModal />
-      <NewNotebookModal />
-      <ExportModal />
-      <WebDavSyncModal />
-      <OcrModal />
+      <Suspense fallback={null}>
+        {searchOpen && <SearchModal />}
+        {pageOverviewOpen && <PageOverviewModal />}
+        {newNotebookOpen && <NewNotebookModal />}
+        {exportOpen && <ExportModal />}
+        {webdavModalOpen && <WebDavSyncModal />}
+        {ocrModalOpen && <OcrModal />}
+      </Suspense>
       <ToastHost />
     </div>
   );

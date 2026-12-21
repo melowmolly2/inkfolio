@@ -1,5 +1,4 @@
-import fontkit from '@pdf-lib/fontkit';
-import { PDFDocument, type PDFFont, degrees, rgb } from 'pdf-lib';
+import type { PDFDocument, PDFFont } from 'pdf-lib';
 import type { Notebook, Page } from '../types/note';
 import { getAsset } from '../storage/db';
 import { renderMarkdownWithMath } from './markdownMath';
@@ -386,7 +385,7 @@ export async function exportPageToSVG(
   return triggerDownload(blob, filename.endsWith('.svg') ? filename : `${filename}.svg`);
 }
 
-function hexToPdfRgb(hex: string) {
+function parseHexRgbTuple(hex: string): [number, number, number] {
   const cleaned = hex.trim().replace(/^#/, '');
   const full =
     cleaned.length === 3
@@ -396,8 +395,8 @@ function hexToPdfRgb(hex: string) {
           .join('')
       : cleaned;
   const num = parseInt(full.slice(0, 6), 16);
-  if (Number.isNaN(num)) return rgb(0.1, 0.1, 0.1);
-  return rgb(((num >> 16) & 255) / 255, ((num >> 8) & 255) / 255, (num & 255) / 255);
+  if (Number.isNaN(num)) return [0.1, 0.1, 0.1];
+  return [((num >> 16) & 255) / 255, ((num >> 8) & 255) / 255, (num & 255) / 255];
 }
 
 const cachedFontBytesMap = new Map<string, Uint8Array>();
@@ -626,6 +625,14 @@ export async function buildNotebookPdfBytes(
   themeOrDark: boolean | ThemeId,
   opts: { fontBytes?: Uint8Array; boldFontBytes?: Uint8Array } = {}
 ): Promise<Uint8Array> {
+  const [{ PDFDocument, degrees, rgb }, { default: fontkit }] = await Promise.all([
+    import('pdf-lib'),
+    import('@pdf-lib/fontkit'),
+  ]);
+  const hexToPdfRgb = (hex: string) => {
+    const [r, g, b] = parseHexRgbTuple(hex);
+    return rgb(r, g, b);
+  };
   const pdfDoc = await PDFDocument.create();
   pdfDoc.registerFontkit(fontkit);
   const theme = resolveTheme(themeOrDark);
