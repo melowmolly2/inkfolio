@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Notebook } from '../../types/note';
+import type { AssetRecord, Notebook } from '../../types/note';
 
 const lsMap = new Map<string, string>();
+const memAssets = vi.hoisted(() => new Map<string, AssetRecord>());
 vi.stubGlobal('localStorage', {
   getItem: (k: string) => lsMap.get(k) ?? null,
   setItem: (k: string, v: string) => {
@@ -16,10 +17,14 @@ vi.stubGlobal('localStorage', {
 });
 
 vi.mock('../db', () => ({
-  getAsset: vi.fn(async () => undefined),
-  saveAsset: vi.fn(async () => {}),
+  getAsset: vi.fn(async (id: string) => memAssets.get(id)),
+  saveAsset: vi.fn(async (rec: AssetRecord) => {
+    memAssets.set(rec.id, rec);
+  }),
   saveNotebook: vi.fn(async () => {}),
 }));
+
+import { recordNotebookTombstone } from '../localSync';
 
 import {
   buildBasicAuthHeader,
@@ -295,5 +300,161 @@ describe('testWebDavConnection', () => {
     expect(r2.uploaded).toBe(1);
     expect(r2.warnings).toHaveLength(0);
     expect(updateIfMatch).toBeUndefined();
+  });
+
+  it('uploads inkfolio-v2 raw binary assets via MKCOL/HEAD/PUT and skips PUT when HEAD returns 200', async () => {
+    memAssets.clear();
+    const pdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37]);
+    memAssets.set('pdf-1', {
+      id: 'pdf-1',
+      mimeType: 'application/pdf',
+      name: 'lecture.pdf',
+      blob: new Blob([pdfBytes], { type: 'application/pdf' }),
+      createdAt: 1000,
+    });
+    const nb: Notebook = {
+      id: 'nb-dav-v2',
+      title: 'WebDAV V2',
+      folderId: null,
+      tags: [],
+      coverColor: '#2563eb',
+      defaultTemplate: 'blank',
+      defaultPageSize: 'a4',
+      starred: false,
+      createdAt: 1000,
+      updatedAt: 5000,
+      pages: [
+        {
+          id: 'p1',
+          width: 794,
+          height: 1123,
+          template: 'blank',
+          lineSpacing: 28,
+          strokes: [],
+          textBlocks: [],
+          imageBlocks: [],
+          pdfAssetId: 'pdf-1',
+        },
+      ],
+    };
+
+    const cfg: WebDavConfig = { ...baseCfg, remotePath: '/InkFolio-v2' };
+    const mkcolUrls: string[] = [];
+    const assetPutHeaders: Array<Record<string, string>> = [];
+    let uploadedJson = '';
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (method === 'MKCOL') {
+        mkcolUrls.push(url);
+        return new Response(null, { status: 201 });
+      }
+      if (method === 'PROPFIND') {
+        return new Response(`<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"></d:multistatus>`, { status: 207 });
+      }
+      if (method === 'HEAD' && url.includes('/assets/')) {
+        return new Response(null, { status: 404 });
+      }
+      if (method === 'PUT' && url.includes('/assets/')) {
+        assetPutHeaders.push((init?.headers ?? {}) as Record<string, string>);
+        return new Response(null, { status: 201 });
+      }
+      if (method === 'PUT' && url.endsWith('/nb-dav-v2.inkfolio.json')) {
+        uploadedJson = String(init?.body ?? '');
+        return new Response(null, { status: 201, headers: { ETag: '"e1"' } });
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const r = await syncAllWithWebDav(cfg, [nb], { fetchImpl: mockFetch });
+    expect(r.uploaded).toBe(1);
+    expect(mkcolUrls.some((u) => /\/assets\/?$/.test(u))).toBe(true);
+    expect(assetPutHeaders).toHaveLength(1);
+    expect(assetPutHeaders[0]['If-None-Match']).toBe('*');
+    expect(assetPutHeaders[0]['Content-Type']).toBe('application/pdf');
+    const parsed = JSON.parse(uploadedJson) as { format: string; assetRefs: Array<{ remotePath: string }> };
+    expect(parsed.format).toBe('inkfolio-v2');
+    expect(parsed.assetRefs[0].remotePath).toMatch(/^assets\/[0-9a-f]{64}\.pdf$/);
+  });
+
+  it('reconciles tombstones.json on WebDAV and deletes tombstoned remote files', async () => {
+    memAssets.clear();
+    const now = Date.now();
+    const cfg: WebDavConfig = { ...baseCfg, remotePath: '/InkFolio-tomb' };
+    recordNotebookTombstone('nb-del-local', now - 1000);
+    const localNb: Notebook = {
+      id: 'nb-del-remote',
+      title: 'Deleted On Other Device',
+      folderId: null,
+      tags: [],
+      coverColor: '#2563eb',
+      defaultTemplate: 'blank',
+      defaultPageSize: 'a4',
+      starred: false,
+      createdAt: 1000,
+      updatedAt: now - 10_000,
+      pages: [
+        {
+          id: 'p1',
+          width: 794,
+          height: 1123,
+          template: 'blank',
+          lineSpacing: 28,
+          strokes: [],
+          textBlocks: [],
+          imageBlocks: [],
+        },
+      ],
+    };
+
+    const deletedUrls: string[] = [];
+    let uploadedTombstones: Record<string, number> | null = null;
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (method === 'MKCOL') return new Response(null, { status: 405 });
+      if (method === 'PROPFIND') {
+        return new Response(
+          `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:">
+            <d:response><d:href>/dav/InkFolio-tomb/tombstones.json</d:href><d:propstat><d:prop><d:resourcetype/></d:prop></d:propstat></d:response>
+            <d:response><d:href>/dav/InkFolio-tomb/nb-del-local.inkfolio.json</d:href><d:propstat><d:prop><d:resourcetype/></d:prop></d:propstat></d:response>
+          </d:multistatus>`,
+          { status: 207 }
+        );
+      }
+      if (method === 'GET' && url.endsWith('/tombstones.json')) {
+        return new Response(JSON.stringify({ 'nb-del-remote': now - 2000 }), { status: 200 });
+      }
+      if (method === 'GET' && url.endsWith('/nb-del-local.inkfolio.json')) {
+        const delNb: Notebook = {
+          ...localNb,
+          id: 'nb-del-local',
+          title: 'Deleted Locally',
+          updatedAt: now - 20_000,
+        };
+        return new Response(
+          JSON.stringify({ format: 'inkfolio-v2', exportedAt: now - 20_000, notebook: delNb, assetRefs: [] }),
+          { status: 200 }
+        );
+      }
+      if (method === 'DELETE') {
+        deletedUrls.push(url);
+        return new Response(null, { status: 204 });
+      }
+      if (method === 'PUT' && url.endsWith('/tombstones.json')) {
+        uploadedTombstones = JSON.parse(String(init?.body ?? '{}')) as Record<string, number>;
+        return new Response(null, { status: 204 });
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const r = await syncAllWithWebDav(cfg, [localNb], { fetchImpl: mockFetch });
+    expect(r.deletedNotebookIds).toEqual(['nb-del-remote']);
+    expect(r.uploaded).toBe(0);
+    expect(deletedUrls.some((u) => u.endsWith('/nb-del-local.inkfolio.json'))).toBe(true);
+    expect(uploadedTombstones).toMatchObject({
+      'nb-del-local': now - 1000,
+      'nb-del-remote': now - 2000,
+    });
   });
 });

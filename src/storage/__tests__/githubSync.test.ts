@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Notebook } from '../../types/note';
+import type { AssetRecord, Notebook } from '../../types/note';
 
 const lsMap = new Map<string, string>();
+const memAssets = vi.hoisted(() => new Map<string, AssetRecord>());
 vi.stubGlobal('localStorage', {
   getItem: (k: string) => lsMap.get(k) ?? null,
   setItem: (k: string, v: string) => {
@@ -16,10 +17,14 @@ vi.stubGlobal('localStorage', {
 });
 
 vi.mock('../db', () => ({
-  getAsset: vi.fn(async () => undefined),
-  saveAsset: vi.fn(async () => {}),
+  getAsset: vi.fn(async (id: string) => memAssets.get(id)),
+  saveAsset: vi.fn(async (rec: AssetRecord) => {
+    memAssets.set(rec.id, rec);
+  }),
   saveNotebook: vi.fn(async () => {}),
 }));
+
+import { recordNotebookTombstone } from '../localSync';
 
 import {
   decodeBase64ToUtf8,
@@ -327,5 +332,211 @@ describe('githubSync', () => {
     expect(result.uploaded).toBe(1);
     expect(result.downloaded).toBe(0);
     expect(result.skipped).toBe(0);
+  });
+
+  it('uploads inkfolio-v2 external assets by SHA-256 and skips already-existing remote assets', async () => {
+    memAssets.clear();
+    const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 9, 8, 7]);
+    memAssets.set('asset-png-1', {
+      id: 'asset-png-1',
+      mimeType: 'image/png',
+      name: 'fig.png',
+      blob: new Blob([pngBytes], { type: 'image/png' }),
+      createdAt: 1000,
+    });
+    const nb = makeNotebook('nb-v2-asset', 'V2 Asset Note', 5000);
+    nb.pages[0].imageBlocks = [
+      { id: 'ib-1', assetId: 'asset-png-1', x: 0, y: 0, width: 100, height: 100 },
+    ];
+
+    const cfg: GitHubSyncConfig = { ...baseConfig, basePath: 'v2-assets' };
+    const putUrls: string[] = [];
+    const putBodies: Record<string, Record<string, string>> = {};
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (method === 'GET') {
+        return new Response('Not Found', { status: 404 });
+      }
+      if (method === 'PUT') {
+        putUrls.push(url);
+        putBodies[url] = JSON.parse(String(init?.body ?? '{}')) as Record<string, string>;
+        return new Response(JSON.stringify({ content: { sha: 'sha-new' } }), { status: 201 });
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const r1 = await syncAllWithGitHub(cfg, [nb], mockFetch);
+    expect(r1.uploaded).toBe(1);
+    const assetPutUrl = putUrls.find((u) => u.includes('/assets/') && u.endsWith('.png'));
+    const nbPutUrl = putUrls.find((u) => u.endsWith('/nb-v2-asset.inkfolio.json'));
+    expect(assetPutUrl).toBeDefined();
+    expect(nbPutUrl).toBeDefined();
+    const uploadedPkg = JSON.parse(decodeBase64ToUtf8(putBodies[nbPutUrl!].content)) as {
+      format: string;
+      assetRefs: Array<{ id: string; remotePath: string }>;
+    };
+    expect(uploadedPkg.format).toBe('inkfolio-v2');
+    expect(uploadedPkg.assetRefs).toHaveLength(1);
+    expect(uploadedPkg.assetRefs[0].remotePath).toMatch(/^assets\/[0-9a-f]{64}\.png$/);
+  });
+
+  it('reconciles tombstones.json: deletes tombstoned remote files and reports remotely deleted IDs', async () => {
+    memAssets.clear();
+    const now = Date.now();
+    const cfg: GitHubSyncConfig = { ...baseConfig, basePath: 'tombstone-test' };
+    const localDeletedLocallyId = 'nb-del-local';
+    const localStillPresent = makeNotebook('nb-del-remote', 'Deleted Elsewhere', now - 10_000);
+    recordNotebookTombstone(localDeletedLocallyId, now - 1000);
+
+    const deletedUrls: string[] = [];
+    let uploadedTombstones: Record<string, number> | null = null;
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+
+      if (method === 'GET' && url.includes('/contents/tombstone-test?ref=main')) {
+        return new Response(
+          JSON.stringify([
+            {
+              type: 'file',
+              name: 'tombstones.json',
+              path: 'tombstone-test/tombstones.json',
+              sha: 'sha-tomb',
+            },
+            {
+              type: 'file',
+              name: 'nb-del-local.inkfolio.json',
+              path: 'tombstone-test/nb-del-local.inkfolio.json',
+              sha: 'sha-del-local',
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+
+      if (method === 'GET' && url.includes('tombstones.json')) {
+        return new Response(
+          JSON.stringify({
+            type: 'file',
+            name: 'tombstones.json',
+            path: 'tombstone-test/tombstones.json',
+            sha: 'sha-tomb',
+            content: encodeUtf8ToBase64(JSON.stringify({ 'nb-del-remote': now - 2000 })),
+          }),
+          { status: 200 }
+        );
+      }
+
+      if (method === 'GET' && url.includes('nb-del-local.inkfolio.json')) {
+        const delNb = makeNotebook('nb-del-local', 'Deleted Locally', now - 20_000);
+        const pkg = { format: 'inkfolio-v2', exportedAt: now - 20_000, notebook: delNb, assetRefs: [] };
+        return new Response(
+          JSON.stringify({
+            type: 'file',
+            name: 'nb-del-local.inkfolio.json',
+            path: 'tombstone-test/nb-del-local.inkfolio.json',
+            sha: 'sha-del-local',
+            content: encodeUtf8ToBase64(JSON.stringify(pkg)),
+          }),
+          { status: 200 }
+        );
+      }
+
+      if (method === 'DELETE') {
+        deletedUrls.push(url);
+        return new Response(JSON.stringify({ commit: { sha: 'c1' } }), { status: 200 });
+      }
+
+      if (method === 'PUT' && url.includes('tombstones.json')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { content: string };
+        uploadedTombstones = JSON.parse(decodeBase64ToUtf8(body.content)) as Record<string, number>;
+        return new Response(JSON.stringify({ content: { sha: 'sha-tomb-2' } }), { status: 200 });
+      }
+
+      return new Response('Not Found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const result = await syncAllWithGitHub(cfg, [localStillPresent], mockFetch);
+    expect(result.deletedNotebookIds).toEqual(['nb-del-remote']);
+    expect(result.uploaded).toBe(0);
+    expect(deletedUrls.some((u) => u.includes('nb-del-local.inkfolio.json'))).toBe(true);
+    expect(uploadedTombstones).toMatchObject({
+      'nb-del-local': now - 1000,
+      'nb-del-remote': now - 2000,
+    });
+  });
+
+  it('migrates legacy slug filenames to canonical ID filename and deletes the old slug file', async () => {
+    memAssets.clear();
+    const cfg: GitHubSyncConfig = { ...baseConfig, basePath: 'legacy-mig' };
+    const nbBase = makeNotebook('nb-mig-1', 'Old Title', 2000);
+    const nbEdited = makeNotebook('nb-mig-1', 'Renamed Title', 6000);
+
+    // Seed baseline using legacy slug file
+    const seedFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (method === 'GET' && url.includes('/contents/legacy-mig?ref=main')) {
+        return new Response(
+          JSON.stringify([
+            {
+              type: 'file',
+              name: 'old-title-nb-mig-1.inkfolio.json',
+              path: 'legacy-mig/old-title-nb-mig-1.inkfolio.json',
+              sha: 'sha-legacy',
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+      const pkg = { format: 'inkfolio-v1', exportedAt: 2000, notebook: nbBase, assets: [] };
+      return new Response(
+        JSON.stringify({
+          type: 'file',
+          name: 'old-title-nb-mig-1.inkfolio.json',
+          path: 'legacy-mig/old-title-nb-mig-1.inkfolio.json',
+          sha: 'sha-legacy',
+          content: encodeUtf8ToBase64(JSON.stringify(pkg)),
+        }),
+        { status: 200 }
+      );
+    }) as unknown as typeof fetch;
+    await syncAllWithGitHub(cfg, [nbBase], seedFetch);
+
+    // Now push edited notebook -> should PUT canonical nb-mig-1.inkfolio.json and DELETE old slug
+    const putUrls: string[] = [];
+    const deletedUrls: string[] = [];
+    const migFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (method === 'GET' && url.includes('/contents/legacy-mig?ref=main')) {
+        return new Response(
+          JSON.stringify([
+            {
+              type: 'file',
+              name: 'old-title-nb-mig-1.inkfolio.json',
+              path: 'legacy-mig/old-title-nb-mig-1.inkfolio.json',
+              sha: 'sha-legacy',
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (method === 'PUT') {
+        putUrls.push(url);
+        return new Response(JSON.stringify({ content: { sha: 'sha-canonical' } }), { status: 201 });
+      }
+      if (method === 'DELETE') {
+        deletedUrls.push(url);
+        return new Response(JSON.stringify({ commit: { sha: 'c-del' } }), { status: 200 });
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const r = await syncAllWithGitHub(cfg, [nbEdited], migFetch);
+    expect(r.uploaded).toBe(1);
+    expect(putUrls.some((u) => u.endsWith('/nb-mig-1.inkfolio.json'))).toBe(true);
+    expect(deletedUrls.some((u) => u.endsWith('/old-title-nb-mig-1.inkfolio.json'))).toBe(true);
   });
 });

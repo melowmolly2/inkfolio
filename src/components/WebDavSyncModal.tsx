@@ -113,8 +113,12 @@ function CloudSyncModalContent() {
           ? (saveGitHubConfig(githubConfig), await syncAllWithGitHub(githubConfig, notebooks))
           : (saveWebDavConfig(webdavConfig), await syncAllWithWebDav(webdavConfig, notebooks));
 
-      if (result.importedNotebooks.length > 0) {
-        mergeSyncedNotebooks(result.importedNotebooks, snapshotHashes);
+      if (result.importedNotebooks.length > 0 || result.deletedNotebookIds.length > 0) {
+        mergeSyncedNotebooks(
+          result.importedNotebooks,
+          snapshotHashes,
+          result.deletedNotebookIds
+        );
       }
       const summary = t('webdav.summary', {
         up: result.uploaded,

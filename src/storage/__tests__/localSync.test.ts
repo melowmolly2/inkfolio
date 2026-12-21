@@ -18,12 +18,16 @@ vi.mock('../db', () => ({
 
 import {
   cloudNotebookFileName,
+  computeBlobSha256,
   getLocalServerSyncStatus,
   hasDivergedNotebookContent,
+  mergeTombstones,
   notebookBaseName,
   notebookToObsidianMarkdown,
   restoreSerializedPackage,
+  restoreSerializedPackageV2,
   serializeNotebookPackage,
+  serializeNotebookPackageV2,
 } from '../localSync';
 
 function makeSampleNotebook(overrides: Partial<Notebook> = {}): Notebook {
@@ -294,5 +298,83 @@ describe('localSync storage & Obsidian serialization', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('serializeNotebookPackageV2 externalizes assets by SHA-256 (including >18MB) and restoreSerializedPackageV2 skips already-cached assets', async () => {
+    const imgBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4]);
+    const bigPdfBytes = new Uint8Array(19 * 1024 * 1024); // 19 MB > v1 18 MB limit
+    bigPdfBytes[0] = 0x25;
+    bigPdfBytes[1] = 0x50;
+
+    memDb.assets.set('img-1', {
+      id: 'img-1',
+      mimeType: 'image/png',
+      name: 'diagram.png',
+      blob: new Blob([imgBytes], { type: 'image/png' }),
+      createdAt: 1000,
+    });
+    memDb.assets.set('pdf-big', {
+      id: 'pdf-big',
+      mimeType: 'application/pdf',
+      name: 'textbook.pdf',
+      blob: new Blob([bigPdfBytes], { type: 'application/pdf' }),
+      createdAt: 1000,
+    });
+
+    const nb = makeSampleNotebook({
+      pages: [
+        {
+          id: 'p1',
+          width: 794,
+          height: 1123,
+          template: 'blank',
+          lineSpacing: 28,
+          strokes: [],
+          textBlocks: [],
+          imageBlocks: [{ id: 'ib1', assetId: 'img-1', x: 0, y: 0, width: 100, height: 100 }],
+          pdfAssetId: 'pdf-big',
+        },
+      ],
+    });
+
+    const { pkg, blobs } = await serializeNotebookPackageV2(nb);
+    expect(pkg.format).toBe('inkfolio-v2');
+    expect(pkg.assetRefs).toHaveLength(2);
+    const imgRef = pkg.assetRefs.find((a) => a.id === 'img-1')!;
+    const pdfRef = pkg.assetRefs.find((a) => a.id === 'pdf-big')!;
+    expect(imgRef.remotePath).toBe(`assets/${await computeBlobSha256(memDb.assets.get('img-1')!.blob)}.png`);
+    expect(pdfRef.remotePath.endsWith('.pdf')).toBe(true);
+    expect(blobs.size).toBe(2);
+
+    // Clear only pdf-big locally; keep img-1 cached -> restore should only fetch pdf-big!
+    memDb.assets.delete('pdf-big');
+    const fetchedPaths: string[] = [];
+    const { notebook: restored, missingAssets } = await restoreSerializedPackageV2(
+      pkg,
+      async (ref) => {
+        fetchedPaths.push(ref.remotePath);
+        return blobs.get(ref.remotePath) ?? null;
+      },
+      { persistNotebook: false }
+    );
+
+    expect(restored.id).toBe(nb.id);
+    expect(missingAssets).toHaveLength(0);
+    expect(fetchedPaths).toEqual([pdfRef.remotePath]);
+    expect(memDb.assets.get('pdf-big')?.blob.size).toBe(19 * 1024 * 1024);
+  });
+
+  it('mergeTombstones keeps max timestamp and prunes entries older than 180 days', () => {
+    const now = 1_800_000_000_000;
+    const staleTs = now - 200 * 24 * 60 * 60 * 1000;
+    const merged = mergeTombstones(
+      { 'nb-a': now - 5000, 'nb-old': staleTs },
+      { 'nb-a': now - 1000, 'nb-b': now - 2000 },
+      now
+    );
+    expect(merged).toEqual({
+      'nb-a': now - 1000,
+      'nb-b': now - 2000,
+    });
   });
 });

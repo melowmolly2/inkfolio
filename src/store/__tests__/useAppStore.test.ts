@@ -743,4 +743,51 @@ describe('useAppStore', () => {
     // Undo history for synced notebook was reset so Undo cannot revert remote pull
     expect(stateAfter.historyByNotebook[nbId]).toBeUndefined();
   });
+
+  it('mergeSyncedNotebooks removes remotely tombstoned notebooks while protecting mid-sync edits', async () => {
+    const { computeNotebookContentHash } = await import('../../storage/localSync');
+    const store = useAppStore.getState();
+
+    store.createNotebook({
+      title: 'Will Be Deleted Remotely',
+      folderId: null,
+      coverColor: '#111827',
+      template: 'blank',
+      pageSize: 'a4',
+    });
+    const nbDeletedId = useAppStore.getState().activeNotebookId!;
+
+    store.createNotebook({
+      title: 'Edited Mid-Sync Before Remote Delete',
+      folderId: null,
+      coverColor: '#1e3a8a',
+      template: 'blank',
+      pageSize: 'a4',
+    });
+    const nbEditedId = useAppStore.getState().activeNotebookId!;
+    const nbEditedPageId = useAppStore.getState().activePageId!;
+
+    const snapHashes: Record<string, string> = {};
+    for (const n of useAppStore.getState().notebooks) {
+      snapHashes[n.id] = computeNotebookContentHash(n);
+    }
+
+    // User draws a stroke in nbEditedId while sync is running
+    store.addStroke(nbEditedPageId, makeStroke('save-me'));
+
+    // Remote tombstones both notebooks
+    store.mergeSyncedNotebooks([], snapHashes, [nbDeletedId, nbEditedId]);
+
+    const after = useAppStore.getState();
+    // Unedited notebook is cleanly removed
+    expect(after.notebooks.find((n) => n.id === nbDeletedId)).toBeUndefined();
+    expect(after.openTabIds).not.toContain(nbDeletedId);
+    // Mid-sync edited notebook's old ID is removed, but edits are preserved under a fresh conflict copy
+    expect(after.notebooks.find((n) => n.id === nbEditedId)).toBeUndefined();
+    const preserved = after.notebooks.find(
+      (n) => n.id.startsWith('nb-conflict-') && n.pages[0].strokes.some((s) => s.id === 'save-me')
+    );
+    expect(preserved).toBeDefined();
+    expect(after.activeNotebookId).toBe(preserved!.id);
+  });
 });

@@ -1,11 +1,19 @@
 import type { Notebook } from '../types/note';
 import {
+  base64ToBlob,
+  blobToBase64,
   buildConflictCopy,
   cloudNotebookFileName,
   computeNotebookContentHash,
+  loadLocalTombstones,
+  mergeTombstones,
   restoreSerializedPackage,
-  serializeNotebookPackage,
-  type SerializedNotebookPackage,
+  restoreSerializedPackageV2,
+  saveLocalTombstones,
+  serializeNotebookPackageV2,
+  type AnySerializedNotebookPackage,
+  type ExternalAssetRef,
+  type TombstoneMap,
 } from './localSync';
 
 export interface GitHubSyncConfig {
@@ -22,11 +30,14 @@ export interface GitHubSyncResult {
   skipped: number;
   syncedAt: number;
   importedNotebooks: Notebook[];
+  deletedNotebookIds: string[];
   warnings: string[];
 }
 
 export const GITHUB_CONFIG_STORAGE_KEY = 'inkfolio:github:config';
 const GITHUB_SYNC_STATE_KEY = 'inkfolio:github:syncState:v2';
+const GITHUB_MAX_EXTERNAL_ASSET_BYTES = 45 * 1024 * 1024; // ~45 MB raw (~60 MB base64)
+const TOMBSTONES_FILE_NAME = 'tombstones.json';
 
 interface GitHubNotebookSyncMeta {
   hash: string;
@@ -64,12 +75,104 @@ function saveGitHubSyncState(scopeKey: string, state: Record<string, GitHubNoteb
   }
 }
 
-function collectSkippedAssetWarnings(nbTitle: string, pkg: SerializedNotebookPackage): string[] {
-  if (!pkg.skippedAssets || pkg.skippedAssets.length === 0) return [];
-  return pkg.skippedAssets.map((a) => {
-    const mb = (a.sizeBytes / (1024 * 1024)).toFixed(1);
-    return `"${nbTitle}": bỏ qua tệp "${a.name}" (${mb} MB > 18 MB).`;
+function isAnySerializedPackage(val: unknown): val is AnySerializedNotebookPackage {
+  if (!val || typeof val !== 'object') return false;
+  const obj = val as Record<string, unknown>;
+  return (
+    (obj.format === 'inkfolio-v1' || obj.format === 'inkfolio-v2') &&
+    Boolean(obj.notebook) &&
+    typeof (obj.notebook as { id?: unknown }).id === 'string'
+  );
+}
+
+async function fetchRemoteAssetBlob(
+  owner: string,
+  repo: string,
+  branch: string,
+  fullPath: string,
+  mimeType: string,
+  token: string,
+  fetchImpl: typeof fetch
+): Promise<Blob | null> {
+  const fileUrl = `${GITHUB_API_BASE}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodeRepoFilePath(fullPath)}?ref=${encodeURIComponent(branch)}`;
+  const res = await fetchImpl(fileUrl, {
+    method: 'GET',
+    headers: buildGitHubHeaders(token),
   });
+  if (!res.ok) return null;
+
+  const data = (await res.json()) as GitHubContentEntry;
+  if (typeof data.content === 'string' && data.content.trim().length > 0) {
+    return base64ToBlob(data.content, mimeType);
+  }
+  if (data.sha) {
+    const blobUrl = `${GITHUB_API_BASE}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/blobs/${encodeURIComponent(data.sha)}`;
+    const blobRes = await fetchImpl(blobUrl, {
+      method: 'GET',
+      headers: buildGitHubHeaders(token),
+    });
+    if (!blobRes.ok) return null;
+    const blobData = (await blobRes.json()) as { content?: string };
+    if (typeof blobData.content === 'string' && blobData.content.trim().length > 0) {
+      return base64ToBlob(blobData.content, mimeType);
+    }
+  }
+  return null;
+}
+
+async function putGitHubBinaryAsset(
+  owner: string,
+  repo: string,
+  branch: string,
+  filePath: string,
+  base64Content: string,
+  token: string,
+  fetchImpl: typeof fetch
+): Promise<void> {
+  const url = `${GITHUB_API_BASE}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodeRepoFilePath(filePath)}`;
+  const res = await fetchImpl(url, {
+    method: 'PUT',
+    headers: buildGitHubHeaders(token, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify({
+      message: `sync(inkfolio): upload asset ${filePath.split('/').pop() ?? filePath}`,
+      content: base64Content,
+      branch,
+    }),
+  });
+  // 422/409 on a content-addressed SHA-256 asset means another device already uploaded identical bytes
+  if (!res.ok && res.status !== 409 && res.status !== 422) {
+    throw new GitHubHttpError(
+      `Không thể tải tệp đính kèm "${filePath}" (${res.status} ${res.statusText}).`,
+      res.status
+    );
+  }
+}
+
+async function deleteGitHubFile(
+  owner: string,
+  repo: string,
+  branch: string,
+  filePath: string,
+  sha: string,
+  commitMessage: string,
+  token: string,
+  fetchImpl: typeof fetch
+): Promise<void> {
+  if (!sha) return;
+  const url = `${GITHUB_API_BASE}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodeRepoFilePath(filePath)}`;
+  try {
+    await fetchImpl(url, {
+      method: 'DELETE',
+      headers: buildGitHubHeaders(token, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        message: commitMessage,
+        sha,
+        branch,
+      }),
+    });
+  } catch {
+    // Best-effort remote cleanup
+  }
 }
 
 class GitHubHttpError extends Error {
@@ -403,20 +506,92 @@ export async function syncAllWithGitHub(
     headers: buildGitHubHeaders(config.token),
   });
 
-  let remoteEntries: GitHubContentEntry[] = [];
+  let allEntries: GitHubContentEntry[] = [];
   if (listRes.status === 404) {
     // Folder or branch does not exist yet — start with empty remote list
-    remoteEntries = [];
+    allEntries = [];
   } else if (!listRes.ok) {
     throw new Error(`Không thể đọc danh sách file trên GitHub (${listRes.status} ${listRes.statusText}).`);
   } else {
     const json = (await listRes.json()) as unknown;
     if (Array.isArray(json)) {
-      remoteEntries = (json as GitHubContentEntry[]).filter(
-        (item) => item.type === 'file' && item.name.toLowerCase().endsWith('.inkfolio.json')
-      );
+      allEntries = json as GitHubContentEntry[];
     }
   }
+
+  const remoteEntries = allEntries.filter(
+    (item) => item.type === 'file' && item.name.toLowerCase().endsWith('.inkfolio.json')
+  );
+  const tombstonesEntry = allEntries.find(
+    (item) => item.type === 'file' && item.name.toLowerCase() === TOMBSTONES_FILE_NAME
+  );
+
+  // 1b. Reconcile deletion tombstones (tombstones.json)
+  const localTombstones = loadLocalTombstones();
+  let remoteTombstones: TombstoneMap = {};
+  if (tombstonesEntry) {
+    const rawTomb = await fetchRemoteFileContent(owner, repo, branch, tombstonesEntry, config.token, fetchImpl);
+    if (rawTomb) {
+      try {
+        const parsedTomb = JSON.parse(rawTomb) as unknown;
+        if (parsedTomb && typeof parsedTomb === 'object') {
+          for (const [k, v] of Object.entries(parsedTomb as Record<string, unknown>)) {
+            if (typeof v === 'number' && Number.isFinite(v)) remoteTombstones[k] = v;
+          }
+        }
+      } catch {
+        remoteTombstones = {};
+      }
+    }
+  }
+  const mergedTombstones = mergeTombstones(localTombstones, remoteTombstones);
+  saveLocalTombstones(mergedTombstones);
+
+  const tombstonesChanged = JSON.stringify(mergedTombstones) !== JSON.stringify(remoteTombstones);
+  if (tombstonesChanged && Object.keys(mergedTombstones).length > 0) {
+    const tombPath = basePath ? `${basePath}/${TOMBSTONES_FILE_NAME}` : TOMBSTONES_FILE_NAME;
+    try {
+      await putGitHubFile(
+        owner,
+        repo,
+        branch,
+        tombPath,
+        JSON.stringify(mergedTombstones),
+        'sync(inkfolio): update tombstones',
+        config.token,
+        tombstonesEntry?.sha,
+        fetchImpl
+      );
+    } catch {
+      // Non-fatal; will retry on next sync
+    }
+  }
+
+  // 1c. List existing content-addressed external assets under <basePath>/assets (lazy-loaded on first upload)
+  let existingRemoteAssets: Set<string> | null = null;
+  const ensureExistingAssetsListed = async (): Promise<Set<string>> => {
+    if (existingRemoteAssets) return existingRemoteAssets;
+    existingRemoteAssets = new Set<string>();
+    const assetsDirPath = basePath ? `${basePath}/assets` : 'assets';
+    const assetsUrl = `${GITHUB_API_BASE}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodeRepoFilePath(assetsDirPath)}?ref=${encodeURIComponent(branch)}`;
+    try {
+      const res = await fetchImpl(assetsUrl, {
+        method: 'GET',
+        headers: buildGitHubHeaders(config.token),
+      });
+      if (res.ok) {
+        const arr = (await res.json()) as unknown;
+        if (Array.isArray(arr)) {
+          for (const item of arr as GitHubContentEntry[]) {
+            if (item.type === 'file' && item.name) existingRemoteAssets.add(item.name);
+          }
+        }
+      }
+    } catch {
+      // Treat as empty set
+    }
+    return existingRemoteAssets;
+  };
 
   const localById = new Map<string, Notebook>();
   for (const nb of localNotebooks) {
@@ -431,20 +606,41 @@ export async function syncAllWithGitHub(
 
   const handledLocalIds = new Set<string>();
   const importedById = new Map<string, Notebook>();
+  const deletedNotebookIds: string[] = [];
   const warnings: string[] = [];
   let uploaded = 0;
   let downloaded = 0;
   let skipped = 0;
 
+  const restoreAnyPackage = async (pkg: AnySerializedNotebookPackage): Promise<Notebook> => {
+    if (pkg.format === 'inkfolio-v2') {
+      const { notebook, missingAssets } = await restoreSerializedPackageV2(
+        pkg,
+        async (ref: ExternalAssetRef) => {
+          const fullAssetPath = basePath ? `${basePath}/${ref.remotePath}` : ref.remotePath;
+          return fetchRemoteAssetBlob(owner, repo, branch, fullAssetPath, ref.mimeType, config.token, fetchImpl);
+        },
+        { persistNotebook: false }
+      );
+      if (missingAssets.length > 0) {
+        warnings.push(
+          `"${notebook.title}": thiếu ${missingAssets.length} tệp đính kèm trên GitHub (${missingAssets.map((a) => a.name).join(', ')}).`
+        );
+      }
+      return notebook;
+    }
+    return restoreSerializedPackage(pkg, { persistNotebook: false });
+  };
+
   const preserveConflictAndPullRemote = async (
     localNb: Notebook,
-    remotePkg: SerializedNotebookPackage,
+    remotePkg: AnySerializedNotebookPackage,
     remoteSha: string | undefined,
     remotePath: string
   ) => {
     const conflictCopy = buildConflictCopy(localNb, 'GitHub conflict');
     importedById.set(conflictCopy.id, conflictCopy);
-    const restored = await restoreSerializedPackage(remotePkg, { persistNotebook: false });
+    const restored = await restoreAnyPackage(remotePkg);
     importedById.set(restored.id, restored);
     syncState[restored.id] = {
       hash: computeNotebookContentHash(restored),
@@ -459,17 +655,43 @@ export async function syncAllWithGitHub(
     localNb: Notebook,
     targetPath: string,
     sha: string | undefined,
-    commitMsg: string
+    commitMsg: string,
+    legacyPathToDelete?: { path: string; sha: string }
   ) => {
-    const serialized = await serializeNotebookPackage(localNb);
-    warnings.push(...collectSkippedAssetWarnings(localNb.title, serialized));
+    const { pkg, blobs } = await serializeNotebookPackageV2(localNb);
+
+    // Upload content-addressed external assets first (single base64, skipped if SHA-256 already exists)
+    if (pkg.assetRefs.length > 0) {
+      const existingAssets = await ensureExistingAssetsListed();
+      const keptRefs: ExternalAssetRef[] = [];
+      for (const ref of pkg.assetRefs) {
+        if (ref.sizeBytes > GITHUB_MAX_EXTERNAL_ASSET_BYTES) {
+          const mb = (ref.sizeBytes / (1024 * 1024)).toFixed(1);
+          warnings.push(`"${localNb.title}": bỏ qua tệp "${ref.name}" (${mb} MB > 45 MB giới hạn GitHub API).`);
+          continue;
+        }
+        const assetFileName = `${ref.sha256}.${ref.ext}`;
+        if (!existingAssets.has(assetFileName)) {
+          const blob = blobs.get(ref.remotePath);
+          if (blob) {
+            const b64 = await blobToBase64(blob);
+            const fullAssetPath = basePath ? `${basePath}/${ref.remotePath}` : ref.remotePath;
+            await putGitHubBinaryAsset(owner, repo, branch, fullAssetPath, b64, config.token, fetchImpl);
+            existingAssets.add(assetFileName);
+          }
+        }
+        keptRefs.push(ref);
+      }
+      pkg.assetRefs = keptRefs;
+    }
+
     try {
       const nextSha = await putGitHubFile(
         owner,
         repo,
         branch,
         targetPath,
-        JSON.stringify(serialized),
+        JSON.stringify(pkg),
         commitMsg,
         config.token,
         sha,
@@ -480,6 +702,18 @@ export async function syncAllWithGitHub(
         ...(nextSha ?? sha ? { sha: nextSha ?? sha } : {}),
         path: targetPath,
       };
+      if (legacyPathToDelete && legacyPathToDelete.path !== targetPath && legacyPathToDelete.sha) {
+        await deleteGitHubFile(
+          owner,
+          repo,
+          branch,
+          legacyPathToDelete.path,
+          legacyPathToDelete.sha,
+          `sync(inkfolio): migrate ${localNb.title} to ID filename`,
+          config.token,
+          fetchImpl
+        );
+      }
       uploaded++;
     } catch (err) {
       if (err instanceof GitHubHttpError && isGitHubShaConflictError(err)) {
@@ -494,8 +728,8 @@ export async function syncAllWithGitHub(
         );
         if (latestRaw) {
           try {
-            const latestPkg = JSON.parse(latestRaw) as SerializedNotebookPackage;
-            if (latestPkg.format === 'inkfolio-v1' && latestPkg.notebook) {
+            const latestPkg = JSON.parse(latestRaw) as unknown;
+            if (isAnySerializedPackage(latestPkg)) {
               const latestHash = computeNotebookContentHash(latestPkg.notebook);
               if (latestHash === computeNotebookContentHash(localNb)) {
                 syncState[localNb.id] = { hash: latestHash, path: targetPath };
@@ -527,7 +761,26 @@ export async function syncAllWithGitHub(
     // Fast path: if this path belongs to a known local notebook whose remote SHA hasn't changed, skip downloading!
     const mappedId = idByRemotePath.get(entry.path);
     if (mappedId) {
+      const tombTs = mergedTombstones[mappedId];
       const knownLocal = localById.get(mappedId);
+      if (tombTs && (!knownLocal || tombTs > knownLocal.updatedAt)) {
+        await deleteGitHubFile(
+          owner,
+          repo,
+          branch,
+          entry.path,
+          entry.sha,
+          `sync(inkfolio): remove deleted notebook ${mappedId}`,
+          config.token,
+          fetchImpl
+        );
+        delete syncState[mappedId];
+        if (knownLocal) {
+          handledLocalIds.add(knownLocal.id);
+          deletedNotebookIds.push(knownLocal.id);
+        }
+        continue;
+      }
       const prevMeta = syncState[mappedId];
       if (knownLocal && prevMeta?.sha && entry.sha && prevMeta.sha === entry.sha) {
         handledLocalIds.add(knownLocal.id);
@@ -535,11 +788,16 @@ export async function syncAllWithGitHub(
         if (localHash === prevMeta.hash) {
           skipped++;
         } else {
+          const canonicalPath = basePath
+            ? `${basePath}/${cloudNotebookFileName(knownLocal.id)}`
+            : cloudNotebookFileName(knownLocal.id);
+          const isLegacy = entry.path !== canonicalPath;
           await uploadWithConflictRecovery(
             knownLocal,
-            entry.path,
-            entry.sha,
-            `sync(inkfolio): update ${knownLocal.title}`
+            canonicalPath,
+            isLegacy ? undefined : entry.sha,
+            `sync(inkfolio): update ${knownLocal.title}`,
+            isLegacy ? { path: entry.path, sha: entry.sha } : undefined
           );
         }
         continue;
@@ -549,21 +807,44 @@ export async function syncAllWithGitHub(
     const rawText = await fetchRemoteFileContent(owner, repo, branch, entry, config.token, fetchImpl);
     if (!rawText) continue;
 
-    let pkg: SerializedNotebookPackage;
+    let parsedPkg: unknown;
     try {
-      pkg = JSON.parse(rawText) as SerializedNotebookPackage;
+      parsedPkg = JSON.parse(rawText);
     } catch {
       continue;
     }
-    if (pkg.format !== 'inkfolio-v1' || !pkg.notebook || typeof pkg.notebook.id !== 'string') {
+    if (!isAnySerializedPackage(parsedPkg)) {
+      continue;
+    }
+    const pkg = parsedPkg;
+    const remoteNb = pkg.notebook;
+
+    // Check deletion tombstone before importing or reconciling
+    const tombTs = mergedTombstones[remoteNb.id];
+    if (tombTs && tombTs > remoteNb.updatedAt) {
+      await deleteGitHubFile(
+        owner,
+        repo,
+        branch,
+        entry.path,
+        entry.sha,
+        `sync(inkfolio): remove deleted notebook ${remoteNb.title}`,
+        config.token,
+        fetchImpl
+      );
+      delete syncState[remoteNb.id];
+      const localDel = localById.get(remoteNb.id);
+      if (localDel && tombTs > localDel.updatedAt) {
+        handledLocalIds.add(localDel.id);
+        deletedNotebookIds.push(localDel.id);
+      }
       continue;
     }
 
-    const remoteNb = pkg.notebook;
     const localNb = localById.get(remoteNb.id);
 
     if (!localNb) {
-      const restored = await restoreSerializedPackage(pkg, { persistNotebook: false });
+      const restored = await restoreAnyPackage(pkg);
       importedById.set(restored.id, restored);
       syncState[restored.id] = {
         hash: computeNotebookContentHash(restored),
@@ -590,16 +871,21 @@ export async function syncAllWithGitHub(
       const localChanged = localHash !== baseHash;
       const remoteChanged = remoteHash !== baseHash;
       if (!localChanged && remoteChanged) {
-        const restored = await restoreSerializedPackage(pkg, { persistNotebook: false });
+        const restored = await restoreAnyPackage(pkg);
         importedById.set(restored.id, restored);
         syncState[restored.id] = { hash: remoteHash, sha: entry.sha, path: entry.path };
         downloaded++;
       } else if (localChanged && !remoteChanged) {
+        const canonicalPath = basePath
+          ? `${basePath}/${cloudNotebookFileName(localNb.id)}`
+          : cloudNotebookFileName(localNb.id);
+        const isLegacy = entry.path !== canonicalPath;
         await uploadWithConflictRecovery(
           localNb,
-          entry.path,
-          entry.sha,
-          `sync(inkfolio): update ${localNb.title}`
+          canonicalPath,
+          isLegacy ? undefined : entry.sha,
+          `sync(inkfolio): update ${localNb.title}`,
+          isLegacy ? { path: entry.path, sha: entry.sha } : undefined
         );
       } else {
         // Both sides diverged since last sync — never silently overwrite
@@ -612,9 +898,15 @@ export async function syncAllWithGitHub(
     await preserveConflictAndPullRemote(localNb, pkg, entry.sha, entry.path);
   }
 
-  // 3. Upload local notebooks that do not exist remotely yet (stable ID-based filename)
+  // 3. Upload local notebooks that do not exist remotely yet (respecting tombstones)
   for (const nb of localNotebooks) {
     if (handledLocalIds.has(nb.id)) continue;
+    const tombTs = mergedTombstones[nb.id];
+    if (tombTs && tombTs > nb.updatedAt) {
+      deletedNotebookIds.push(nb.id);
+      delete syncState[nb.id];
+      continue;
+    }
     const fileName = cloudNotebookFileName(nb.id);
     const targetPath = basePath ? `${basePath}/${fileName}` : fileName;
     await uploadWithConflictRecovery(nb, targetPath, undefined, `sync(inkfolio): add ${nb.title}`);
@@ -628,6 +920,7 @@ export async function syncAllWithGitHub(
     skipped,
     syncedAt: Date.now(),
     importedNotebooks: Array.from(importedById.values()),
+    deletedNotebookIds,
     warnings,
   };
 }

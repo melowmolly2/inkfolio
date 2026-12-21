@@ -27,7 +27,87 @@ export interface SerializedNotebookPackage {
   skippedAssets?: SkippedAssetInfo[];
 }
 
+export interface ExternalAssetRef {
+  id: string;
+  sha256: string;
+  mimeType: string;
+  name: string;
+  sizeBytes: number;
+  createdAt: number;
+  ext: string;
+  remotePath: string; // e.g. "assets/<sha256>.pdf"
+}
+
+export interface SerializedNotebookPackageV2 {
+  format: 'inkfolio-v2';
+  exportedAt: number;
+  notebook: Notebook;
+  assetRefs: ExternalAssetRef[];
+}
+
+export type AnySerializedNotebookPackage = SerializedNotebookPackage | SerializedNotebookPackageV2;
+
+export type TombstoneMap = Record<string, number>;
+
 export const MAX_SYNC_ASSET_BYTES = 18 * 1024 * 1024;
+const TOMBSTONES_STORAGE_KEY = 'inkfolio:sync:tombstones';
+const TOMBSTONE_TTL_MS = 180 * 24 * 60 * 60 * 1000; // 180 days
+
+export function loadLocalTombstones(): TombstoneMap {
+  try {
+    if (typeof localStorage === 'undefined') return {};
+    const raw = localStorage.getItem(TOMBSTONES_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const out: TombstoneMap = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === 'number' && Number.isFinite(v)) out[k] = v;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function saveLocalTombstones(map: TombstoneMap): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(TOMBSTONES_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function recordNotebookTombstone(notebookId: string, deletedAt = Date.now()): void {
+  const map = loadLocalTombstones();
+  map[notebookId] = Math.max(map[notebookId] ?? 0, deletedAt);
+  saveLocalTombstones(map);
+}
+
+export function clearNotebookTombstone(notebookId: string): void {
+  const map = loadLocalTombstones();
+  if (notebookId in map) {
+    delete map[notebookId];
+    saveLocalTombstones(map);
+  }
+}
+
+export function mergeTombstones(local: TombstoneMap, remote: TombstoneMap, now = Date.now()): TombstoneMap {
+  const merged: TombstoneMap = {};
+  const cutoff = now - TOMBSTONE_TTL_MS;
+  for (const [id, ts] of Object.entries(local)) {
+    if (typeof ts === 'number' && Number.isFinite(ts) && ts >= cutoff) {
+      merged[id] = Math.max(merged[id] ?? 0, ts);
+    }
+  }
+  for (const [id, ts] of Object.entries(remote)) {
+    if (typeof ts === 'number' && Number.isFinite(ts) && ts >= cutoff) {
+      merged[id] = Math.max(merged[id] ?? 0, ts);
+    }
+  }
+  return merged;
+}
 
 function slugify(input: string): string {
   return (
@@ -53,7 +133,7 @@ export function cloudNotebookFileName(notebookId: string): string {
   return `${safeId}.inkfolio.json`;
 }
 
-async function blobToBase64(blob: Blob): Promise<string> {
+export async function blobToBase64(blob: Blob): Promise<string> {
   if (typeof FileReader !== 'undefined') {
     return new Promise<string>((resolve, reject) => {
       const reader = new FileReader();
@@ -76,13 +156,134 @@ async function blobToBase64(blob: Blob): Promise<string> {
   return btoa(chunks.join(''));
 }
 
-function base64ToBlob(base64: string, mimeType: string): Blob {
-  const binary = atob(base64);
+export function base64ToBlob(base64: string, mimeType: string): Blob {
+  const cleaned = base64.replace(/\s+/g, '');
+  const binary = atob(cleaned);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) {
     bytes[i] = binary.charCodeAt(i);
   }
   return new Blob([bytes], { type: mimeType });
+}
+
+export function assetExtensionFromMime(mimeType: string, name?: string): string {
+  const mime = mimeType.toLowerCase().split(';')[0].trim();
+  const map: Record<string, string> = {
+    'application/pdf': 'pdf',
+    'image/png': 'png',
+    'image/jpeg': 'jpg',
+    'image/jpg': 'jpg',
+    'image/webp': 'webp',
+    'image/gif': 'gif',
+    'image/svg+xml': 'svg',
+    'audio/webm': 'webm',
+    'audio/ogg': 'ogg',
+    'audio/mpeg': 'mp3',
+    'audio/wav': 'wav',
+    'audio/mp4': 'm4a',
+  };
+  if (map[mime]) return map[mime];
+  if (name) {
+    const dot = name.lastIndexOf('.');
+    if (dot > 0 && dot < name.length - 1) {
+      const ext = name.slice(dot + 1).toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (ext.length >= 2 && ext.length <= 6) return ext;
+    }
+  }
+  return 'bin';
+}
+
+export async function computeBlobSha256(blob: Blob): Promise<string> {
+  const buffer = await blob.arrayBuffer();
+  const digest = await crypto.subtle.digest('SHA-256', buffer);
+  const bytes = new Uint8Array(digest);
+  let hex = '';
+  for (let i = 0; i < bytes.length; i++) {
+    hex += bytes[i].toString(16).padStart(2, '0');
+  }
+  return hex;
+}
+
+export async function serializeNotebookPackageV2(notebook: Notebook): Promise<{
+  pkg: SerializedNotebookPackageV2;
+  blobs: Map<string, Blob>;
+}> {
+  const assetIds = new Set<string>();
+  for (const page of notebook.pages) {
+    if (page.pdfAssetId) assetIds.add(page.pdfAssetId);
+    for (const img of page.imageBlocks) {
+      assetIds.add(img.assetId);
+    }
+    if (page.audioRecordings) {
+      for (const rec of page.audioRecordings) {
+        assetIds.add(rec.assetId);
+      }
+    }
+  }
+
+  const assetRefs: ExternalAssetRef[] = [];
+  const blobs = new Map<string, Blob>();
+  for (const id of assetIds) {
+    const record = await getAsset(id);
+    if (!record) continue;
+    const sha256 = await computeBlobSha256(record.blob);
+    const ext = assetExtensionFromMime(record.mimeType, record.name);
+    const remotePath = `assets/${sha256}.${ext}`;
+    assetRefs.push({
+      id: record.id,
+      sha256,
+      mimeType: record.mimeType,
+      name: record.name || `${sha256.slice(0, 12)}.${ext}`,
+      sizeBytes: record.blob.size,
+      createdAt: record.createdAt,
+      ext,
+      remotePath,
+    });
+    if (!blobs.has(remotePath)) {
+      blobs.set(remotePath, record.blob);
+    }
+  }
+
+  return {
+    pkg: {
+      format: 'inkfolio-v2',
+      exportedAt: Date.now(),
+      notebook,
+      assetRefs,
+    },
+    blobs,
+  };
+}
+
+export async function restoreSerializedPackageV2(
+  pkg: SerializedNotebookPackageV2,
+  fetchAssetBlob: (ref: ExternalAssetRef) => Promise<Blob | null>,
+  opts?: { persistNotebook?: boolean }
+): Promise<{ notebook: Notebook; missingAssets: ExternalAssetRef[] }> {
+  if (pkg.format !== 'inkfolio-v2' || !pkg.notebook) {
+    throw new Error('Định dạng tệp InkFolio v2 không hợp lệ.');
+  }
+  const missingAssets: ExternalAssetRef[] = [];
+  for (const ref of pkg.assetRefs ?? []) {
+    const existing = await getAsset(ref.id);
+    if (existing) continue;
+    const blob = await fetchAssetBlob(ref);
+    if (!blob) {
+      missingAssets.push(ref);
+      continue;
+    }
+    await saveAsset({
+      id: ref.id,
+      mimeType: ref.mimeType,
+      name: ref.name,
+      blob,
+      createdAt: ref.createdAt,
+    });
+  }
+  if (opts?.persistNotebook !== false) {
+    await saveNotebook(pkg.notebook);
+  }
+  return { notebook: pkg.notebook, missingAssets };
 }
 
 export async function serializeNotebookPackage(notebook: Notebook): Promise<SerializedNotebookPackage> {

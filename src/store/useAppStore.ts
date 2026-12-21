@@ -57,6 +57,7 @@ import {
   isDirectoryPickerSupported,
   pickFolderViaLocalServer,
   pickSyncFolder,
+  recordNotebookTombstone,
   syncNotebookToFolder,
   syncNotebookViaLocalServer,
 } from '../storage/localSync';
@@ -200,7 +201,11 @@ interface AppState {
   swapSplitView: () => void;
   setSplitRatio: (ratio: number) => void;
   setPageOcrText: (pageId: string, ocrText: string) => void;
-  mergeSyncedNotebooks: (incoming: Notebook[], snapshotHashes?: Record<string, string>) => void;
+  mergeSyncedNotebooks: (
+    incoming: Notebook[],
+    snapshotHashes?: Record<string, string>,
+    deletedIds?: string[]
+  ) => void;
 
   selectNotebook: (notebookId: string, pageId?: string) => void;
   createNotebook: (opts: {
@@ -1133,8 +1138,9 @@ export const useAppStore = create<AppState>((set, get) => {
       );
     },
 
-    mergeSyncedNotebooks: (incoming, snapshotHashes) => {
-      if (incoming.length === 0) return;
+    mergeSyncedNotebooks: (incoming, snapshotHashes, deletedIds) => {
+      const toDelete = deletedIds ?? [];
+      if (incoming.length === 0 && toDelete.length === 0) return;
       set((s) => {
         const byId = new Map(s.notebooks.map((n) => [n.id, n]));
         const nextHistory = { ...s.historyByNotebook };
@@ -1158,8 +1164,56 @@ export const useAppStore = create<AppState>((set, get) => {
             delete nextHistory[nb.id];
           }
         }
+
+        const removedIds = new Set<string>();
+        const replacementForDeleted = new Map<string, string>();
+        for (const delId of toDelete) {
+          const current = byId.get(delId);
+          if (!current) continue;
+          const snapHash = snapshotHashes?.[delId];
+          if (snapHash && computeNotebookContentHash(current) !== snapHash) {
+            // User edited this notebook while sync was running: preserve edits under a fresh ID
+            // so the remote tombstone for delId does not silently discard them.
+            const midSyncCopy = buildConflictCopy(current, 'Mid-sync edit');
+            byId.set(midSyncCopy.id, midSyncCopy);
+            void saveNotebook(midSyncCopy);
+            replacementForDeleted.set(delId, midSyncCopy.id);
+          }
+          byId.delete(delId);
+          delete nextHistory[delId];
+          removedIds.add(delId);
+          void deleteNotebookFromDB(delId);
+        }
+
         const merged = Array.from(byId.values()).sort((a, b) => b.updatedAt - a.updatedAt);
-        return { notebooks: merged, historyByNotebook: nextHistory };
+        if (removedIds.size === 0) {
+          return { notebooks: merged, historyByNotebook: nextHistory };
+        }
+
+        const nextOpenTabs = s.openTabIds.filter((id) => !removedIds.has(id));
+        const nextSplitId =
+          s.splitNotebookId && removedIds.has(s.splitNotebookId) ? null : s.splitNotebookId;
+        let nextActiveId = s.activeNotebookId;
+        let nextActivePageId = s.activePageId;
+        if (nextActiveId && removedIds.has(nextActiveId)) {
+          const replacementId = replacementForDeleted.get(nextActiveId);
+          const fallbackNb =
+            (replacementId ? byId.get(replacementId) : undefined) ?? merged[0] ?? null;
+          nextActiveId = fallbackNb?.id ?? null;
+          nextActivePageId = fallbackNb?.pages[0]?.id ?? null;
+          if (nextActiveId) {
+            if (!nextOpenTabs.includes(nextActiveId)) nextOpenTabs.push(nextActiveId);
+            void setMeta('activeNotebookId', nextActiveId);
+          }
+        }
+        return {
+          notebooks: merged,
+          historyByNotebook: nextHistory,
+          openTabIds: nextOpenTabs,
+          splitNotebookId: nextSplitId,
+          activeNotebookId: nextActiveId,
+          activePageId: nextActivePageId,
+        };
       });
     },
 
@@ -1283,6 +1337,7 @@ export const useAppStore = create<AppState>((set, get) => {
         };
       });
       void deleteNotebookFromDB(notebookId);
+      recordNotebookTombstone(notebookId);
       if (targetNb) {
         const stillUsed = collectReferencedAssetIds(remaining);
         const orphaned = collectNotebookAssetIds(targetNb).filter((id) => !stillUsed.has(id));
