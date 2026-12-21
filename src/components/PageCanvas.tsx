@@ -619,13 +619,24 @@ export const PageCanvas = memo(function PageCanvas({
     return () => observer.disconnect();
   }, [scrollContainerRef]);
 
-  const getPixelScale = useCallback(() => {
-    const dpr = window.devicePixelRatio || 1;
-    const rawScale = dpr * renderZoom;
-    const maxDim = Math.max(page.width, page.height);
-    const maxAllowedScale = 3072 / Math.max(1, maxDim);
-    return Math.min(rawScale, maxAllowedScale);
-  }, [page.width, page.height, renderZoom]);
+  const canvasRecoveryRetriesRef = useRef(0);
+
+  const getPixelScale = useCallback(
+    (maxDimension = 2560) => {
+      const dpr = window.devicePixelRatio || 1;
+      const rawScale = dpr * renderZoom;
+      const maxDim = Math.max(page.width, page.height);
+      const maxAllowedScale = maxDimension / Math.max(1, maxDim);
+      return Math.max(0.25, Math.min(rawScale, maxAllowedScale));
+    },
+    [page.width, page.height, renderZoom]
+  );
+
+  const triggerCanvasRemount = useCallback(() => {
+    committedStateRef.current = null;
+    activeCtxRef.current = null;
+    setCanvasEpoch((n) => n + 1);
+  }, []);
 
   const getActiveCtx = useCallback((): CanvasRenderingContext2D | null => {
     const canvas = activeCanvasRef.current;
@@ -645,6 +656,7 @@ export const PageCanvas = memo(function PageCanvas({
   }, []);
 
   // Recover automatically if Chromium/WebView2 evicts or resets a 2D canvas GPU context
+  // (which otherwise renders the white "sad face" broken-canvas placeholder).
   useEffect(() => {
     if (!isVisible) return;
     const canvases = [bgCanvasRef.current, committedCanvasRef.current, activeCanvasRef.current].filter(
@@ -652,28 +664,64 @@ export const PageCanvas = memo(function PageCanvas({
     );
     if (canvases.length === 0) return;
 
+    let fallbackTimer: number | null = null;
+
+    const clearFallbackTimer = () => {
+      if (fallbackTimer !== null) {
+        window.clearTimeout(fallbackTimer);
+        fallbackTimer = null;
+      }
+    };
+
     const onContextLost = (e: Event) => {
       e.preventDefault();
       committedStateRef.current = null;
       activeCtxRef.current = null;
+      clearFallbackTimer();
+      // If WebView2 never fires `contextrestored` on the evicted canvas element,
+      // remount fresh <canvas> nodes after a short delay.
+      fallbackTimer = window.setTimeout(() => {
+        fallbackTimer = null;
+        triggerCanvasRemount();
+      }, 250);
     };
+
     const onContextRestored = () => {
-      committedStateRef.current = null;
-      activeCtxRef.current = null;
-      setCanvasEpoch((n) => n + 1);
+      clearFallbackTimer();
+      canvasRecoveryRetriesRef.current = 0;
+      triggerCanvasRemount();
+    };
+
+    const checkLostContexts = () => {
+      if (document.visibilityState === 'hidden') return;
+      for (const c of canvases) {
+        const ctx = c.getContext('2d') as
+          | (CanvasRenderingContext2D & { isContextLost?: () => boolean })
+          | null;
+        if (!ctx || ctx.isContextLost?.()) {
+          triggerCanvasRemount();
+          return;
+        }
+      }
     };
 
     for (const c of canvases) {
       c.addEventListener('contextlost', onContextLost);
       c.addEventListener('contextrestored', onContextRestored);
     }
+    document.addEventListener('visibilitychange', checkLostContexts);
+    window.addEventListener('focus', checkLostContexts);
+
     return () => {
+      clearFallbackTimer();
       for (const c of canvases) {
         c.removeEventListener('contextlost', onContextLost);
         c.removeEventListener('contextrestored', onContextRestored);
       }
+      document.removeEventListener('visibilitychange', checkLostContexts);
+      window.removeEventListener('focus', checkLostContexts);
     };
-  }, [isVisible]);
+  }, [isVisible, canvasEpoch, triggerCanvasRemount]);
 
   // 1. Render Background Canvas (Paper + PDF)
   useEffect(() => {
@@ -681,12 +729,25 @@ export const PageCanvas = memo(function PageCanvas({
     const canvas = bgCanvasRef.current;
     if (!canvas) return;
 
-    const scale = getPixelScale();
-    canvas.width = Math.round(page.width * scale);
-    canvas.height = Math.round(page.height * scale);
+    const hasPdf = Boolean(page.pdfAssetId && page.pdfPageIndex);
+    // Paper-only backgrounds do not need full 2560px VRAM backing stores;
+    // capping non-PDF paper at 1600px cuts GPU memory ~60-73% per visible page.
+    const scale = getPixelScale(hasPdf ? 2560 : 1600);
+    canvas.width = Math.max(1, Math.round(page.width * scale));
+    canvas.height = Math.max(1, Math.round(page.height * scale));
 
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
+    const ctx = canvas.getContext('2d') as
+      | (CanvasRenderingContext2D & { isContextLost?: () => boolean })
+      | null;
+    if (!ctx || ctx.isContextLost?.()) {
+      if (canvasRecoveryRetriesRef.current < 3) {
+        canvasRecoveryRetriesRef.current += 1;
+        const retryTimer = window.setTimeout(() => triggerCanvasRemount(), 200);
+        return () => window.clearTimeout(retryTimer);
+      }
+      return;
+    }
+    canvasRecoveryRetriesRef.current = 0;
 
     ctx.save();
     ctx.scale(scale, scale);
@@ -726,7 +787,7 @@ export const PageCanvas = memo(function PageCanvas({
       cancelled = true;
       abortController.abort();
     };
-  }, [isVisible, canvasEpoch, page.width, page.height, page.template, page.lineSpacing, page.pdfAssetId, page.pdfPageIndex, themeId, darkMode, getPixelScale]);
+  }, [isVisible, canvasEpoch, page.width, page.height, page.template, page.lineSpacing, page.pdfAssetId, page.pdfPageIndex, themeId, darkMode, getPixelScale, triggerCanvasRemount]);
 
   // 2. Render Committed Canvas (Cached Images + Incremental & Chunked Strokes)
   useEffect(() => {
@@ -909,7 +970,7 @@ export const PageCanvas = memo(function PageCanvas({
     };
   }, [isVisible, canvasEpoch, page.width, page.height, page.strokes, page.imageBlocks, darkMode, getPixelScale]);
 
-  // 3. Size Active Canvas & initialize desynchronized context upfront
+  // 3. Size Active Canvas & initialize context upfront
   useEffect(() => {
     if (!isVisible) {
       activeCtxRef.current = null;
@@ -918,14 +979,14 @@ export const PageCanvas = memo(function PageCanvas({
     const canvas = activeCanvasRef.current;
     if (!canvas) return;
     const scale = getPixelScale();
-    const targetW = Math.round(page.width * scale);
-    const targetH = Math.round(page.height * scale);
+    const targetW = Math.max(1, Math.round(page.width * scale));
+    const targetH = Math.max(1, Math.round(page.height * scale));
     if (canvas.width !== targetW || canvas.height !== targetH) {
       canvas.width = targetW;
       canvas.height = targetH;
     }
     getActiveCtx();
-  }, [isVisible, page.width, page.height, getPixelScale, getActiveCtx]);
+  }, [isVisible, canvasEpoch, page.width, page.height, getPixelScale, getActiveCtx]);
 
   const drawIncrementalPenPoints = useCallback(
     (initialDot = false) => {
@@ -2195,14 +2256,17 @@ export const PageCanvas = memo(function PageCanvas({
         {isVisible && (
           <>
             <canvas
+              key={`bg-${canvasEpoch}`}
               ref={bgCanvasRef}
               className="pointer-events-none absolute inset-0 h-full w-full"
             />
             <canvas
+              key={`committed-${canvasEpoch}`}
               ref={committedCanvasRef}
               className="pointer-events-none absolute inset-0 h-full w-full"
             />
             <canvas
+              key={`active-${canvasEpoch}`}
               ref={activeCanvasRef}
               onPointerEnter={handlePointerEnter}
               onPointerDown={handlePointerDown}
