@@ -150,7 +150,9 @@ function CloudSyncModalContent() {
 
   return (
     <div
-      onClick={() => setWebdavModalOpen(false)}
+      onClick={() => {
+        if (!syncing) setWebdavModalOpen(false);
+      }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs"
     >
       <div
@@ -164,8 +166,11 @@ function CloudSyncModalContent() {
           </div>
           <button
             type="button"
-            onClick={() => setWebdavModalOpen(false)}
-            className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800"
+            disabled={syncing}
+            onClick={() => {
+              if (!syncing) setWebdavModalOpen(false);
+            }}
+            className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 disabled:opacity-40 dark:hover:bg-zinc-800"
           >
             <X size={16} />
           </button>

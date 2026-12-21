@@ -1,5 +1,9 @@
 import { create } from 'zustand';
-import { clampLineSpacing, detectSpacingPreset, getSpacingForTemplate } from '../engine/paperRenderer';
+import {
+  clampLineSpacing,
+  findExactSpacingPreset,
+  getSpacingForTemplate,
+} from '../engine/paperRenderer';
 import { importExcalidrawJson } from '../engine/formats/excalidraw';
 import { importGoodNotesBuffer } from '../engine/formats/goodnotes';
 import { importInkMLString } from '../engine/formats/inkml';
@@ -49,12 +53,14 @@ import {
 } from '../storage/db';
 import {
   buildConflictCopy,
+  clearNotebookTombstone,
   computeNotebookContentHash,
   getLocalServerSyncStatus,
   importNotebookBackupJSON,
   importNotebooksFromFolder,
   importNotebooksViaLocalServer,
   isDirectoryPickerSupported,
+  loadLocalTombstones,
   pickFolderViaLocalServer,
   pickSyncFolder,
   recordNotebookTombstone,
@@ -240,7 +246,8 @@ interface AppState {
   deleteAudioRecording: (pageId: string, recordingId: string) => void;
   reorderPage: (pageId: string, toIndex: number) => void;
   setPageTemplate: (pageId: string, template: PaperTemplate) => void;
-  setPageLineSpacing: (pageId: string, lineSpacing: number) => void;
+  setPageLineSpacing: (pageId: string, lineSpacing: number, recordHistory?: boolean) => void;
+  recordHistorySnapshot: () => void;
 
   addStroke: (pageId: string, stroke: Stroke) => void;
   insertStamp: (pageId: string, kind: StampKind, cx?: number, cy?: number) => void;
@@ -416,12 +423,26 @@ export function flushPendingNotebookSaves(opts?: { includeFolderSync?: boolean }
       if (hadDbSave) {
         void saveNotebook(latest);
       }
-      if (hadFolderSync) {
+      if (includeFolderSync && (hadFolderSync || hadDbSave)) {
         if (state.syncDirPath) {
           void syncNotebookViaLocalServer(latest, state.folders).catch(() => undefined);
         } else if (state.syncDirHandle) {
           void syncNotebookToFolder(state.syncDirHandle, latest, state.folders).catch(() => undefined);
         }
+      } else if (!includeFolderSync && hadDbSave && (state.syncDirPath || state.syncDirHandle) && !folderSyncTimers.has(nbId)) {
+        const ft = window.setTimeout(() => {
+          folderSyncTimers.delete(nbId);
+          if (!getStoreRef) return;
+          const s = getStoreRef();
+          const nb = s.notebooks.find((n) => n.id === nbId);
+          if (!nb) return;
+          if (s.syncDirPath) {
+            void syncNotebookViaLocalServer(nb, s.folders).catch(() => undefined);
+          } else if (s.syncDirHandle) {
+            void syncNotebookToFolder(s.syncDirHandle, nb, s.folders).catch(() => undefined);
+          }
+        }, FOLDER_SYNC_DEBOUNCE_MS);
+        folderSyncTimers.set(nbId, ft);
       }
     }
   }
@@ -614,6 +635,7 @@ export const useAppStore = create<AppState>((set, get) => {
     set({
       notebooks: nextNotebooks,
       historyByNotebook: nextHistory,
+      ...(state.toast?.action ? { toast: null } : {}),
     });
     scheduleNotebookSave(updatedNb, get, set);
   };
@@ -1141,12 +1163,18 @@ export const useAppStore = create<AppState>((set, get) => {
     mergeSyncedNotebooks: (incoming, snapshotHashes, deletedIds) => {
       const toDelete = deletedIds ?? [];
       if (incoming.length === 0 && toDelete.length === 0) return;
+      const localTombstones = loadLocalTombstones();
       set((s) => {
         const byId = new Map(s.notebooks.map((n) => [n.id, n]));
         const nextHistory = { ...s.historyByNotebook };
+        const updatedIds = new Set<string>();
         for (const nb of incoming) {
           const current = byId.get(nb.id);
           const snapHash = snapshotHashes?.[nb.id];
+          // Do not resurrect a notebook the user deleted while sync was in-flight
+          if (!current && ((snapHash !== undefined) || (localTombstones[nb.id] ?? 0) > nb.updatedAt)) {
+            continue;
+          }
           if (current && snapHash) {
             const currentHash = computeNotebookContentHash(current);
             const incomingHash = computeNotebookContentHash(nb);
@@ -1158,6 +1186,7 @@ export const useAppStore = create<AppState>((set, get) => {
             }
           }
           byId.set(nb.id, nb);
+          updatedIds.add(nb.id);
           void saveNotebook(nb);
           // Reset undo/redo history for synced notebooks so Undo cannot revert freshly pulled changes
           if (current) {
@@ -1186,26 +1215,32 @@ export const useAppStore = create<AppState>((set, get) => {
         }
 
         const merged = Array.from(byId.values()).sort((a, b) => b.updatedAt - a.updatedAt);
-        if (removedIds.size === 0) {
-          return { notebooks: merged, historyByNotebook: nextHistory };
-        }
-
         const nextOpenTabs = s.openTabIds.filter((id) => !removedIds.has(id));
         const nextSplitId =
           s.splitNotebookId && removedIds.has(s.splitNotebookId) ? null : s.splitNotebookId;
         let nextActiveId = s.activeNotebookId;
         let nextActivePageId = s.activePageId;
+        let nextSelection = s.selection;
+
         if (nextActiveId && removedIds.has(nextActiveId)) {
           const replacementId = replacementForDeleted.get(nextActiveId);
           const fallbackNb =
             (replacementId ? byId.get(replacementId) : undefined) ?? merged[0] ?? null;
           nextActiveId = fallbackNb?.id ?? null;
           nextActivePageId = fallbackNb?.pages[0]?.id ?? null;
+          nextSelection = null;
           if (nextActiveId) {
             if (!nextOpenTabs.includes(nextActiveId)) nextOpenTabs.push(nextActiveId);
             void setMeta('activeNotebookId', nextActiveId);
           }
+        } else if (nextActiveId && updatedIds.has(nextActiveId)) {
+          const activeNb = byId.get(nextActiveId);
+          nextSelection = null;
+          if (activeNb && !activeNb.pages.some((p) => p.id === nextActivePageId)) {
+            nextActivePageId = activeNb.pages[0]?.id ?? null;
+          }
         }
+
         return {
           notebooks: merged,
           historyByNotebook: nextHistory,
@@ -1213,6 +1248,7 @@ export const useAppStore = create<AppState>((set, get) => {
           splitNotebookId: nextSplitId,
           activeNotebookId: nextActiveId,
           activePageId: nextActivePageId,
+          selection: nextSelection,
         };
       });
     },
@@ -1223,12 +1259,13 @@ export const useAppStore = create<AppState>((set, get) => {
       void setMeta('activeNotebookId', notebookId);
       const existingTabs = get().openTabIds;
       const nextTabs = existingTabs.includes(notebookId) ? existingTabs : [...existingTabs, notebookId];
-      set({
+      set((s) => ({
         openTabIds: nextTabs,
         activeNotebookId: notebookId,
         activePageId: pageId ?? nb.pages[0]?.id ?? null,
         selection: null,
-      });
+        ...(s.toast?.action ? { toast: null } : {}),
+      }));
     },
 
     createNotebook: ({ title, folderId, coverColor, template, pageSize }) => {
@@ -1649,21 +1686,57 @@ export const useAppStore = create<AppState>((set, get) => {
       mutateActiveNotebookPages((pages) =>
         pages.map((p) => {
           if (p.id !== pageId) return p;
-          const preset = detectSpacingPreset(p.template, p.lineSpacing);
+          const isRuledScale = (t: PaperTemplate) => t === 'ruled' || t === 'cornell';
+          const isGridScale = (t: PaperTemplate) => t === 'grid' || t === 'dot';
+          let nextSpacing: number;
+          if (template === 'blank') {
+            nextSpacing = p.lineSpacing;
+          } else if (p.template === 'blank') {
+            nextSpacing = getSpacingForTemplate(template, 'medium');
+          } else if (
+            (isRuledScale(p.template) && isRuledScale(template)) ||
+            (isGridScale(p.template) && isGridScale(template))
+          ) {
+            nextSpacing = clampLineSpacing(p.lineSpacing || getSpacingForTemplate(template, 'medium'));
+          } else {
+            const exact = findExactSpacingPreset(p.template, p.lineSpacing);
+            if (exact) {
+              nextSpacing = getSpacingForTemplate(template, exact);
+            } else {
+              const ratio = isGridScale(template) ? 28 / 32 : 32 / 28;
+              nextSpacing = clampLineSpacing(Math.round((p.lineSpacing || 28) * ratio));
+            }
+          }
           return {
             ...p,
             template,
-            lineSpacing: getSpacingForTemplate(template, preset),
+            lineSpacing: nextSpacing,
           };
         })
       );
     },
 
-    setPageLineSpacing: (pageId, lineSpacing) => {
+    setPageLineSpacing: (pageId, lineSpacing, recordHistory = true) => {
       const clamped = clampLineSpacing(lineSpacing);
-      mutateActiveNotebookPages((pages) =>
-        pages.map((p) => (p.id === pageId ? { ...p, lineSpacing: clamped } : p))
+      mutateActiveNotebookPages(
+        (pages) =>
+          pages.map((p) => (p.id === pageId ? { ...p, lineSpacing: clamped } : p)),
+        recordHistory
       );
+    },
+
+    recordHistorySnapshot: () => {
+      const state = get();
+      const nb = state.notebooks.find((n) => n.id === state.activeNotebookId);
+      if (!nb) return;
+      const stack = state.historyByNotebook[nb.id] ?? { past: [], future: [] };
+      const past = [...stack.past, nb.pages].slice(-MAX_HISTORY);
+      set({
+        historyByNotebook: {
+          ...state.historyByNotebook,
+          [nb.id]: { past, future: [] },
+        },
+      });
     },
 
     addStroke: (pageId, stroke) => {
@@ -2588,7 +2661,12 @@ export const useAppStore = create<AppState>((set, get) => {
     },
 
     importJsonBackup: async (file) => {
-      const nb = await importNotebookBackupJSON(file);
+      const rawNb = await importNotebookBackupJSON(file);
+      const nb: Notebook = {
+        ...rawNb,
+        updatedAt: Math.max(rawNb.updatedAt, Date.now()),
+      };
+      clearNotebookTombstone(nb.id);
       set((s) => {
         const exists = s.notebooks.some((n) => n.id === nb.id);
         const notebooks = exists
@@ -2600,6 +2678,7 @@ export const useAppStore = create<AppState>((set, get) => {
           activePageId: nb.pages[0]?.id ?? null,
         };
       });
+      await saveNotebook(nb);
       scheduleNotebookSave(nb, get, set);
       get().showToast(`Đã nhập sổ tay "${nb.title}"`);
     },
@@ -2612,6 +2691,7 @@ export const useAppStore = create<AppState>((set, get) => {
       }
 
       const addOrFocusNotebook = async (nb: Notebook) => {
+        clearNotebookTombstone(nb.id);
         set((s) => {
           const exists = s.notebooks.some((n) => n.id === nb.id);
           const notebooks = exists
@@ -2935,6 +3015,7 @@ export const useAppStore = create<AppState>((set, get) => {
           [nbId]: { past: nextPast, future: nextFuture },
         },
         selection: null,
+        ...(state.toast?.action ? { toast: null } : {}),
       });
       scheduleNotebookSave(updatedNb, get, set);
     },
@@ -2966,6 +3047,7 @@ export const useAppStore = create<AppState>((set, get) => {
           [nbId]: { past: nextPast, future: nextFuture },
         },
         selection: null,
+        ...(state.toast?.action ? { toast: null } : {}),
       });
       scheduleNotebookSave(updatedNb, get, set);
     },

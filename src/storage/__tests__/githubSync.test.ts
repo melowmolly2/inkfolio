@@ -539,4 +539,141 @@ describe('githubSync', () => {
     expect(putUrls.some((u) => u.endsWith('/nb-mig-1.inkfolio.json'))).toBe(true);
     expect(deletedUrls.some((u) => u.endsWith('/old-title-nb-mig-1.inkfolio.json'))).toBe(true);
   });
+
+  it('preserves offline local edits as a conflict copy when a remote tombstone arrives', async () => {
+    memAssets.clear();
+    const now = Date.now();
+    const cfg: GitHubSyncConfig = { ...baseConfig, basePath: 'tomb-offline' };
+    const nbBase = makeNotebook('nb-off-1', 'Base Note', now - 20_000);
+    const nbEdited: Notebook = {
+      ...structuredClone(nbBase),
+      title: 'Edited Offline',
+      updatedAt: now - 15_000, // older than tombstone, but locally modified since last sync
+    };
+
+    // 1. Seed baseline so syncState knows prevMeta.hash
+    const seedFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (method === 'GET' && url.includes('/contents/tomb-offline?ref=main')) {
+        return new Response('Not Found', { status: 404 });
+      }
+      if (method === 'PUT') {
+        return new Response(JSON.stringify({ content: { sha: 'sha-base' } }), { status: 201 });
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as unknown as typeof fetch;
+    await syncAllWithGitHub(cfg, [nbBase], seedFetch);
+
+    // 2. Remote tombstones nb-off-1 at now - 5_000, while local has offline edits
+    const tombFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (method === 'GET' && url.includes('/contents/tomb-offline?ref=main')) {
+        return new Response(
+          JSON.stringify([
+            {
+              type: 'file',
+              name: 'tombstones.json',
+              path: 'tomb-offline/tombstones.json',
+              sha: 'sha-tomb',
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (method === 'GET' && url.includes('tombstones.json')) {
+        return new Response(
+          JSON.stringify({
+            type: 'file',
+            name: 'tombstones.json',
+            path: 'tomb-offline/tombstones.json',
+            sha: 'sha-tomb',
+            content: encodeUtf8ToBase64(JSON.stringify({ 'nb-off-1': now - 5_000 })),
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const r = await syncAllWithGitHub(cfg, [nbEdited], tombFetch);
+    expect(r.deletedNotebookIds).toContain('nb-off-1');
+    const preserved = r.importedNotebooks.find(
+      (n) => n.id.startsWith('nb-conflict-') && n.title.includes('Deleted remotely')
+    );
+    expect(preserved).toBeDefined();
+    expect(preserved?.title).toContain('Edited Offline');
+  });
+
+  it('cleans up duplicate legacy slug files without overwriting canonical ID files', async () => {
+    memAssets.clear();
+    const cfg: GitHubSyncConfig = { ...baseConfig, basePath: 'dup-slug' };
+    const nbCanon = makeNotebook('nb-dup-1', 'Canonical Version', 9000);
+    const nbLegacy = makeNotebook('nb-dup-1', 'Stale Legacy Version', 4000);
+    const deletedUrls: string[] = [];
+
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (method === 'GET' && url.includes('/contents/dup-slug?ref=main')) {
+        // Return legacy slug BEFORE canonical in listing to verify canonical-first sorting
+        return new Response(
+          JSON.stringify([
+            {
+              type: 'file',
+              name: 'stale-legacy-nb-dup-1.inkfolio.json',
+              path: 'dup-slug/stale-legacy-nb-dup-1.inkfolio.json',
+              sha: 'sha-old',
+            },
+            {
+              type: 'file',
+              name: 'nb-dup-1.inkfolio.json',
+              path: 'dup-slug/nb-dup-1.inkfolio.json',
+              sha: 'sha-canon',
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (method === 'GET' && url.includes('nb-dup-1.inkfolio.json') && !url.includes('stale-legacy')) {
+        return new Response(
+          JSON.stringify({
+            type: 'file',
+            name: 'nb-dup-1.inkfolio.json',
+            path: 'dup-slug/nb-dup-1.inkfolio.json',
+            sha: 'sha-canon',
+            content: encodeUtf8ToBase64(
+              JSON.stringify({ format: 'inkfolio-v1', exportedAt: 9000, notebook: nbCanon, assets: [] })
+            ),
+          }),
+          { status: 200 }
+        );
+      }
+      if (method === 'GET' && url.includes('stale-legacy-nb-dup-1.inkfolio.json')) {
+        return new Response(
+          JSON.stringify({
+            type: 'file',
+            name: 'stale-legacy-nb-dup-1.inkfolio.json',
+            path: 'dup-slug/stale-legacy-nb-dup-1.inkfolio.json',
+            sha: 'sha-old',
+            content: encodeUtf8ToBase64(
+              JSON.stringify({ format: 'inkfolio-v1', exportedAt: 4000, notebook: nbLegacy, assets: [] })
+            ),
+          }),
+          { status: 200 }
+        );
+      }
+      if (method === 'DELETE') {
+        deletedUrls.push(url);
+        return new Response(JSON.stringify({ commit: { sha: 'c-del' } }), { status: 200 });
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const r = await syncAllWithGitHub(cfg, [], mockFetch);
+    expect(r.importedNotebooks).toHaveLength(1);
+    expect(r.importedNotebooks[0].title).toBe('Canonical Version');
+    expect(deletedUrls.some((u) => u.endsWith('/stale-legacy-nb-dup-1.inkfolio.json'))).toBe(true);
+  });
 });

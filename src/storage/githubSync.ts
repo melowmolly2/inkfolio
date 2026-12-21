@@ -1,5 +1,6 @@
 import type { Notebook } from '../types/note';
 import {
+  areTombstoneMapsEqual,
   base64ToBlob,
   blobToBase64,
   buildConflictCopy,
@@ -139,11 +140,22 @@ async function putGitHubBinaryAsset(
       branch,
     }),
   });
-  // 422/409 on a content-addressed SHA-256 asset means another device already uploaded identical bytes
-  if (!res.ok && res.status !== 409 && res.status !== 422) {
+  if (!res.ok) {
+    let apiMessage = '';
+    try {
+      const errJson = (await res.json()) as { message?: string };
+      apiMessage = errJson?.message ?? '';
+    } catch {
+      // Non-JSON error body
+    }
+    // Only treat 422 as "content-addressed asset already exists" when GitHub specifically reports missing sha
+    if (res.status === 422 && /"sha"\s*wasn't\s*supplied|sha\s+wasn't\s+supplied/i.test(apiMessage)) {
+      return;
+    }
     throw new GitHubHttpError(
-      `Không thể tải tệp đính kèm "${filePath}" (${res.status} ${res.statusText}).`,
-      res.status
+      `Không thể tải tệp đính kèm "${filePath}" (${res.status} ${res.statusText}${apiMessage ? `: ${apiMessage}` : ''}).`,
+      res.status,
+      apiMessage
     );
   }
 }
@@ -188,11 +200,13 @@ class GitHubHttpError extends Error {
 function isGitHubShaConflictError(err: GitHubHttpError): boolean {
   if (err.status === 409) return true;
   if (err.status === 422) {
-    const msg = err.apiMessage.toLowerCase();
-    return msg.includes('sha') || msg.includes('does not match') || msg.includes('conflict');
+    const msg = err.apiMessage;
+    return /\bsha\b/i.test(msg) || /does not match/i.test(msg) || /\bconflict\b/i.test(msg);
   }
   return false;
 }
+
+let githubSyncInFlight = false;
 
 const DEFAULT_GITHUB_CONFIG: GitHubSyncConfig = {
   repo: '',
@@ -484,6 +498,22 @@ export async function syncAllWithGitHub(
   localNotebooks: Notebook[],
   fetchImpl: typeof fetch = fetch
 ): Promise<GitHubSyncResult> {
+  if (githubSyncInFlight) {
+    throw new Error('Đang có một phiên đồng bộ GitHub khác đang chạy. Vui lòng đợi hoàn tất.');
+  }
+  githubSyncInFlight = true;
+  try {
+    return await syncAllWithGitHubImpl(config, localNotebooks, fetchImpl);
+  } finally {
+    githubSyncInFlight = false;
+  }
+}
+
+async function syncAllWithGitHubImpl(
+  config: GitHubSyncConfig,
+  localNotebooks: Notebook[],
+  fetchImpl: typeof fetch
+): Promise<GitHubSyncResult> {
   const parsed = parseGitHubRepo(config.repo);
   if (!parsed) {
     throw new Error('Định dạng repo GitHub không hợp lệ (dùng dạng owner/repo).');
@@ -527,7 +557,6 @@ export async function syncAllWithGitHub(
   );
 
   // 1b. Reconcile deletion tombstones (tombstones.json)
-  const localTombstones = loadLocalTombstones();
   let remoteTombstones: TombstoneMap = {};
   if (tombstonesEntry) {
     const rawTomb = await fetchRemoteFileContent(owner, repo, branch, tombstonesEntry, config.token, fetchImpl);
@@ -544,11 +573,15 @@ export async function syncAllWithGitHub(
       }
     }
   }
-  const mergedTombstones = mergeTombstones(localTombstones, remoteTombstones);
+  // Re-read local tombstones right after await so deletions during fetch are never clobbered
+  const mergedTombstones = mergeTombstones(loadLocalTombstones(), remoteTombstones);
   saveLocalTombstones(mergedTombstones);
 
-  const tombstonesChanged = JSON.stringify(mergedTombstones) !== JSON.stringify(remoteTombstones);
-  if (tombstonesChanged && Object.keys(mergedTombstones).length > 0) {
+  const tombstonesChanged = !areTombstoneMapsEqual(mergedTombstones, remoteTombstones);
+  const shouldWriteTombstones =
+    tombstonesChanged &&
+    (Object.keys(mergedTombstones).length > 0 || Boolean(tombstonesEntry && Object.keys(remoteTombstones).length > 0));
+  if (shouldWriteTombstones) {
     const tombPath = basePath ? `${basePath}/${TOMBSTONES_FILE_NAME}` : TOMBSTONES_FILE_NAME;
     try {
       await putGitHubFile(
@@ -612,12 +645,18 @@ export async function syncAllWithGitHub(
   let downloaded = 0;
   let skipped = 0;
 
-  const restoreAnyPackage = async (pkg: AnySerializedNotebookPackage): Promise<Notebook> => {
+  const restoreAnyPackage = async (
+    pkg: AnySerializedNotebookPackage
+  ): Promise<{ notebook: Notebook; hasMissingAssets: boolean }> => {
     if (pkg.format === 'inkfolio-v2') {
       const { notebook, missingAssets } = await restoreSerializedPackageV2(
         pkg,
         async (ref: ExternalAssetRef) => {
-          const fullAssetPath = basePath ? `${basePath}/${ref.remotePath}` : ref.remotePath;
+          const safeSha = /^[0-9a-f]{64}$/i.test(ref.sha256) ? ref.sha256 : null;
+          const safeExt = /^[a-z0-9]{1,8}$/i.test(ref.ext) ? ref.ext : null;
+          if (!safeSha || !safeExt) return null;
+          const relPath = `assets/${safeSha}.${safeExt}`;
+          const fullAssetPath = basePath ? `${basePath}/${relPath}` : relPath;
           return fetchRemoteAssetBlob(owner, repo, branch, fullAssetPath, ref.mimeType, config.token, fetchImpl);
         },
         { persistNotebook: false }
@@ -627,9 +666,10 @@ export async function syncAllWithGitHub(
           `"${notebook.title}": thiếu ${missingAssets.length} tệp đính kèm trên GitHub (${missingAssets.map((a) => a.name).join(', ')}).`
         );
       }
-      return notebook;
+      return { notebook, hasMissingAssets: missingAssets.length > 0 };
     }
-    return restoreSerializedPackage(pkg, { persistNotebook: false });
+    const notebook = await restoreSerializedPackage(pkg, { persistNotebook: false });
+    return { notebook, hasMissingAssets: false };
   };
 
   const preserveConflictAndPullRemote = async (
@@ -640,13 +680,17 @@ export async function syncAllWithGitHub(
   ) => {
     const conflictCopy = buildConflictCopy(localNb, 'GitHub conflict');
     importedById.set(conflictCopy.id, conflictCopy);
-    const restored = await restoreAnyPackage(remotePkg);
+    const { notebook: restored, hasMissingAssets } = await restoreAnyPackage(remotePkg);
     importedById.set(restored.id, restored);
-    syncState[restored.id] = {
-      hash: computeNotebookContentHash(restored),
-      ...(remoteSha ? { sha: remoteSha } : {}),
-      path: remotePath,
-    };
+    if (!hasMissingAssets) {
+      syncState[restored.id] = {
+        hash: computeNotebookContentHash(restored),
+        ...(remoteSha ? { sha: remoteSha } : {}),
+        path: remotePath,
+      };
+    } else {
+      delete syncState[restored.id];
+    }
     downloaded++;
     warnings.push(`Xung đột trên "${localNb.title}" — đã giữ bản sao cục bộ và tải bản GitHub.`);
   };
@@ -658,7 +702,13 @@ export async function syncAllWithGitHub(
     commitMsg: string,
     legacyPathToDelete?: { path: string; sha: string }
   ) => {
-    const { pkg, blobs } = await serializeNotebookPackageV2(localNb);
+    const { pkg, blobs, missingLocalAssetIds } = await serializeNotebookPackageV2(localNb);
+    if (missingLocalAssetIds.length > 0) {
+      warnings.push(
+        `"${localNb.title}": chưa thể tải lên vì thiếu ${missingLocalAssetIds.length} tệp đính kèm trên máy (hãy đồng bộ lại để tải bù trước).`
+      );
+      return;
+    }
 
     // Upload content-addressed external assets first (single base64, skipped if SHA-256 already exists)
     if (pkg.assetRefs.length > 0) {
@@ -685,13 +735,24 @@ export async function syncAllWithGitHub(
       pkg.assetRefs = keptRefs;
     }
 
+    // Use inkfolio-v1 when notebook has no external assets so v1 clients remain compatible
+    const payloadToUpload: AnySerializedNotebookPackage =
+      pkg.assetRefs.length > 0
+        ? pkg
+        : {
+            format: 'inkfolio-v1',
+            exportedAt: pkg.exportedAt,
+            notebook: pkg.notebook,
+            assets: [],
+          };
+
     try {
       const nextSha = await putGitHubFile(
         owner,
         repo,
         branch,
         targetPath,
-        JSON.stringify(pkg),
+        JSON.stringify(payloadToUpload),
         commitMsg,
         config.token,
         sha,
@@ -699,7 +760,7 @@ export async function syncAllWithGitHub(
       );
       syncState[localNb.id] = {
         hash: computeNotebookContentHash(localNb),
-        ...(nextSha ?? sha ? { sha: nextSha ?? sha } : {}),
+        ...(nextSha ? { sha: nextSha } : {}),
         path: targetPath,
       };
       if (legacyPathToDelete && legacyPathToDelete.path !== targetPath && legacyPathToDelete.sha) {
@@ -756,14 +817,41 @@ export async function syncAllWithGitHub(
     }
   };
 
+  // Helper to delete a local notebook on tombstone while preserving unsynced offline edits as a conflict copy
+  const applyRemoteTombstoneToLocal = (localNb: Notebook) => {
+    const prevMeta = syncState[localNb.id];
+    const localHash = computeNotebookContentHash(localNb);
+    if (prevMeta?.hash && localHash !== prevMeta.hash) {
+      const conflictCopy = buildConflictCopy(localNb, 'Deleted remotely');
+      importedById.set(conflictCopy.id, conflictCopy);
+      warnings.push(
+        `"${localNb.title}" đã bị xóa trên máy khác nhưng có chỉnh sửa cục bộ chưa đồng bộ — đã giữ lại thành "${conflictCopy.title}".`
+      );
+    }
+    handledLocalIds.add(localNb.id);
+    deletedNotebookIds.push(localNb.id);
+    delete syncState[localNb.id];
+  };
+
+  // Sort remoteEntries so canonical ID-named files are processed BEFORE legacy slug files
+  const canonicalNames = new Set(localNotebooks.map((n) => cloudNotebookFileName(n.id)));
+  const sortedRemoteEntries = [...remoteEntries].sort((a, b) => {
+    const aCanon = canonicalNames.has(a.name) || a.name.startsWith('nb-') ? 0 : 1;
+    const bCanon = canonicalNames.has(b.name) || b.name.startsWith('nb-') ? 0 : 1;
+    return aCanon - bCanon;
+  });
+
   // 2. Reconcile remote notebooks with local notebooks
-  for (const entry of remoteEntries) {
+  for (const entry of sortedRemoteEntries) {
     // Fast path: if this path belongs to a known local notebook whose remote SHA hasn't changed, skip downloading!
     const mappedId = idByRemotePath.get(entry.path);
     if (mappedId) {
+      const prevMeta = syncState[mappedId];
+      const shaUnchanged = Boolean(prevMeta?.sha && entry.sha && prevMeta.sha === entry.sha);
       const tombTs = mergedTombstones[mappedId];
       const knownLocal = localById.get(mappedId);
-      if (tombTs && (!knownLocal || tombTs > knownLocal.updatedAt)) {
+      if (tombTs && shaUnchanged && (!knownLocal || tombTs > knownLocal.updatedAt)) {
+        // Safe to delete remote without fetching ONLY because remote SHA is unchanged since last sync
         await deleteGitHubFile(
           owner,
           repo,
@@ -776,13 +864,11 @@ export async function syncAllWithGitHub(
         );
         delete syncState[mappedId];
         if (knownLocal) {
-          handledLocalIds.add(knownLocal.id);
-          deletedNotebookIds.push(knownLocal.id);
+          applyRemoteTombstoneToLocal(knownLocal);
         }
         continue;
       }
-      const prevMeta = syncState[mappedId];
-      if (knownLocal && prevMeta?.sha && entry.sha && prevMeta.sha === entry.sha) {
+      if (knownLocal && shaUnchanged && !tombTs) {
         handledLocalIds.add(knownLocal.id);
         const localHash = computeNotebookContentHash(knownLocal);
         if (localHash === prevMeta.hash) {
@@ -819,6 +905,26 @@ export async function syncAllWithGitHub(
     const pkg = parsedPkg;
     const remoteNb = pkg.notebook;
 
+    // Duplicate legacy slug file when canonical file for the same notebook ID was already processed
+    if (handledLocalIds.has(remoteNb.id)) {
+      const canonicalPath = basePath
+        ? `${basePath}/${cloudNotebookFileName(remoteNb.id)}`
+        : cloudNotebookFileName(remoteNb.id);
+      if (entry.path !== canonicalPath) {
+        await deleteGitHubFile(
+          owner,
+          repo,
+          branch,
+          entry.path,
+          entry.sha,
+          `sync(inkfolio): remove duplicate legacy file for ${remoteNb.title}`,
+          config.token,
+          fetchImpl
+        );
+      }
+      continue;
+    }
+
     // Check deletion tombstone before importing or reconciling
     const tombTs = mergedTombstones[remoteNb.id];
     if (tombTs && tombTs > remoteNb.updatedAt) {
@@ -835,8 +941,7 @@ export async function syncAllWithGitHub(
       delete syncState[remoteNb.id];
       const localDel = localById.get(remoteNb.id);
       if (localDel && tombTs > localDel.updatedAt) {
-        handledLocalIds.add(localDel.id);
-        deletedNotebookIds.push(localDel.id);
+        applyRemoteTombstoneToLocal(localDel);
       }
       continue;
     }
@@ -844,13 +949,16 @@ export async function syncAllWithGitHub(
     const localNb = localById.get(remoteNb.id);
 
     if (!localNb) {
-      const restored = await restoreAnyPackage(pkg);
+      const { notebook: restored, hasMissingAssets } = await restoreAnyPackage(pkg);
       importedById.set(restored.id, restored);
-      syncState[restored.id] = {
-        hash: computeNotebookContentHash(restored),
-        sha: entry.sha,
-        path: entry.path,
-      };
+      handledLocalIds.add(restored.id);
+      if (!hasMissingAssets) {
+        syncState[restored.id] = {
+          hash: computeNotebookContentHash(restored),
+          sha: entry.sha,
+          path: entry.path,
+        };
+      }
       downloaded++;
       continue;
     }
@@ -871,9 +979,13 @@ export async function syncAllWithGitHub(
       const localChanged = localHash !== baseHash;
       const remoteChanged = remoteHash !== baseHash;
       if (!localChanged && remoteChanged) {
-        const restored = await restoreAnyPackage(pkg);
+        const { notebook: restored, hasMissingAssets } = await restoreAnyPackage(pkg);
         importedById.set(restored.id, restored);
-        syncState[restored.id] = { hash: remoteHash, sha: entry.sha, path: entry.path };
+        if (!hasMissingAssets) {
+          syncState[restored.id] = { hash: remoteHash, sha: entry.sha, path: entry.path };
+        } else {
+          delete syncState[restored.id];
+        }
         downloaded++;
       } else if (localChanged && !remoteChanged) {
         const canonicalPath = basePath
@@ -903,8 +1015,7 @@ export async function syncAllWithGitHub(
     if (handledLocalIds.has(nb.id)) continue;
     const tombTs = mergedTombstones[nb.id];
     if (tombTs && tombTs > nb.updatedAt) {
-      deletedNotebookIds.push(nb.id);
-      delete syncState[nb.id];
+      applyRemoteTombstoneToLocal(nb);
       continue;
     }
     const fileName = cloudNotebookFileName(nb.id);

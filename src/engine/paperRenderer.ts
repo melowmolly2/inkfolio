@@ -58,6 +58,7 @@ export function detectSpacingPreset(
   template: PaperTemplate,
   lineSpacing: number
 ): LineSpacingPreset {
+  if (template === 'blank') return 'medium';
   const map = SPACING_PRESETS[template];
   let best: LineSpacingPreset = 'medium';
   let bestDiff = Infinity;
@@ -96,7 +97,7 @@ export function renderPaperBackground(
     return;
   }
 
-  const spacing = Math.max(14, lineSpacing || 28);
+  const spacing = clampLineSpacing(lineSpacing || 28);
   ctx.lineWidth = 1;
 
   if (template === 'ruled') {

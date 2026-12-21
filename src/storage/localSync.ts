@@ -94,19 +94,33 @@ export function clearNotebookTombstone(notebookId: string): void {
 }
 
 export function mergeTombstones(local: TombstoneMap, remote: TombstoneMap, now = Date.now()): TombstoneMap {
-  const merged: TombstoneMap = {};
+  const raw: TombstoneMap = {};
   const cutoff = now - TOMBSTONE_TTL_MS;
   for (const [id, ts] of Object.entries(local)) {
     if (typeof ts === 'number' && Number.isFinite(ts) && ts >= cutoff) {
-      merged[id] = Math.max(merged[id] ?? 0, ts);
+      raw[id] = Math.max(raw[id] ?? 0, ts);
     }
   }
   for (const [id, ts] of Object.entries(remote)) {
     if (typeof ts === 'number' && Number.isFinite(ts) && ts >= cutoff) {
-      merged[id] = Math.max(merged[id] ?? 0, ts);
+      raw[id] = Math.max(raw[id] ?? 0, ts);
     }
   }
+  const merged: TombstoneMap = {};
+  for (const id of Object.keys(raw).sort()) {
+    merged[id] = raw[id];
+  }
   return merged;
+}
+
+export function areTombstoneMapsEqual(a: TombstoneMap, b: TombstoneMap): boolean {
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (const k of keysA) {
+    if (a[k] !== b[k]) return false;
+  }
+  return true;
 }
 
 function slugify(input: string): string {
@@ -193,20 +207,104 @@ export function assetExtensionFromMime(mimeType: string, name?: string): string 
   return 'bin';
 }
 
-export async function computeBlobSha256(blob: Blob): Promise<string> {
-  const buffer = await blob.arrayBuffer();
-  const digest = await crypto.subtle.digest('SHA-256', buffer);
-  const bytes = new Uint8Array(digest);
-  let hex = '';
-  for (let i = 0; i < bytes.length; i++) {
-    hex += bytes[i].toString(16).padStart(2, '0');
+function sha256PureJs(data: Uint8Array): string {
+  const K = new Uint32Array([
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+  ]);
+  let h0 = 0x6a09e667;
+  let h1 = 0xbb67ae85;
+  let h2 = 0x3c6ef372;
+  let h3 = 0xa54ff53a;
+  let h4 = 0x510e527f;
+  let h5 = 0x9b05688c;
+  let h6 = 0x1f83d9ab;
+  let h7 = 0x5be0cd19;
+
+  const bitLen = data.length * 8;
+  const paddedLen = (((data.length + 9 + 63) >> 6) << 6);
+  const padded = new Uint8Array(paddedLen);
+  padded.set(data);
+  padded[data.length] = 0x80;
+  const view = new DataView(padded.buffer);
+  view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
+  view.setUint32(paddedLen - 4, bitLen >>> 0, false);
+
+  const W = new Uint32Array(64);
+  for (let offset = 0; offset < paddedLen; offset += 64) {
+    for (let i = 0; i < 16; i++) {
+      W[i] = view.getUint32(offset + i * 4, false);
+    }
+    for (let i = 16; i < 64; i++) {
+      const s0 = ((W[i - 15] >>> 7) | (W[i - 15] << 25)) ^ ((W[i - 15] >>> 18) | (W[i - 15] << 14)) ^ (W[i - 15] >>> 3);
+      const s1 = ((W[i - 2] >>> 17) | (W[i - 2] << 15)) ^ ((W[i - 2] >>> 19) | (W[i - 2] << 13)) ^ (W[i - 2] >>> 10);
+      W[i] = (W[i - 16] + s0 + W[i - 7] + s1) >>> 0;
+    }
+    let a = h0;
+    let b = h1;
+    let c = h2;
+    let d = h3;
+    let e = h4;
+    let f = h5;
+    let g = h6;
+    let h = h7;
+    for (let i = 0; i < 64; i++) {
+      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (h + S1 + ch + K[i] + W[i]) >>> 0;
+      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (S0 + maj) >>> 0;
+      h = g;
+      g = f;
+      f = e;
+      e = (d + temp1) >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (temp1 + temp2) >>> 0;
+    }
+    h0 = (h0 + a) >>> 0;
+    h1 = (h1 + b) >>> 0;
+    h2 = (h2 + c) >>> 0;
+    h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0;
+    h5 = (h5 + f) >>> 0;
+    h6 = (h6 + g) >>> 0;
+    h7 = (h7 + h) >>> 0;
   }
-  return hex;
+  return [h0, h1, h2, h3, h4, h5, h6, h7]
+    .map((n) => n.toString(16).padStart(8, '0'))
+    .join('');
 }
 
-export async function serializeNotebookPackageV2(notebook: Notebook): Promise<{
+export async function computeBlobSha256(blob: Blob): Promise<string> {
+  const buffer = await blob.arrayBuffer();
+  if (typeof crypto !== 'undefined' && crypto.subtle && typeof crypto.subtle.digest === 'function') {
+    const digest = await crypto.subtle.digest('SHA-256', buffer);
+    const bytes = new Uint8Array(digest);
+    let hex = '';
+    for (let i = 0; i < bytes.length; i++) {
+      hex += bytes[i].toString(16).padStart(2, '0');
+    }
+    return hex;
+  }
+  return sha256PureJs(new Uint8Array(buffer));
+}
+
+export async function serializeNotebookPackageV2(
+  notebook: Notebook,
+  preservedRefs?: ReadonlyMap<string, ExternalAssetRef>
+): Promise<{
   pkg: SerializedNotebookPackageV2;
   blobs: Map<string, Blob>;
+  missingLocalAssetIds: string[];
 }> {
   const assetIds = new Set<string>();
   for (const page of notebook.pages) {
@@ -223,9 +321,18 @@ export async function serializeNotebookPackageV2(notebook: Notebook): Promise<{
 
   const assetRefs: ExternalAssetRef[] = [];
   const blobs = new Map<string, Blob>();
+  const missingLocalAssetIds: string[] = [];
   for (const id of assetIds) {
     const record = await getAsset(id);
-    if (!record) continue;
+    if (!record) {
+      const preserved = preservedRefs?.get(id);
+      if (preserved) {
+        assetRefs.push(preserved);
+      } else {
+        missingLocalAssetIds.push(id);
+      }
+      continue;
+    }
     const sha256 = await computeBlobSha256(record.blob);
     const ext = assetExtensionFromMime(record.mimeType, record.name);
     const remotePath = `assets/${sha256}.${ext}`;
@@ -252,6 +359,7 @@ export async function serializeNotebookPackageV2(notebook: Notebook): Promise<{
       assetRefs,
     },
     blobs,
+    missingLocalAssetIds,
   };
 }
 
@@ -431,10 +539,12 @@ export function computeNotebookContentHash(notebook: Notebook): string {
     h2 = fnv1aUpdate(h2, `${part.length}:${part}`);
   };
 
-  feed(`t:${notebook.title}|f:${notebook.folderId ?? ''}|g:${notebook.tags.join(',')}|pc:${notebook.pages.length}`);
+  feed(
+    `t:${notebook.title}|f:${notebook.folderId ?? ''}|st:${notebook.starred ? 1 : 0}|cc:${notebook.coverColor}|g:${notebook.tags.join(',')}|pc:${notebook.pages.length}`
+  );
   for (const p of notebook.pages) {
     feed(
-      `|p:${p.id}:${p.template}:${p.pdfAssetId ?? ''}:${p.pdfPageIndex ?? ''}:${p.bookmarkTitle ?? ''}:${p.strokes.length}:${p.textBlocks.length}:${p.imageBlocks.length}:${p.audioRecordings?.length ?? 0}`
+      `|p:${p.id}:${p.template}:${p.lineSpacing}:${Math.round(p.width)}x${Math.round(p.height)}:${p.bookmarked ? 1 : 0}:${p.pdfAssetId ?? ''}:${p.pdfPageIndex ?? ''}:${p.bookmarkTitle ?? ''}:${p.strokes.length}:${p.textBlocks.length}:${p.imageBlocks.length}:${p.audioRecordings?.length ?? 0}`
     );
     for (const s of p.strokes) {
       const pts = s.points;
@@ -443,14 +553,18 @@ export function computeNotebookContentHash(notebook: Notebook): string {
       const last = pts[pts.length - 1];
       const shapeKey = s.shape ? JSON.stringify(s.shape) : '';
       feed(
-        `|s:${s.id}:${s.tool}:${s.color}:${s.size}:${s.opacity}:${pts.length}:${Math.round(s.bbox.minX * 10)},${Math.round(s.bbox.minY * 10)},${Math.round(s.bbox.maxX * 10)},${Math.round(s.bbox.maxY * 10)}:${first ? `${Math.round(first.x * 10)},${Math.round(first.y * 10)}` : ''}:${mid ? `${Math.round(mid.x * 10)},${Math.round(mid.y * 10)}` : ''}:${last ? `${Math.round(last.x * 10)},${Math.round(last.y * 10)}` : ''}:${shapeKey}`
+        `|s:${s.id}:${s.tool}:${s.color}:${s.size}:${s.opacity}:${s.usePressure === false ? 0 : 1}:${pts.length}:${Math.round(s.bbox.minX * 10)},${Math.round(s.bbox.minY * 10)},${Math.round(s.bbox.maxX * 10)},${Math.round(s.bbox.maxY * 10)}:${first ? `${Math.round(first.x * 10)},${Math.round(first.y * 10)}` : ''}:${mid ? `${Math.round(mid.x * 10)},${Math.round(mid.y * 10)}` : ''}:${last ? `${Math.round(last.x * 10)},${Math.round(last.y * 10)}` : ''}:${shapeKey}`
       );
     }
     for (const t of p.textBlocks) {
-      feed(`|tb:${t.id}:${Math.round(t.x)},${Math.round(t.y)},${Math.round(t.width)},${Math.round(t.height)}:${t.fontSize}:${t.color}:${t.content}`);
+      feed(
+        `|tb:${t.id}:${Math.round(t.x)},${Math.round(t.y)},${Math.round(t.width)},${Math.round(t.height)}:${t.fontSize}:${t.fontFamily ?? ''}:${t.color}:${t.bgColor}:${t.content}`
+      );
     }
     for (const img of p.imageBlocks) {
-      feed(`|ib:${img.id}:${img.assetId}:${Math.round(img.x)},${Math.round(img.y)},${Math.round(img.width)},${Math.round(img.height)}:${img.rotation ?? 0}`);
+      feed(
+        `|ib:${img.id}:${img.assetId}:${Math.round(img.x)},${Math.round(img.y)},${Math.round(img.width)},${Math.round(img.height)}:${img.rotation ?? 0}:${img.opacity ?? 1}:${img.locked ? 1 : 0}`
+      );
     }
     if (p.audioRecordings) {
       for (const rec of p.audioRecordings) {
@@ -585,21 +699,23 @@ export async function syncNotebookToFolder(
 }
 
 export async function restoreSerializedPackage(
-  pkg: SerializedNotebookPackage,
+  pkg: AnySerializedNotebookPackage,
   opts?: { persistNotebook?: boolean }
 ): Promise<Notebook> {
-  if (pkg.format !== 'inkfolio-v1' || !pkg.notebook) {
+  if ((pkg.format !== 'inkfolio-v1' && pkg.format !== 'inkfolio-v2') || !pkg.notebook) {
     throw new Error('Định dạng tệp InkFolio không hợp lệ.');
   }
-  for (const a of pkg.assets ?? []) {
-    const record: AssetRecord = {
-      id: a.id,
-      mimeType: a.mimeType,
-      name: a.name,
-      blob: base64ToBlob(a.base64, a.mimeType),
-      createdAt: a.createdAt,
-    };
-    await saveAsset(record);
+  if (pkg.format === 'inkfolio-v1') {
+    for (const a of pkg.assets ?? []) {
+      const record: AssetRecord = {
+        id: a.id,
+        mimeType: a.mimeType,
+        name: a.name,
+        blob: base64ToBlob(a.base64, a.mimeType),
+        createdAt: a.createdAt,
+      };
+      await saveAsset(record);
+    }
   }
   if (opts?.persistNotebook !== false) {
     await saveNotebook(pkg.notebook);

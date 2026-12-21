@@ -1227,4 +1227,15 @@ describe('InkFolio engine', () => {
       expect(computeWheelZoom(0.52, 120, 0)).toBe(0.5);
     });
   });
+
+  describe('paperRenderer spacing helpers', () => {
+    it('returns medium preset for blank pages and clamps line spacing safely', () => {
+      expect(detectSpacingPreset('blank', 28)).toBe('medium');
+      expect(detectSpacingPreset('blank', 16)).toBe('medium');
+      expect(clampLineSpacing(0)).toBe(16);
+      expect(clampLineSpacing(120)).toBe(64);
+      expect(findExactSpacingPreset('ruled', 32)).toBe('medium');
+      expect(getSpacingForTemplate('cornell', 'xl')).toBe(54);
+    });
+  });
 });

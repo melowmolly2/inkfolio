@@ -74,6 +74,7 @@ export function FloatingToolbar() {
     activePageLineSpacing,
     setPageTemplate,
     setPageLineSpacing,
+    recordHistorySnapshot,
     addImageFromFile,
     appendPdfToCurrentNotebook,
   } = useAppStore(
@@ -112,6 +113,7 @@ export function FloatingToolbar() {
         activePageLineSpacing: page?.lineSpacing ?? 32,
         setPageTemplate: s.setPageTemplate,
         setPageLineSpacing: s.setPageLineSpacing,
+        recordHistorySnapshot: s.recordHistorySnapshot,
         addImageFromFile: s.addImageFromFile,
         appendPdfToCurrentNotebook: s.appendPdfToCurrentNotebook,
       };
@@ -122,6 +124,7 @@ export function FloatingToolbar() {
   const [stampsOpen, setStampsOpen] = useState(false);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const pdfInputRef = useRef<HTMLInputElement>(null);
+  const sliderSnapshotTakenRef = useRef(false);
 
   const hasActivePage = activePageId !== null && activePageTemplate !== null;
 
@@ -164,7 +167,7 @@ export function FloatingToolbar() {
     >
       {/* Settings Popover */}
       {settingsOpen && (
-        <div className="pointer-events-auto w-80 rounded-2xl border border-zinc-200/90 bg-white/95 p-3.5 shadow-xl backdrop-blur-md dark:border-zinc-700/80 dark:bg-zinc-900/95 text-xs space-y-3">
+        <div className="pointer-events-auto w-80 max-w-[92vw] max-h-[calc(100dvh-10rem)] overflow-y-auto rounded-2xl border border-zinc-200/90 bg-white/95 p-3.5 shadow-xl backdrop-blur-md dark:border-zinc-700/80 dark:bg-zinc-900/95 text-xs space-y-3">
           <div className="font-semibold text-zinc-900 dark:text-zinc-100">
             {t('toolbar.settingsHeader')}
           </div>
@@ -279,7 +282,7 @@ export function FloatingToolbar() {
                       {t('toolbar.lineSpacing')}
                     </span>
                     <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
-                      {activePageLineSpacing}px
+                      {clampLineSpacing(activePageLineSpacing)}px
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center gap-1">
@@ -326,7 +329,28 @@ export function FloatingToolbar() {
                       max={MAX_LINE_SPACING}
                       step={LINE_SPACING_STEP}
                       value={clampLineSpacing(activePageLineSpacing)}
-                      onChange={(e) => setPageLineSpacing(activePageId, Number(e.target.value))}
+                      onPointerDown={() => {
+                        if (!sliderSnapshotTakenRef.current) {
+                          recordHistorySnapshot();
+                          sliderSnapshotTakenRef.current = true;
+                        }
+                      }}
+                      onChange={(e) => {
+                        if (!sliderSnapshotTakenRef.current) {
+                          recordHistorySnapshot();
+                          sliderSnapshotTakenRef.current = true;
+                        }
+                        setPageLineSpacing(activePageId, Number(e.target.value), false);
+                      }}
+                      onPointerUp={() => {
+                        sliderSnapshotTakenRef.current = false;
+                      }}
+                      onKeyUp={() => {
+                        sliderSnapshotTakenRef.current = false;
+                      }}
+                      onBlur={() => {
+                        sliderSnapshotTakenRef.current = false;
+                      }}
                       className="h-1.5 flex-1 cursor-pointer accent-blue-600"
                     />
                     <button

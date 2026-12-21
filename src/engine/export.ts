@@ -2,7 +2,7 @@ import type { PDFDocument, PDFFont } from 'pdf-lib';
 import type { Notebook, Page } from '../types/note';
 import { getAsset } from '../storage/db';
 import { renderMarkdownWithMath } from './markdownMath';
-import { renderPaperBackground } from './paperRenderer';
+import { clampLineSpacing, renderPaperBackground } from './paperRenderer';
 import { renderPdfPageToCanvas } from './pdfImport';
 import { adaptInkColor } from './smartColor';
 import {
@@ -220,12 +220,13 @@ export async function buildPageSvgString(
   elements.push(`<rect width="${page.width}" height="${page.height}" fill="${bg}" />`);
 
   // Paper pattern lines
-  const spacing = Math.max(14, page.lineSpacing || 28);
+  const spacing = clampLineSpacing(page.lineSpacing || 28);
   const lineCol = theme.lineColor;
   if (page.template === 'ruled') {
     for (let y = 84; y < page.height - 36; y += spacing) {
       elements.push(`<line x1="28" y1="${y}" x2="${page.width - 28}" y2="${y}" stroke="${lineCol}" stroke-width="1" />`);
     }
+    elements.push(`<line x1="76" y1="0" x2="76" y2="${page.height}" stroke="${theme.marginColor}" stroke-width="1" />`);
   } else if (page.template === 'grid') {
     for (let x = spacing; x < page.width; x += spacing) {
       elements.push(`<line x1="${x}" y1="0" x2="${x}" y2="${page.height}" stroke="${lineCol}" stroke-width="1" />`);
@@ -240,6 +241,17 @@ export async function buildPageSvgString(
         elements.push(`<circle cx="${x}" cy="${y}" r="0.9" fill="${dotCol}" />`);
       }
     }
+  } else if (page.template === 'cornell') {
+    const topBand = 96;
+    const cueX = Math.round(page.width * 0.27);
+    const summaryY = Math.round(page.height - 165);
+    for (let y = topBand + spacing; y < summaryY; y += spacing) {
+      elements.push(`<line x1="${cueX + 12}" y1="${y}" x2="${page.width - 28}" y2="${y}" stroke="${lineCol}" stroke-width="1" />`);
+    }
+    const cornellCol = theme.cornellLineColor;
+    elements.push(`<line x1="28" y1="${topBand}" x2="${page.width - 28}" y2="${topBand}" stroke="${cornellCol}" stroke-width="1.4" />`);
+    elements.push(`<line x1="${cueX}" y1="${topBand}" x2="${cueX}" y2="${summaryY}" stroke="${cornellCol}" stroke-width="1.4" />`);
+    elements.push(`<line x1="28" y1="${summaryY}" x2="${page.width - 28}" y2="${summaryY}" stroke="${cornellCol}" stroke-width="1.4" />`);
   }
 
   if (includePdfBg && page.pdfAssetId && page.pdfPageIndex && typeof document !== 'undefined') {
@@ -712,7 +724,7 @@ export async function buildNotebookPdfBytes(
           height: pdfH,
           color: hexToPdfRgb(theme.paperBg),
         });
-        const spacing = Math.max(14, page.lineSpacing || 28);
+        const spacing = clampLineSpacing(page.lineSpacing || 28);
         const lineRgb = hexToPdfRgb(theme.lineColor);
         if (page.template === 'ruled') {
           for (let y = 84; y < page.height - 36; y += spacing) {
@@ -723,6 +735,12 @@ export async function buildNotebookPdfBytes(
               color: lineRgb,
             });
           }
+          pdfPage.drawLine({
+            start: { x: 76 * sx, y: 0 },
+            end: { x: 76 * sx, y: pdfH },
+            thickness: 0.75,
+            color: hexToPdfRgb(theme.marginColor),
+          });
         } else if (page.template === 'grid') {
           for (let x = spacing; x < page.width; x += spacing) {
             pdfPage.drawLine({
@@ -752,6 +770,37 @@ export async function buildNotebookPdfBytes(
               });
             }
           }
+        } else if (page.template === 'cornell') {
+          const topBand = 96;
+          const cueX = Math.round(page.width * 0.27);
+          const summaryY = Math.round(page.height - 165);
+          for (let y = topBand + spacing; y < summaryY; y += spacing) {
+            pdfPage.drawLine({
+              start: { x: (cueX + 12) * sx, y: pdfH - y * sy },
+              end: { x: (page.width - 28) * sx, y: pdfH - y * sy },
+              thickness: 0.65,
+              color: lineRgb,
+            });
+          }
+          const cornellRgb = hexToPdfRgb(theme.cornellLineColor);
+          pdfPage.drawLine({
+            start: { x: 28 * sx, y: pdfH - topBand * sy },
+            end: { x: (page.width - 28) * sx, y: pdfH - topBand * sy },
+            thickness: 1.0,
+            color: cornellRgb,
+          });
+          pdfPage.drawLine({
+            start: { x: cueX * sx, y: pdfH - topBand * sy },
+            end: { x: cueX * sx, y: pdfH - summaryY * sy },
+            thickness: 1.0,
+            color: cornellRgb,
+          });
+          pdfPage.drawLine({
+            start: { x: 28 * sx, y: pdfH - summaryY * sy },
+            end: { x: (page.width - 28) * sx, y: pdfH - summaryY * sy },
+            thickness: 1.0,
+            color: cornellRgb,
+          });
         }
       }
 

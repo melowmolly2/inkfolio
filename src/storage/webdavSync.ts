@@ -1,5 +1,6 @@
 import type { Notebook } from '../types/note';
 import {
+  areTombstoneMapsEqual,
   buildConflictCopy,
   cloudNotebookFileName,
   computeNotebookContentHash,
@@ -321,11 +322,22 @@ export async function testWebDavConnection(
   return { ok: false, status: res.status, message: `Máy chủ trả về HTTP ${res.status}` };
 }
 
+function ensureTrailingSlash(url: string): string {
+  return url.endsWith('/') ? url : `${url}/`;
+}
+
+function normalizeEtag(etag: string | undefined): string {
+  if (!etag) return '';
+  return etag.trim().replace(/^W\//i, '').replace(/^"(.*)"$/, '$1');
+}
+
+let webdavSyncInFlight = false;
+
 export async function listWebDavFiles(
   config: WebDavConfig,
   fetchImpl: typeof fetch = fetch
 ): Promise<WebDavRemoteFile[]> {
-  const dirUrl = `${buildWebDavUrl(config.serverUrl, config.remotePath)}/`;
+  const dirUrl = ensureTrailingSlash(buildWebDavUrl(config.serverUrl, config.remotePath));
   const res = await fetchImpl(dirUrl, {
     method: 'PROPFIND',
     headers: makeHeaders(config, {
@@ -420,7 +432,12 @@ export async function uploadNotebookToWebDav(
 ): Promise<{ etag?: string }> {
   const fileName = opts?.fileName ?? cloudNotebookFileName(notebook.id);
   const url = buildWebDavUrl(config.serverUrl, config.remotePath, fileName);
-  const { pkg, blobs } = await serializeNotebookPackageV2(notebook);
+  const { pkg, blobs, missingLocalAssetIds } = await serializeNotebookPackageV2(notebook);
+  if (missingLocalAssetIds.length > 0) {
+    throw new Error(
+      `Thiếu ${missingLocalAssetIds.length} tệp đính kèm trên máy cho "${notebook.title}" — hủy tải lên để tránh làm hỏng liên kết asset.`
+    );
+  }
 
   if (pkg.assetRefs.length > 0) {
     if (!opts?.ensuredAssetsDir?.done) {
@@ -435,6 +452,17 @@ export async function uploadNotebookToWebDav(
     }
   }
 
+  // Use inkfolio-v1 when notebook has no external assets so v1 clients remain compatible
+  const payloadToUpload: AnySerializedNotebookPackage =
+    pkg.assetRefs.length > 0
+      ? pkg
+      : {
+          format: 'inkfolio-v1',
+          exportedAt: pkg.exportedAt,
+          notebook: pkg.notebook,
+          assets: [],
+        };
+
   const extraHeaders: Record<string, string> = {
     'Content-Type': 'application/json; charset=utf-8',
   };
@@ -446,7 +474,7 @@ export async function uploadNotebookToWebDav(
   const res = await fetchImpl(url, {
     method: 'PUT',
     headers: makeHeaders(config, extraHeaders),
-    body: JSON.stringify(pkg),
+    body: JSON.stringify(payloadToUpload),
   });
   if (!res.ok) {
     throw new WebDavHttpError(
@@ -485,11 +513,27 @@ export async function syncAllWithWebDav(
   localNotebooks: Notebook[],
   opts?: { fetchImpl?: typeof fetch }
 ): Promise<WebDavSyncResult> {
+  if (webdavSyncInFlight) {
+    throw new Error('Đang có một phiên đồng bộ WebDAV khác đang chạy. Vui lòng đợi hoàn tất.');
+  }
+  webdavSyncInFlight = true;
+  try {
+    return await syncAllWithWebDavImpl(config, localNotebooks, opts);
+  } finally {
+    webdavSyncInFlight = false;
+  }
+}
+
+async function syncAllWithWebDavImpl(
+  config: WebDavConfig,
+  localNotebooks: Notebook[],
+  opts?: { fetchImpl?: typeof fetch }
+): Promise<WebDavSyncResult> {
   const fetchImpl = opts?.fetchImpl ?? fetch;
   await ensureWebDavDirectory(config, fetchImpl);
 
   // List directory once (notebooks + tombstones.json)
-  const dirUrl = `${buildWebDavUrl(config.serverUrl, config.remotePath)}/`;
+  const dirUrl = ensureTrailingSlash(buildWebDavUrl(config.serverUrl, config.remotePath));
   const propRes = await fetchImpl(dirUrl, {
     method: 'PROPFIND',
     headers: makeHeaders(config, {
@@ -503,16 +547,17 @@ export async function syncAllWithWebDav(
   }
   const allRemoteItems = parsePropfindResponse(await propRes.text()).filter((f) => !f.isCollection);
   const remoteFiles = allRemoteItems.filter((f) => f.name.endsWith('.inkfolio.json'));
-  const hasRemoteTombstones = allRemoteItems.some((f) => f.name.toLowerCase() === TOMBSTONES_FILE_NAME);
+  const remoteTombstoneItem = allRemoteItems.find((f) => f.name.toLowerCase() === TOMBSTONES_FILE_NAME);
 
   // Reconcile deletion tombstones
-  const localTombstones = loadLocalTombstones();
   let remoteTombstones: TombstoneMap = {};
-  if (hasRemoteTombstones) {
+  let remoteTombstoneEtag = remoteTombstoneItem?.etag;
+  if (remoteTombstoneItem) {
     try {
       const tombUrl = buildWebDavUrl(config.serverUrl, config.remotePath, TOMBSTONES_FILE_NAME);
       const tRes = await fetchImpl(tombUrl, { method: 'GET', headers: makeHeaders(config) });
       if (tRes.ok) {
+        remoteTombstoneEtag = tRes.headers?.get?.('etag') ?? remoteTombstoneEtag;
         const parsed = (await tRes.json()) as unknown;
         if (parsed && typeof parsed === 'object') {
           for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
@@ -524,17 +569,23 @@ export async function syncAllWithWebDav(
       remoteTombstones = {};
     }
   }
-  const mergedTombstones = mergeTombstones(localTombstones, remoteTombstones);
+  // Re-read local tombstones right after await so deletions during fetch are never clobbered
+  const mergedTombstones = mergeTombstones(loadLocalTombstones(), remoteTombstones);
   saveLocalTombstones(mergedTombstones);
-  if (
-    JSON.stringify(mergedTombstones) !== JSON.stringify(remoteTombstones) &&
-    Object.keys(mergedTombstones).length > 0
-  ) {
+  const shouldWriteTombstones =
+    !areTombstoneMapsEqual(mergedTombstones, remoteTombstones) &&
+    (Object.keys(mergedTombstones).length > 0 ||
+      Boolean(remoteTombstoneItem && Object.keys(remoteTombstones).length > 0));
+  if (shouldWriteTombstones) {
     try {
       const tombUrl = buildWebDavUrl(config.serverUrl, config.remotePath, TOMBSTONES_FILE_NAME);
+      const tombHeaders: Record<string, string> = { 'Content-Type': 'application/json; charset=utf-8' };
+      if (isStrongEtag(remoteTombstoneEtag)) {
+        tombHeaders['If-Match'] = remoteTombstoneEtag!.trim();
+      }
       await fetchImpl(tombUrl, {
         method: 'PUT',
-        headers: makeHeaders(config, { 'Content-Type': 'application/json; charset=utf-8' }),
+        headers: makeHeaders(config, tombHeaders),
         body: JSON.stringify(mergedTombstones),
       });
     } catch {
@@ -575,16 +626,25 @@ export async function syncAllWithWebDav(
     return { pkg, ...(etag ? { etag } : {}) };
   };
 
-  const restoreAnyPackage = async (pkg: AnySerializedNotebookPackage): Promise<Notebook> => {
+  const restoreAnyPackage = async (
+    pkg: AnySerializedNotebookPackage
+  ): Promise<{ notebook: Notebook; hasMissingAssets: boolean }> => {
     if (pkg.format === 'inkfolio-v2') {
       const assetsDir = `${normalizeRemotePath(config.remotePath)}/assets`;
       const { notebook, missingAssets } = await restoreSerializedPackageV2(
         pkg,
         async (ref: ExternalAssetRef) => {
-          const assetUrl = buildWebDavUrl(config.serverUrl, assetsDir, `${ref.sha256}.${ref.ext}`);
+          const safeSha = /^[0-9a-f]{64}$/i.test(ref.sha256) ? ref.sha256 : null;
+          const safeExt = /^[a-z0-9]{1,8}$/i.test(ref.ext) ? ref.ext : null;
+          if (!safeSha || !safeExt) return null;
+          const assetUrl = buildWebDavUrl(config.serverUrl, assetsDir, `${safeSha}.${safeExt}`);
           const res = await fetchImpl(assetUrl, { method: 'GET', headers: makeHeaders(config) });
           if (!res.ok) return null;
-          return res.blob();
+          const rawBlob = await res.blob();
+          if (ref.mimeType && rawBlob.type !== ref.mimeType) {
+            return new Blob([await rawBlob.arrayBuffer()], { type: ref.mimeType });
+          }
+          return rawBlob;
         },
         { persistNotebook: false }
       );
@@ -593,9 +653,10 @@ export async function syncAllWithWebDav(
           `"${notebook.title}": thiếu ${missingAssets.length} tệp đính kèm trên WebDAV (${missingAssets.map((a) => a.name).join(', ')}).`
         );
       }
-      return notebook;
+      return { notebook, hasMissingAssets: missingAssets.length > 0 };
     }
-    return restoreSerializedPackage(pkg, { persistNotebook: false });
+    const notebook = await restoreSerializedPackage(pkg, { persistNotebook: false });
+    return { notebook, hasMissingAssets: false };
   };
 
   const preserveConflictAndPullRemote = async (
@@ -606,15 +667,35 @@ export async function syncAllWithWebDav(
   ) => {
     const conflictCopy = buildConflictCopy(local, 'WebDAV conflict');
     importedById.set(conflictCopy.id, conflictCopy);
-    const restored = await restoreAnyPackage(remotePkg);
+    const { notebook: restored, hasMissingAssets } = await restoreAnyPackage(remotePkg);
     importedById.set(restored.id, restored);
-    syncState[restored.id] = {
-      ...(etag ? { etag } : {}),
-      contentHash: computeNotebookContentHash(restored),
-      fileName,
-    };
+    if (!hasMissingAssets) {
+      syncState[restored.id] = {
+        ...(etag ? { etag } : {}),
+        contentHash: computeNotebookContentHash(restored),
+        fileName,
+      };
+    } else {
+      delete syncState[restored.id];
+    }
     downloaded++;
     warnings.push(`Xung đột trên "${local.title}" — đã giữ bản sao cục bộ và tải bản WebDAV.`);
+  };
+
+  const handledLocalIds = new Set<string>();
+
+  const applyRemoteTombstoneToLocal = (local: Notebook) => {
+    const prevState = syncState[local.id];
+    const localHash = computeNotebookContentHash(local);
+    if (prevState?.contentHash && localHash !== prevState.contentHash) {
+      const conflictCopy = buildConflictCopy(local, 'Deleted remotely');
+      importedById.set(conflictCopy.id, conflictCopy);
+      warnings.push(
+        `"${local.title}" đã bị xóa trên máy khác nhưng có chỉnh sửa cục bộ chưa đồng bộ — đã giữ lại thành "${conflictCopy.title}".`
+      );
+    }
+    delete syncState[local.id];
+    deletedNotebookIds.push(local.id);
   };
 
   const uploadWithPreconditionRecovery = async (
@@ -666,6 +747,7 @@ export async function syncAllWithWebDav(
 
   // 1. Compare local notebooks against remote files (ID-based first, legacy slug fallback)
   for (const local of localNotebooks) {
+    handledLocalIds.add(local.id);
     const idFileName = cloudNotebookFileName(local.id);
     const prevState = syncState[local.id];
     const legacyFileName = `${notebookBaseName(local)}.inkfolio.json`;
@@ -678,14 +760,37 @@ export async function syncAllWithWebDav(
     const targetFileName = remote ? remote.name : idFileName;
     if (remote) handledRemoteNames.add(remote.name);
 
-    // Respect deletion tombstones
+    const etagMatches = Boolean(
+      prevState?.etag && remote?.etag && normalizeEtag(prevState.etag) === normalizeEtag(remote.etag)
+    );
+
+    // Respect deletion tombstones safely (verify remote has not been updated after tombstone before deleting)
     const tombTs = mergedTombstones[local.id];
     if (tombTs && tombTs > local.updatedAt) {
       if (remote) {
-        await deleteWebDavFile(config, remote.name, fetchImpl);
+        if (etagMatches) {
+          await deleteWebDavFile(config, remote.name, fetchImpl);
+        } else {
+          const fetchedRemote = await fetchRemotePackage(remote.name);
+          if (fetchedRemote && tombTs > fetchedRemote.pkg.notebook.updatedAt) {
+            await deleteWebDavFile(config, remote.name, fetchImpl);
+          } else if (fetchedRemote) {
+            // Remote was updated AFTER the tombstone -> pull newer remote version instead of deleting
+            const { notebook: restored, hasMissingAssets } = await restoreAnyPackage(fetchedRemote.pkg);
+            importedById.set(restored.id, restored);
+            if (!hasMissingAssets) {
+              syncState[restored.id] = {
+                ...(fetchedRemote.etag ?? remote.etag ? { etag: fetchedRemote.etag ?? remote.etag } : {}),
+                contentHash: computeNotebookContentHash(restored),
+                fileName: targetFileName,
+              };
+            }
+            downloaded++;
+            continue;
+          }
+        }
       }
-      delete syncState[local.id];
-      deletedNotebookIds.push(local.id);
+      applyRemoteTombstoneToLocal(local);
       continue;
     }
 
@@ -697,8 +802,8 @@ export async function syncAllWithWebDav(
     }
 
     // Fast path via ETag when remote has not changed since our last sync
-    if (prevState?.etag && remote.etag && prevState.etag === remote.etag) {
-      if (prevState.contentHash && localHash !== prevState.contentHash) {
+    if (etagMatches) {
+      if (prevState?.contentHash && localHash !== prevState.contentHash) {
         await uploadWithPreconditionRecovery(
           local,
           idFileName,
@@ -712,70 +817,57 @@ export async function syncAllWithWebDav(
       continue;
     }
 
-    const remoteEtagChanged = Boolean(prevState?.etag && remote.etag && prevState.etag !== remote.etag);
     const localChangedSinceSync = Boolean(prevState?.contentHash && localHash !== prevState.contentHash);
 
-    if (remoteEtagChanged || remote.lastModified > local.updatedAt + 2000 || !prevState?.contentHash) {
-      const fetched = await fetchRemotePackage(targetFileName);
-      if (!fetched) continue;
-      const incoming = fetched.pkg.notebook;
-      const remoteHash = computeNotebookContentHash(incoming);
-      const effectiveEtag = fetched.etag ?? remote.etag;
+    // Whenever ETag does not match (or server omits ETag), always fetch remote for true 3-way hash comparison
+    const fetched = await fetchRemotePackage(targetFileName);
+    if (!fetched) continue;
+    const incoming = fetched.pkg.notebook;
+    const remoteHash = computeNotebookContentHash(incoming);
+    const effectiveEtag = fetched.etag ?? remote.etag;
 
-      if (localHash === remoteHash) {
-        syncState[local.id] = {
-          ...(effectiveEtag ? { etag: effectiveEtag } : {}),
-          contentHash: localHash,
-          fileName: targetFileName,
-        };
-        skipped++;
-        continue;
-      }
+    if (localHash === remoteHash) {
+      syncState[local.id] = {
+        ...(effectiveEtag ? { etag: effectiveEtag } : {}),
+        contentHash: localHash,
+        fileName: targetFileName,
+      };
+      skipped++;
+      continue;
+    }
 
-      if (prevState?.contentHash) {
-        // True 3-way comparison by content hash (avoids false conflicts from weak or omitted PUT ETags)
-        const remoteContentChanged = remoteHash !== prevState.contentHash;
-        if (remoteContentChanged && localChangedSinceSync) {
-          await preserveConflictAndPullRemote(local, fetched.pkg, targetFileName, effectiveEtag);
-        } else if (remoteContentChanged && !localChangedSinceSync) {
-          const restored = await restoreAnyPackage(fetched.pkg);
-          importedById.set(restored.id, restored);
+    if (prevState?.contentHash) {
+      // True 3-way comparison by content hash (avoids false conflicts from weak or omitted PUT ETags)
+      const remoteContentChanged = remoteHash !== prevState.contentHash;
+      if (remoteContentChanged && localChangedSinceSync) {
+        await preserveConflictAndPullRemote(local, fetched.pkg, targetFileName, effectiveEtag);
+      } else if (remoteContentChanged && !localChangedSinceSync) {
+        const { notebook: restored, hasMissingAssets } = await restoreAnyPackage(fetched.pkg);
+        importedById.set(restored.id, restored);
+        if (!hasMissingAssets) {
           syncState[restored.id] = {
             ...(effectiveEtag ? { etag: effectiveEtag } : {}),
             contentHash: remoteHash,
             fileName: targetFileName,
           };
-          downloaded++;
-        } else if (!remoteContentChanged && localChangedSinceSync) {
-          await uploadWithPreconditionRecovery(
-            local,
-            idFileName,
-            isLegacyRemote
-              ? { ifNoneMatch: true, legacyFileNameToDelete: remote.name }
-              : { ifMatchEtag: effectiveEtag }
-          );
         } else {
-          skipped++;
+          delete syncState[restored.id];
         }
+        downloaded++;
+      } else if (!remoteContentChanged && localChangedSinceSync) {
+        await uploadWithPreconditionRecovery(
+          local,
+          idFileName,
+          isLegacyRemote
+            ? { ifNoneMatch: true, legacyFileNameToDelete: remote.name }
+            : { ifMatchEtag: effectiveEtag }
+        );
       } else {
-        // First sync on this device with differing content: preserve conflict copy safely
-        await preserveConflictAndPullRemote(local, fetched.pkg, targetFileName, effectiveEtag);
+        skipped++;
       }
-    } else if (local.updatedAt > remote.lastModified + 2000 || localChangedSinceSync) {
-      await uploadWithPreconditionRecovery(
-        local,
-        idFileName,
-        isLegacyRemote
-          ? { ifNoneMatch: true, legacyFileNameToDelete: remote.name }
-          : { ifMatchEtag: remote.etag }
-      );
     } else {
-      syncState[local.id] = {
-        ...(remote.etag ?? prevState?.etag ? { etag: remote.etag ?? prevState?.etag } : {}),
-        contentHash: localHash,
-        fileName: targetFileName,
-      };
-      skipped++;
+      // First sync on this device with differing content: preserve conflict copy safely
+      await preserveConflictAndPullRemote(local, fetched.pkg, targetFileName, effectiveEtag);
     }
   }
 
@@ -785,6 +877,14 @@ export async function syncAllWithWebDav(
     const fetched = await fetchRemotePackage(remote.name);
     if (!fetched) continue;
     const incoming = fetched.pkg.notebook;
+
+    // Duplicate legacy slug file for a notebook already handled via its canonical ID filename in Loop 1
+    if (handledLocalIds.has(incoming.id)) {
+      if (remote.name !== cloudNotebookFileName(incoming.id)) {
+        await deleteWebDavFile(config, remote.name, fetchImpl);
+      }
+      continue;
+    }
 
     // Respect deletion tombstones on remote-only files (delete from server, do not resurrect!)
     const tombTs = mergedTombstones[incoming.id];
@@ -803,13 +903,16 @@ export async function syncAllWithWebDav(
     const existing = localById.get(incoming.id);
 
     if (!existing) {
-      const restored = await restoreAnyPackage(fetched.pkg);
+      const { notebook: restored, hasMissingAssets } = await restoreAnyPackage(fetched.pkg);
       importedById.set(restored.id, restored);
-      syncState[restored.id] = {
-        ...(effectiveEtag ? { etag: effectiveEtag } : {}),
-        contentHash: remoteHash,
-        fileName: remote.name,
-      };
+      handledLocalIds.add(restored.id);
+      if (!hasMissingAssets) {
+        syncState[restored.id] = {
+          ...(effectiveEtag ? { etag: effectiveEtag } : {}),
+          contentHash: remoteHash,
+          fileName: remote.name,
+        };
+      }
       downloaded++;
     } else if (computeNotebookContentHash(existing) === remoteHash) {
       syncState[existing.id] = {

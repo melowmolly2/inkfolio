@@ -457,4 +457,83 @@ describe('testWebDavConnection', () => {
       'nb-del-remote': now - 2000,
     });
   });
+
+  it('fetches and compares contentHash instead of blind PUT when server omits ETag', async () => {
+    const cfg: WebDavConfig = { ...baseCfg, remotePath: '/InkFolio-noetag' };
+    const nbBase: Notebook = {
+      id: 'nb-noetag-1',
+      title: 'Shared Note',
+      folderId: null,
+      tags: [],
+      coverColor: '#2563eb',
+      defaultTemplate: 'blank',
+      defaultPageSize: 'a4',
+      starred: false,
+      createdAt: 1000,
+      updatedAt: 2000,
+      pages: [
+        {
+          id: 'p1',
+          width: 794,
+          height: 1123,
+          template: 'blank',
+          lineSpacing: 28,
+          strokes: [],
+          textBlocks: [],
+          imageBlocks: [],
+        },
+      ],
+    };
+
+    // 1. First sync uploads nbBase; server returns no ETag
+    const seedFetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      if (method === 'MKCOL') return new Response(null, { status: 405 });
+      if (method === 'PROPFIND') {
+        return new Response(
+          `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"></d:multistatus>`,
+          { status: 207 }
+        );
+      }
+      if (method === 'PUT') return new Response(null, { status: 201 });
+      return new Response('Not Found', { status: 404 });
+    }) as unknown as typeof fetch;
+    await syncAllWithWebDav(cfg, [nbBase], { fetchImpl: seedFetch });
+
+    // 2. Both local and remote changed; server still returns NO ETag in PROPFIND
+    const nbLocalEdited: Notebook = { ...structuredClone(nbBase), title: 'Local Edit', updatedAt: 5000 };
+    const nbRemoteEdited: Notebook = { ...structuredClone(nbBase), title: 'Remote Edit', updatedAt: 4000 };
+    const putCount = { n: 0 };
+
+    const conflictFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (method === 'MKCOL') return new Response(null, { status: 405 });
+      if (method === 'PROPFIND') {
+        return new Response(
+          `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:">
+            <d:response><d:href>/dav/InkFolio-noetag/nb-noetag-1.inkfolio.json</d:href><d:propstat><d:prop><d:resourcetype/></d:prop></d:propstat></d:response>
+          </d:multistatus>`,
+          { status: 207 }
+        );
+      }
+      if (method === 'GET' && url.endsWith('/nb-noetag-1.inkfolio.json')) {
+        return new Response(
+          JSON.stringify({ format: 'inkfolio-v1', exportedAt: 4000, notebook: nbRemoteEdited, assets: [] }),
+          { status: 200 }
+        );
+      }
+      if (method === 'PUT') {
+        putCount.n += 1;
+        return new Response(null, { status: 204 });
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const r = await syncAllWithWebDav(cfg, [nbLocalEdited], { fetchImpl: conflictFetch });
+    expect(putCount.n).toBe(0);
+    expect(r.downloaded).toBe(1);
+    expect(r.importedNotebooks.some((n) => n.id === 'nb-noetag-1' && n.title === 'Remote Edit')).toBe(true);
+    expect(r.importedNotebooks.some((n) => n.id.startsWith('nb-conflict-') && n.title.includes('Local Edit'))).toBe(true);
+  });
 });

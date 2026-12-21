@@ -17,8 +17,10 @@ vi.mock('../db', () => ({
 }));
 
 import {
+  areTombstoneMapsEqual,
   cloudNotebookFileName,
   computeBlobSha256,
+  computeNotebookContentHash,
   getLocalServerSyncStatus,
   hasDivergedNotebookContent,
   mergeTombstones,
@@ -376,5 +378,32 @@ describe('localSync storage & Obsidian serialization', () => {
       'nb-a': now - 1000,
       'nb-b': now - 2000,
     });
+  });
+
+  it('computeNotebookContentHash detects lineSpacing, starred, coverColor, and bookmarked changes', () => {
+    const base = makeSampleNotebook();
+    const baseHash = computeNotebookContentHash(base);
+
+    const changedSpacing = structuredClone(base);
+    changedSpacing.pages[0].lineSpacing = 42;
+    expect(computeNotebookContentHash(changedSpacing)).not.toBe(baseHash);
+
+    const changedStarred = structuredClone(base);
+    changedStarred.starred = true;
+    expect(computeNotebookContentHash(changedStarred)).not.toBe(baseHash);
+
+    const changedCover = structuredClone(base);
+    changedCover.coverColor = '#ef4444';
+    expect(computeNotebookContentHash(changedCover)).not.toBe(baseHash);
+
+    const changedBookmark = structuredClone(base);
+    changedBookmark.pages[0].bookmarked = true;
+    expect(computeNotebookContentHash(changedBookmark)).not.toBe(baseHash);
+  });
+
+  it('areTombstoneMapsEqual compares entries independent of key insertion order', () => {
+    expect(areTombstoneMapsEqual({ a: 100, b: 200 }, { b: 200, a: 100 })).toBe(true);
+    expect(areTombstoneMapsEqual({ a: 100, b: 200 }, { a: 100, b: 201 })).toBe(false);
+    expect(areTombstoneMapsEqual({ a: 100 }, { a: 100, b: 200 })).toBe(false);
   });
 });

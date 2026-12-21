@@ -790,4 +790,90 @@ describe('useAppStore', () => {
     expect(preserved).toBeDefined();
     expect(after.activeNotebookId).toBe(preserved!.id);
   });
+
+  it('mergeSyncedNotebooks does not resurrect notebooks deleted mid-sync and resets invalid activePageId', async () => {
+    const { computeNotebookContentHash } = await import('../../storage/localSync');
+    const store = useAppStore.getState();
+
+    store.createNotebook({
+      title: 'Deleted Mid-Sync',
+      folderId: null,
+      coverColor: '#111827',
+      template: 'blank',
+      pageSize: 'a4',
+    });
+    const deletedMidSyncId = useAppStore.getState().activeNotebookId!;
+    const deletedMidSyncNb = useAppStore.getState().notebooks.find((n) => n.id === deletedMidSyncId)!;
+
+    store.createNotebook({
+      title: 'Active Updated Remote',
+      folderId: null,
+      coverColor: '#2563eb',
+      template: 'ruled',
+      pageSize: 'a4',
+    });
+    const activeId = useAppStore.getState().activeNotebookId!;
+    const activeNb = useAppStore.getState().notebooks.find((n) => n.id === activeId)!;
+    store.addPage();
+    const secondPageId = useAppStore.getState().activePageId!;
+
+    const snapHashes = {
+      [deletedMidSyncId]: computeNotebookContentHash(deletedMidSyncNb),
+      [activeId]: computeNotebookContentHash(activeNb),
+    };
+
+    // User deletes deletedMidSyncId while sync is in flight
+    store.deleteNotebook(deletedMidSyncId);
+
+    // Sync returns both notebooks, with activeNb having only a brand new page ID
+    const remoteActive: Notebook = {
+      ...structuredClone(activeNb),
+      updatedAt: activeNb.updatedAt + 5000,
+      pages: [{ ...structuredClone(activeNb.pages[0]), id: 'remote-page-1' }],
+    };
+    store.mergeSyncedNotebooks([deletedMidSyncNb, remoteActive], snapHashes);
+
+    const after = useAppStore.getState();
+    expect(after.notebooks.find((n) => n.id === deletedMidSyncId)).toBeUndefined();
+    expect(secondPageId).not.toBe('remote-page-1');
+    expect(after.activePageId).toBe('remote-page-1');
+    expect(after.selection).toBeNull();
+  });
+
+  it('setPageTemplate preserves spacing within scale family, defaults blank to medium, and scales custom values across families', () => {
+    const store = useAppStore.getState();
+    store.createNotebook({
+      title: 'Template Spacing Test',
+      folderId: null,
+      coverColor: '#2563eb',
+      template: 'blank',
+      pageSize: 'a4',
+    });
+    const pageId = useAppStore.getState().activePageId!;
+    const getPage = () =>
+      useAppStore.getState().notebooks.find((n) => n.id === useAppStore.getState().activeNotebookId)!
+        .pages.find((p) => p.id === pageId)!;
+
+    // Leaving blank -> medium (32px for ruled)
+    store.setPageTemplate(pageId, 'ruled');
+    expect(getPage().lineSpacing).toBe(32);
+
+    // Custom spacing 40px preserved between ruled <-> cornell
+    store.setPageLineSpacing(pageId, 40);
+    store.setPageTemplate(pageId, 'cornell');
+    expect(getPage().lineSpacing).toBe(40);
+
+    // Custom spacing 40px scales proportionally when switching cornell -> grid (40 * 28/32 = 35)
+    store.setPageTemplate(pageId, 'grid');
+    expect(getPage().lineSpacing).toBe(35);
+
+    // Slider drag with 1 snapshot collapses multiple updates into a single undo step
+    store.recordHistorySnapshot();
+    store.setPageLineSpacing(pageId, 44, false);
+    store.setPageLineSpacing(pageId, 48, false);
+    store.setPageLineSpacing(pageId, 52, false);
+    expect(getPage().lineSpacing).toBe(52);
+    store.undo();
+    expect(getPage().lineSpacing).toBe(35);
+  });
 });

@@ -353,6 +353,8 @@ function ImageBlockOverlay({
   );
 }
 
+let globalLastPenTime = 0;
+
 export const PageCanvas = memo(function PageCanvas({
   page,
   pageIndex,
@@ -1130,6 +1132,8 @@ export const PageCanvas = memo(function PageCanvas({
 
     const cfg = toolConfigs[d.tool];
     if (d.snappedShape) {
+      predictedPathRef.current?.setAttribute('d', '');
+      if (predictedSvgRef.current) predictedSvgRef.current.style.display = 'none';
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       liveDrawnCountRef.current = 0;
       ctx.save();
@@ -1439,6 +1443,9 @@ export const PageCanvas = memo(function PageCanvas({
             predEl.setAttribute('stroke-width', width.toFixed(2));
             predEl.setAttribute('stroke-opacity', alpha.toFixed(2));
             predSvg.style.display = 'block';
+          } else {
+            predEl.setAttribute('d', '');
+            predSvg.style.display = 'none';
           }
         }
       } else if (d.mode === 'draw' || d.mode === 'lasso') {
@@ -1499,7 +1506,9 @@ export const PageCanvas = memo(function PageCanvas({
 
   const handlePointerEnter = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (e.pointerType === 'pen') {
-      lastPenTimeRef.current = performance.now();
+      const now = performance.now();
+      lastPenTimeRef.current = now;
+      globalLastPenTime = now;
       if (!stylusMarkedRef.current) {
         stylusMarkedRef.current = true;
         markStylusDetected();
@@ -1512,22 +1521,21 @@ export const PageCanvas = memo(function PageCanvas({
     if (!canvas) return;
 
     if (e.pointerType === 'pen') {
-      lastPenTimeRef.current = performance.now();
+      const now = performance.now();
+      lastPenTimeRef.current = now;
+      globalLastPenTime = now;
       if (!stylusMarkedRef.current) {
         stylusMarkedRef.current = true;
         markStylusDetected();
       }
     }
 
-    // Dismiss any pending action toast (e.g. scratch-out Undo) once the user starts a new interaction
-    if (useAppStore.getState().toast?.action) {
-      useAppStore.getState().dismissToast();
-    }
-
     // Palm rejection: pen draws with touchAction: 'none'; fingers scroll/pinch smoothly unless pen is active/nearby or palm-sized contact
     if (palmRejection && e.pointerType === 'touch' && activeTool !== 'pan') {
-      const isPalmContact = stylusMarkedRef.current && (e.width >= 48 || e.height >= 48);
-      if (isPalmContact || drawingRef.current.active || performance.now() - lastPenTimeRef.current < 500) {
+      const stylusKnown = stylusMarkedRef.current || useAppStore.getState().stylusDetected;
+      const isPalmContact = stylusKnown && (e.width >= 48 || e.height >= 48);
+      const lastPen = Math.max(lastPenTimeRef.current, globalLastPenTime);
+      if (isPalmContact || drawingRef.current.active || performance.now() - lastPen < 500) {
         return;
       }
       touchPointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -1538,6 +1546,11 @@ export const PageCanvas = memo(function PageCanvas({
         pinchDistRef.current = null;
       }
       return;
+    }
+
+    // Dismiss any pending action toast (e.g. scratch-out Undo) once the user starts a real interaction
+    if (useAppStore.getState().toast?.action) {
+      useAppStore.getState().dismissToast();
     }
 
     if (e.button !== 0 && e.button !== 5 && e.pointerType !== 'pen') return;
@@ -1656,7 +1669,9 @@ export const PageCanvas = memo(function PageCanvas({
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (e.pointerType === 'pen') {
-      lastPenTimeRef.current = performance.now();
+      const now = performance.now();
+      lastPenTimeRef.current = now;
+      globalLastPenTime = now;
       if (!stylusMarkedRef.current) {
         stylusMarkedRef.current = true;
         markStylusDetected();
@@ -1666,10 +1681,12 @@ export const PageCanvas = memo(function PageCanvas({
     if (palmRejection && e.pointerType === 'touch' && activeTool !== 'pan') {
       const prev = touchPointersRef.current.get(e.pointerId);
       if (!prev) return;
+      const stylusKnown = stylusMarkedRef.current || useAppStore.getState().stylusDetected;
+      const lastPen = Math.max(lastPenTimeRef.current, globalLastPenTime);
       if (
-        (stylusMarkedRef.current && (e.width >= 48 || e.height >= 48)) ||
+        (stylusKnown && (e.width >= 48 || e.height >= 48)) ||
         drawingRef.current.active ||
-        performance.now() - lastPenTimeRef.current < 500
+        performance.now() - lastPen < 500
       ) {
         touchPointersRef.current.clear();
         pinchDistRef.current = null;
@@ -2235,8 +2252,8 @@ export const PageCanvas = memo(function PageCanvas({
   return (
     <div className="group/page relative flex flex-col items-center">
       {/* Subtle Page Header Controls */}
-      <div className="mb-1.5 flex w-full items-center justify-between px-1 text-[11px] text-zinc-500 dark:text-zinc-400">
-        <div className="flex items-center gap-2">
+      <div className="mb-1.5 flex w-full flex-wrap items-center justify-between gap-y-1 px-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+        <div className="flex flex-wrap items-center gap-2">
           <span className="font-medium">
             {t('page.of', { current: pageIndex + 1, total: totalPages })}
           </span>
