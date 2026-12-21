@@ -105,6 +105,14 @@ function toLogicalPoint(
   zoom: number,
   pressureEnabled: boolean
 ): StrokePoint {
+  const epochMs =
+    typeof e.timeStamp === 'number' && e.timeStamp > 0
+      ? e.timeStamp < 1e12 &&
+        typeof performance !== 'undefined' &&
+        typeof performance.timeOrigin === 'number'
+        ? Math.round(performance.timeOrigin + e.timeStamp)
+        : e.timeStamp
+      : Date.now();
   return {
     x: (e.clientX - rect.left) / zoom,
     y: (e.clientY - rect.top) / zoom,
@@ -115,7 +123,7 @@ function toLogicalPoint(
         : 0.5,
     tiltX: e.tiltX || 0,
     tiltY: e.tiltY || 0,
-    t: e.timeStamp || Date.now(),
+    t: epochMs,
   };
 }
 
@@ -614,6 +622,10 @@ export const PageCanvas = memo(function PageCanvas({
           if (!entry.isIntersecting) {
             committedStateRef.current = null;
             activeCtxRef.current = null;
+            if (drawingRef.current.active) {
+              drawingRef.current.active = false;
+              setPointerDrawingActive(false);
+            }
           }
           setIsVisible(entry.isIntersecting);
         }
@@ -1490,7 +1502,7 @@ export const PageCanvas = memo(function PageCanvas({
     return () => {
       canvas.removeEventListener('pointerrawupdate', onRawUpdate);
     };
-  }, [isVisible]);
+  }, [isVisible, canvasEpoch]);
 
   useEffect(() => {
     return () => {

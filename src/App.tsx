@@ -162,6 +162,11 @@ export function App() {
   }, [init]);
 
   // Background cloud auto-sync (GitHub & WebDAV) when enabled in Cloud Sync settings
+  const tRef = useRef(t);
+  useEffect(() => {
+    tRef.current = t;
+  }, [t]);
+
   useEffect(() => {
     if (!initialized || typeof window === 'undefined') return;
 
@@ -169,10 +174,11 @@ export function App() {
     const timers: number[] = [];
     const lastRunAt: Record<'github' | 'webdav', number> = { github: 0, webdav: 0 };
     const didStartupRun: Record<'github' | 'webdav', boolean> = { github: false, webdav: false };
+    const inFlight: Record<'github' | 'webdav', boolean> = { github: false, webdav: false };
     const RESUME_COOLDOWN_MS = 60_000;
 
     const runAutoSync = async (provider: 'github' | 'webdav', reason: 'startup' | 'interval' | 'resume') => {
-      if (cancelled) return;
+      if (cancelled || inFlight[provider]) return;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       if (reason === 'interval' && typeof document !== 'undefined' && document.visibilityState === 'hidden') {
         return;
@@ -187,6 +193,7 @@ export function App() {
       if (provider === 'github' && (!ghCfg?.autoSync || !ghCfg.repo.trim() || !ghCfg.token.trim())) return;
       if (provider === 'webdav' && (!wdCfg?.autoSync || !wdCfg.serverUrl.trim())) return;
 
+      inFlight[provider] = true;
       lastRunAt[provider] = now;
       const state = useAppStore.getState();
       const currentNotebooks = state.notebooks;
@@ -208,7 +215,10 @@ export function App() {
             .mergeSyncedNotebooks(result.importedNotebooks, snapshotHashes, result.deletedNotebookIds);
         }
         if (result.uploaded > 0 || result.downloaded > 0 || result.warnings.length > 0) {
-          const msg = t('cloud.autoSyncToast', { up: result.uploaded, down: result.downloaded });
+          const msg = tRef.current('cloud.autoSyncToast', {
+            up: result.uploaded,
+            down: result.downloaded,
+          });
           useAppStore
             .getState()
             .showToast(
@@ -218,6 +228,8 @@ export function App() {
       } catch (err) {
         // Keep background auto-sync quiet on transient offline/mutex errors
         console.warn(`[InkFolio auto-sync:${provider}]`, err);
+      } finally {
+        inFlight[provider] = false;
       }
     };
 
@@ -279,7 +291,7 @@ export function App() {
       window.removeEventListener('online', handleResume);
       document.removeEventListener('visibilitychange', handleResume);
     };
-  }, [initialized, t]);
+  }, [initialized]);
 
   useEffect(() => {
     if (!followSystemTheme || typeof window === 'undefined' || typeof window.matchMedia !== 'function') {

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Copy, Function as FunctionIcon, MagicWand, Plus, TextAa, X } from '@phosphor-icons/react';
 import {
   OCR_PROVIDER_PRESETS,
@@ -57,6 +57,14 @@ function OcrModalContent() {
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [resultText, setResultText] = useState(activePage?.ocrText ?? '');
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const updateConfig = (patch: Partial<OcrConfig>) => {
     const next = { ...config, ...patch };
@@ -80,16 +88,21 @@ function OcrModalContent() {
     try {
       saveOcrConfig(config);
       const output = await runHandwritingOcr(rendered.base64, config, mode, lang);
+      if (!mountedRef.current) return;
       setResultText(output);
     } catch (err) {
+      if (!mountedRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setRunning(false);
+      if (mountedRef.current) {
+        setRunning(false);
+      }
     }
   };
 
   const handleInsertBlock = () => {
     if (!activePage || !resultText.trim()) return;
+    const trimmed = resultText.trim();
     const x = rendered ? Math.max(24, Math.min(activePage.width - 260, rendered.bbox.minX)) : 48;
     const y = rendered ? Math.max(24, Math.min(activePage.height - 120, rendered.bbox.maxY + 16)) : 48;
     addTextBlock(activePage.id, {
@@ -97,15 +110,20 @@ function OcrModalContent() {
       y,
       width: Math.min(460, Math.max(240, activePage.width - x - 32)),
       height: 80,
-      content: resultText.trim(),
+      content: trimmed,
       fontSize: 16,
       fontFamily: 'sans',
       color: '#18181b',
       bgColor: 'transparent',
     });
-    const combinedOcr = activePage.ocrText
-      ? `${activePage.ocrText}\n${resultText.trim()}`
-      : resultText.trim();
+    const existingOcr = activePage.ocrText?.trim() ?? '';
+    const combinedOcr = !existingOcr
+      ? trimmed
+      : trimmed.startsWith(existingOcr)
+        ? trimmed
+        : existingOcr.includes(trimmed)
+          ? existingOcr
+          : `${existingOcr}\n${trimmed}`;
     setPageOcrText(activePage.id, combinedOcr);
     showToast(t('ocr.insertedToast'));
     setOcrModalOpen(false);

@@ -377,6 +377,24 @@ export function hitTestStroke(stroke: Stroke, x: number, y: number, radius = 10)
         return true;
       }
     }
+    if (s.kind === 'arrow' && pts.length >= 2) {
+      const p1 = pts[pts.length - 2];
+      const p2 = pts[pts.length - 1];
+      const angle = Math.atan2(p2.y - p1.y, p2.x - p1.x);
+      const sw = Math.max(1.2, stroke.size * 0.72);
+      const headLen = Math.max(11, sw * 4.2);
+      const spread = Math.PI / 6.5;
+      const w1x = p2.x - headLen * Math.cos(angle - spread);
+      const w1y = p2.y - headLen * Math.sin(angle - spread);
+      const w2x = p2.x - headLen * Math.cos(angle + spread);
+      const w2y = p2.y - headLen * Math.sin(angle + spread);
+      if (
+        pointToSegmentDistSq(x, y, p2.x, p2.y, w1x, w1y) <= rSq ||
+        pointToSegmentDistSq(x, y, p2.x, p2.y, w2x, w2y) <= rSq
+      ) {
+        return true;
+      }
+    }
     return false;
   }
 
@@ -405,7 +423,8 @@ export function splitStrokeByEraser(
 ): Stroke[] | null {
   if (eraserPoints.length === 0) return null;
 
-  const pad = radius + stroke.size * 0.5;
+  const halfWidth = stroke.tool === 'highlighter' ? stroke.size * 1.55 : stroke.size * 0.5;
+  const pad = radius + halfWidth;
   let eMinX = Infinity;
   let eMinY = Infinity;
   let eMaxX = -Infinity;

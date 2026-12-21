@@ -172,6 +172,19 @@ export function TopBar({
   useEffect(() => {
     return () => {
       if (recordTimerRef.current !== null) window.clearInterval(recordTimerRef.current);
+      if (mediaRecorderRef.current) {
+        const rec = mediaRecorderRef.current;
+        rec.onstop = null;
+        if (rec.state !== 'inactive') {
+          try {
+            rec.stop();
+          } catch {
+            // Ignore stop race on unmount
+          }
+        }
+        rec.stream.getTracks().forEach((tr) => tr.stop());
+        mediaRecorderRef.current = null;
+      }
       if (audioElRef.current) {
         audioElRef.current.pause();
         audioElRef.current = null;
@@ -194,18 +207,19 @@ export function TopBar({
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       const recorder = new MediaRecorder(stream);
       recordChunksRef.current = [];
-      recordStartedAtRef.current = Date.now();
+      const startedAt = Date.now();
+      recordStartedAtRef.current = startedAt;
       const targetPageId = activePageId;
       recorder.ondataavailable = (ev) => {
         if (ev.data && ev.data.size > 0) recordChunksRef.current.push(ev.data);
       };
       recorder.onstop = () => {
         stream.getTracks().forEach((tr) => tr.stop());
-        const durationMs = Math.max(500, Date.now() - recordStartedAtRef.current);
+        const durationMs = Math.max(500, Date.now() - startedAt);
         const blob = new Blob(recordChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
         const assetId = `audio-${crypto.randomUUID()}`;
         const label = t('topbar.audioLabel', {
-          time: new Date(recordStartedAtRef.current).toLocaleTimeString(getLocaleCode(lang), {
+          time: new Date(startedAt).toLocaleTimeString(getLocaleCode(lang), {
             hour: '2-digit',
             minute: '2-digit',
           }),
@@ -215,16 +229,20 @@ export function TopBar({
           mimeType: blob.type || 'audio/webm',
           name: label,
           blob,
-          createdAt: recordStartedAtRef.current,
-        }).then(() => {
-          addAudioRecording(targetPageId, {
-            id: `rec-${crypto.randomUUID()}`,
-            assetId,
-            name: label,
-            startedAt: recordStartedAtRef.current,
-            durationMs,
+          createdAt: startedAt,
+        })
+          .then(() => {
+            addAudioRecording(targetPageId, {
+              id: `rec-${crypto.randomUUID()}`,
+              assetId,
+              name: label,
+              startedAt,
+              durationMs,
+            });
+          })
+          .catch(() => {
+            showToast(t('topbar.audioMicError'));
           });
-        });
       };
       mediaRecorderRef.current = recorder;
       recorder.start();
@@ -284,7 +302,10 @@ export function TopBar({
       setAudioPlaybackTime(null);
     };
     setPlayingRecId(recId);
-    void audio.play();
+    void audio.play().catch(() => {
+      setPlayingRecId(null);
+      setAudioPlaybackTime(null);
+    });
   };
 
   useEffect(() => {

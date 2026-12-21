@@ -299,4 +299,56 @@ describe('Security & Malformed Inputs / Edge Cases', () => {
     expect(name2).not.toContain('-nb-con');
     expect(notebookBaseName(baseNb)).toBe('giai-tich-a1b2c3d4');
   });
+
+  it('hitTestStroke detects arrow head wings and splitStrokeByEraser matches highlighter width', () => {
+    const arrowStroke: Stroke = {
+      id: 'arr-1',
+      tool: 'ballpoint',
+      color: '#18181b',
+      size: 4,
+      opacity: 1,
+      points: [],
+      shape: {
+        kind: 'arrow',
+        points: [
+          { x: 0, y: 100 },
+          { x: 100, y: 100 },
+        ],
+      },
+      bbox: computeShapeBBox(
+        {
+          kind: 'arrow',
+          points: [
+            { x: 0, y: 100 },
+            { x: 100, y: 100 },
+          ],
+        },
+        4
+      ),
+    };
+    // Wing tip is near (100 - headLen*cos(pi/6.5), 100 - headLen*sin(pi/6.5)) ~ (89, 94.5)
+    expect(hitTestStroke(arrowStroke, 90, 94.5, 2)).toBe(true);
+
+    // Highlighter with size=10 has visual half-width 15.5px; erasing at dy=16 with radius=4 should split it
+    const hlPts: StrokePoint[] = Array.from({ length: 11 }, (_, i) => ({
+      x: i * 20,
+      y: 100,
+      pressure: 0.5,
+      tiltX: 0,
+      tiltY: 0,
+      t: i * 10,
+    }));
+    const hlStroke: Stroke = {
+      id: 'hl-1',
+      tool: 'highlighter',
+      color: '#fde047',
+      size: 10,
+      opacity: 0.4,
+      points: hlPts,
+      bbox: computeBBox(hlPts, 20),
+    };
+    const split = splitStrokeByEraser(hlStroke, [{ x: 100, y: 116 }], 4);
+    expect(split).not.toBeNull();
+    expect(split!.length).toBe(2);
+  });
 });

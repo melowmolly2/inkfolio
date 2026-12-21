@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowsClockwise,
   CheckCircle,
@@ -55,6 +55,14 @@ function CloudSyncModalContent() {
   const [testing, setTesting] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string; warnings?: string[] } | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const switchTab = (next: CloudProviderTab) => {
     setTab(next);
@@ -79,25 +87,31 @@ function CloudSyncModalContent() {
   };
 
   const handleTest = async () => {
+    const activeTab = tab;
     setTesting(true);
     setStatusMsg(null);
     try {
-      if (tab === 'github') {
+      if (activeTab === 'github') {
         saveGitHubConfig(githubConfig);
         const res = await testGitHubConnection(githubConfig);
+        if (!mountedRef.current) return;
         setStatusMsg({ ok: res.ok, text: res.message });
       } else {
         saveWebDavConfig(webdavConfig);
         const res = await testWebDavConnection(webdavConfig);
+        if (!mountedRef.current) return;
         setStatusMsg({ ok: res.ok, text: res.message });
       }
     } catch (err) {
+      if (!mountedRef.current) return;
       setStatusMsg({
         ok: false,
         text: err instanceof Error ? err.message : String(err),
       });
     } finally {
-      setTesting(false);
+      if (mountedRef.current) {
+        setTesting(false);
+      }
     }
   };
 
@@ -181,7 +195,7 @@ function CloudSyncModalContent() {
           <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-zinc-100 p-1 dark:bg-zinc-800/80">
             <button
               type="button"
-              disabled={syncing}
+              disabled={syncing || testing}
               onClick={() => switchTab('github')}
               className={`flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-50 ${
                 tab === 'github'
@@ -194,7 +208,7 @@ function CloudSyncModalContent() {
             </button>
             <button
               type="button"
-              disabled={syncing}
+              disabled={syncing || testing}
               onClick={() => switchTab('webdav')}
               className={`flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-50 ${
                 tab === 'webdav'

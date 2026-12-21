@@ -113,18 +113,22 @@ export async function renderPageCompositeCanvas(
   ctx.restore();
 
   if (page.pdfAssetId && page.pdfPageIndex) {
-    const pdfCanvas = document.createElement('canvas');
-    pdfCanvas.width = canvas.width;
-    pdfCanvas.height = canvas.height;
-    await renderPdfPageToCanvas(
-      page.pdfAssetId,
-      page.pdfPageIndex,
-      pdfCanvas,
-      page.width,
-      scale,
-      () => false
-    );
-    ctx.drawImage(pdfCanvas, 0, 0);
+    try {
+      const pdfCanvas = document.createElement('canvas');
+      pdfCanvas.width = canvas.width;
+      pdfCanvas.height = canvas.height;
+      await renderPdfPageToCanvas(
+        page.pdfAssetId,
+        page.pdfPageIndex,
+        pdfCanvas,
+        page.width,
+        scale,
+        () => false
+      );
+      ctx.drawImage(pdfCanvas, 0, 0);
+    } catch {
+      // Skip PDF background if asset is missing or rendering fails
+    }
   }
 
   ctx.save();

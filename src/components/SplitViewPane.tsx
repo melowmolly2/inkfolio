@@ -79,7 +79,17 @@ const SplitPagePreview = memo(function SplitPagePreview({
         controller.abort();
       };
     }
-  }, [isVisible, page, themeId, zoom]);
+  }, [
+    isVisible,
+    page.height,
+    page.lineSpacing,
+    page.pdfAssetId,
+    page.pdfPageIndex,
+    page.template,
+    page.width,
+    themeId,
+    zoom,
+  ]);
 
   useEffect(() => {
     if (!isVisible) return;
