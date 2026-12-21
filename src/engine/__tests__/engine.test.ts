@@ -482,6 +482,86 @@ describe('InkFolio engine', () => {
       expect(isScratchOutGesture(pts(letterA), [existing]).triggered).toBe(false);
     });
 
+    it('does not erase when writing cursive "ao", "oa", or over-closed "o" next to existing letters', () => {
+      const prevLetterC: Stroke = {
+        ...existing,
+        id: 'prev-c',
+        points: pts([
+          [116, 92],
+          [104, 96],
+          [102, 108],
+          [114, 114],
+        ]),
+        bbox: computeBBox(
+          [
+            { x: 102, y: 92 },
+            { x: 116, y: 114 },
+          ],
+          6
+        ),
+      };
+
+      // Connected cursive "ao" written right next to / slightly brushing "c" (as in "cáo", "cao")
+      const cursiveAO: [number, number][] = [
+        [128, 94],
+        [118, 90],
+        [110, 98],
+        [112, 110],
+        [124, 114],
+        [130, 102],
+        [130, 92],
+        [131, 112],
+        [142, 110],
+        [152, 94],
+        [142, 90],
+        [136, 100],
+        [138, 112],
+        [150, 114],
+        [156, 102],
+        [150, 92],
+        [144, 96],
+      ];
+      expect(isScratchOutGesture(pts(cursiveAO), [prevLetterC, existing]).triggered).toBe(false);
+
+      // Connected cursive "oa" written right next to existing stroke (as in "loạn", "khoa", "hoa")
+      const cursiveOA: [number, number][] = [
+        [126, 92],
+        [114, 92],
+        [108, 102],
+        [114, 114],
+        [126, 112],
+        [130, 98],
+        [122, 92],
+        [138, 98],
+        [152, 94],
+        [142, 90],
+        [134, 100],
+        [136, 112],
+        [148, 114],
+        [154, 102],
+        [154, 92],
+        [156, 112],
+        [164, 114],
+      ];
+      expect(isScratchOutGesture(pts(cursiveOA), [prevLetterC, existing]).triggered).toBe(false);
+
+      // Over-closed single "o" (1.4 turns) written tightly next to existing stroke
+      const overClosedO: [number, number][] = [];
+      for (let i = 0; i <= 36; i++) {
+        const theta = -Math.PI * 0.2 - (i / 36) * Math.PI * 2.8;
+        overClosedO.push([125 + Math.cos(theta) * 14, 102 + Math.sin(theta) * 12]);
+      }
+      expect(isScratchOutGesture(pts(overClosedO), [prevLetterC, existing]).triggered).toBe(false);
+
+      // Intentional dense circular/spiral scratch-out (3+ loops over existing stroke) still triggers
+      const denseSpiral: [number, number][] = [];
+      for (let i = 0; i <= 72; i++) {
+        const theta = (i / 72) * Math.PI * 6.5;
+        denseSpiral.push([140 + Math.cos(theta) * 28, 102 + Math.sin(theta) * 14]);
+      }
+      expect(isScratchOutGesture(pts(denseSpiral), [existing]).triggered).toBe(true);
+    });
+
     it('does not erase when writing a connected Vietnamese cursive word ("mình" / "minimum") brushing an existing word', () => {
       const prevWord: Stroke = {
         ...existing,

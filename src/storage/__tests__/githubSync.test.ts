@@ -840,4 +840,120 @@ describe('githubSync', () => {
     expect(memAssets.get('img-bf-1')).toBeDefined();
     expect(memAssets.get('img-bf-1')?.blob.size).toBe(imgBytes.byteLength);
   });
+
+  it('preserves skippedRemote ref for oversized attachments, warns receiver, and lets receiver upload edits', async () => {
+    memAssets.clear();
+    const cfg: GitHubSyncConfig = { ...baseConfig, basePath: 'oversized-pdf' };
+    const fakeSha = 'c'.repeat(64);
+    const nbBase = makeNotebook('nb-big-1', 'Big PDF Note', 2000);
+    nbBase.pages[0].pdfAssetId = 'pdf-big-1';
+    const remotePkg = {
+      format: 'inkfolio-v2' as const,
+      exportedAt: 2000,
+      notebook: nbBase,
+      assetRefs: [
+        {
+          id: 'pdf-big-1',
+          sha256: fakeSha,
+          mimeType: 'application/pdf',
+          name: 'huge.pdf',
+          sizeBytes: 60 * 1024 * 1024,
+          createdAt: 1000,
+          ext: 'pdf',
+          remotePath: `assets/${fakeSha}.pdf`,
+          skippedRemote: true,
+        },
+      ],
+    };
+
+    // 1. Device B pulls the notebook with skippedRemote attachment
+    const pullFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (method === 'GET' && url.includes('/contents/oversized-pdf?ref=main')) {
+        return new Response(
+          JSON.stringify([
+            {
+              type: 'file',
+              name: 'nb-big-1.inkfolio.json',
+              path: 'oversized-pdf/nb-big-1.inkfolio.json',
+              sha: 'sha-v1',
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (method === 'GET' && url.includes('nb-big-1.inkfolio.json')) {
+        return new Response(
+          JSON.stringify({
+            type: 'file',
+            name: 'nb-big-1.inkfolio.json',
+            path: 'oversized-pdf/nb-big-1.inkfolio.json',
+            sha: 'sha-v1',
+            content: encodeUtf8ToBase64(JSON.stringify(remotePkg)),
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const r1 = await syncAllWithGitHub(cfg, [], pullFetch);
+    expect(r1.downloaded).toBe(1);
+    expect(r1.warnings.some((w) => w.includes('45 MB') && w.includes('huge.pdf'))).toBe(true);
+
+    // 2. Device B edits the notebook without having the 60 MB PDF locally, then syncs again
+    const nbEdited: Notebook = { ...structuredClone(nbBase), title: 'Big PDF Note (Annotated)', updatedAt: 5000 };
+    let uploadedPayload: { format?: string; assetRefs?: { id: string; skippedRemote?: boolean }[] } | null = null;
+    const pushFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (method === 'GET' && url.includes('/contents/oversized-pdf?ref=main')) {
+        return new Response(
+          JSON.stringify([
+            {
+              type: 'file',
+              name: 'nb-big-1.inkfolio.json',
+              path: 'oversized-pdf/nb-big-1.inkfolio.json',
+              sha: 'sha-v1',
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (method === 'GET' && url.includes('nb-big-1.inkfolio.json')) {
+        return new Response(
+          JSON.stringify({
+            type: 'file',
+            name: 'nb-big-1.inkfolio.json',
+            path: 'oversized-pdf/nb-big-1.inkfolio.json',
+            sha: 'sha-v1',
+            content: encodeUtf8ToBase64(JSON.stringify(remotePkg)),
+          }),
+          { status: 200 }
+        );
+      }
+      if (method === 'PUT' && url.includes('nb-big-1.inkfolio.json')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { content?: string };
+        if (body.content) {
+          const bin = atob(body.content);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          uploadedPayload = JSON.parse(new TextDecoder().decode(bytes)) as {
+            format?: string;
+            assetRefs?: { id: string; skippedRemote?: boolean }[];
+          };
+        }
+        return new Response(JSON.stringify({ content: { sha: 'sha-v2' } }), { status: 200 });
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const r2 = await syncAllWithGitHub(cfg, [nbEdited], pushFetch);
+    expect(r2.uploaded).toBe(1);
+    expect(r2.warnings).toHaveLength(0);
+    expect(uploadedPayload?.format).toBe('inkfolio-v2');
+    expect(uploadedPayload?.assetRefs?.[0]?.id).toBe('pdf-big-1');
+    expect(uploadedPayload?.assetRefs?.[0]?.skippedRemote).toBe(true);
+  });
 });

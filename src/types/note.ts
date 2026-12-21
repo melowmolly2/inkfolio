@@ -129,6 +129,7 @@ export interface AssetRecord {
   name: string;
   blob: Blob;
   createdAt: number;
+  sha256?: string;
 }
 
 export interface ToolConfig {

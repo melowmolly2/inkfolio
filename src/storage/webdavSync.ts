@@ -428,11 +428,17 @@ export async function uploadNotebookToWebDav(
   config: WebDavConfig,
   notebook: Notebook,
   fetchImpl: typeof fetch = fetch,
-  opts?: { fileName?: string; ifMatchEtag?: string; ifNoneMatch?: boolean; ensuredAssetsDir?: { done: boolean } }
+  opts?: {
+    fileName?: string;
+    ifMatchEtag?: string;
+    ifNoneMatch?: boolean;
+    ensuredAssetsDir?: { done: boolean };
+    preservedRefs?: ReadonlyMap<string, ExternalAssetRef>;
+  }
 ): Promise<{ etag?: string; missingLocalAssetIds?: string[] }> {
   const fileName = opts?.fileName ?? cloudNotebookFileName(notebook.id);
   const url = buildWebDavUrl(config.serverUrl, config.remotePath, fileName);
-  const { pkg, blobs, missingLocalAssetIds } = await serializeNotebookPackageV2(notebook);
+  const { pkg, blobs, missingLocalAssetIds } = await serializeNotebookPackageV2(notebook, opts?.preservedRefs);
   if (missingLocalAssetIds.length > 0) {
     return { missingLocalAssetIds };
   }
@@ -618,7 +624,14 @@ async function syncAllWithWebDavImpl(
     const url = buildWebDavUrl(config.serverUrl, config.remotePath, fileName);
     const res = await fetchImpl(url, { method: 'GET', headers: makeHeaders(config) });
     if (!res.ok) return null;
-    const pkg = (await res.json()) as unknown;
+    let pkg: unknown;
+    try {
+      const rawText = await res.text();
+      pkg = JSON.parse(rawText);
+    } catch {
+      warnings.push(`Bỏ qua tệp WebDAV hỏng hoặc không đúng định dạng JSON (${fileName}).`);
+      return null;
+    }
     if (!isAnySerializedPackage(pkg)) return null;
     const etag = res.headers?.get?.('etag') ?? undefined;
     return { pkg, ...(etag ? { etag } : {}) };
@@ -699,16 +712,42 @@ async function syncAllWithWebDavImpl(
   const uploadWithPreconditionRecovery = async (
     local: Notebook,
     fileName: string,
-    putOpts?: { ifMatchEtag?: string; ifNoneMatch?: boolean; legacyFileNameToDelete?: string }
+    putOpts?: {
+      ifMatchEtag?: string;
+      ifNoneMatch?: boolean;
+      legacyFileNameToDelete?: string;
+      preservedRefs?: ReadonlyMap<string, ExternalAssetRef>;
+      remoteSourceFileName?: string;
+    }
   ) => {
     const localHash = computeNotebookContentHash(local);
     try {
-      const putResult = await uploadNotebookToWebDav(config, local, fetchImpl, {
+      let preservedRefs = putOpts?.preservedRefs;
+      let putResult = await uploadNotebookToWebDav(config, local, fetchImpl, {
         fileName,
         ifMatchEtag: putOpts?.ifMatchEtag,
         ifNoneMatch: putOpts?.ifNoneMatch,
         ensuredAssetsDir,
+        preservedRefs,
       });
+      if (
+        putResult.missingLocalAssetIds &&
+        putResult.missingLocalAssetIds.length > 0 &&
+        !preservedRefs &&
+        putOpts?.remoteSourceFileName
+      ) {
+        const remoteForRefs = await fetchRemotePackage(putOpts.remoteSourceFileName);
+        if (remoteForRefs?.pkg.format === 'inkfolio-v2' && remoteForRefs.pkg.assetRefs.length > 0) {
+          preservedRefs = new Map(remoteForRefs.pkg.assetRefs.map((r) => [r.id, r]));
+          putResult = await uploadNotebookToWebDav(config, local, fetchImpl, {
+            fileName,
+            ifMatchEtag: putOpts?.ifMatchEtag,
+            ifNoneMatch: putOpts?.ifNoneMatch,
+            ensuredAssetsDir,
+            preservedRefs,
+          });
+        }
+      }
       if (putResult.missingLocalAssetIds && putResult.missingLocalAssetIds.length > 0) {
         warnings.push(
           `"${local.title}": chưa thể tải lên vì thiếu ${putResult.missingLocalAssetIds.length} tệp đính kèm trên máy (hãy đồng bộ lại để tải bù trước).`
@@ -830,8 +869,8 @@ async function syncAllWithWebDavImpl(
           local,
           idFileName,
           isLegacyRemote
-            ? { ifNoneMatch: true, legacyFileNameToDelete: remote.name }
-            : { ifMatchEtag: remote.etag }
+            ? { ifNoneMatch: true, legacyFileNameToDelete: remote.name, remoteSourceFileName: remote.name }
+            : { ifMatchEtag: remote.etag, remoteSourceFileName: targetFileName }
         );
       } else {
         skipped++;
@@ -886,12 +925,16 @@ async function syncAllWithWebDavImpl(
         }
         downloaded++;
       } else if (!remoteContentChanged && localChangedSinceSync) {
+        const preservedRefs =
+          fetched.pkg.format === 'inkfolio-v2' && fetched.pkg.assetRefs.length > 0
+            ? new Map(fetched.pkg.assetRefs.map((r) => [r.id, r]))
+            : undefined;
         await uploadWithPreconditionRecovery(
           local,
           idFileName,
           isLegacyRemote
-            ? { ifNoneMatch: true, legacyFileNameToDelete: remote.name }
-            : { ifMatchEtag: effectiveEtag }
+            ? { ifNoneMatch: true, legacyFileNameToDelete: remote.name, preservedRefs }
+            : { ifMatchEtag: effectiveEtag, preservedRefs }
         );
       } else {
         skipped++;

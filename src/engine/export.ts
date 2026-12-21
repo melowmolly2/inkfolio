@@ -786,19 +786,19 @@ export async function buildNotebookPdfBytes(
           pdfPage.drawLine({
             start: { x: 28 * sx, y: pdfH - topBand * sy },
             end: { x: (page.width - 28) * sx, y: pdfH - topBand * sy },
-            thickness: 1.0,
+            thickness: 1.4,
             color: cornellRgb,
           });
           pdfPage.drawLine({
             start: { x: cueX * sx, y: pdfH - topBand * sy },
             end: { x: cueX * sx, y: pdfH - summaryY * sy },
-            thickness: 1.0,
+            thickness: 1.4,
             color: cornellRgb,
           });
           pdfPage.drawLine({
             start: { x: 28 * sx, y: pdfH - summaryY * sy },
             end: { x: (page.width - 28) * sx, y: pdfH - summaryY * sy },
-            thickness: 1.0,
+            thickness: 1.4,
             color: cornellRgb,
           });
         }

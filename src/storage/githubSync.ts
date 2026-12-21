@@ -662,11 +662,21 @@ async function syncAllWithGitHubImpl(
         { persistNotebook: false }
       );
       if (missingAssets.length > 0) {
-        warnings.push(
-          `"${notebook.title}": thiếu ${missingAssets.length} tệp đính kèm trên GitHub (${missingAssets.map((a) => a.name).join(', ')}).`
-        );
+        const skippedTooLarge = missingAssets.filter((a) => a.skippedRemote);
+        const genuinelyMissing = missingAssets.filter((a) => !a.skippedRemote);
+        if (skippedTooLarge.length > 0) {
+          warnings.push(
+            `"${notebook.title}": ${skippedTooLarge.length} tệp đính kèm vượt quá giới hạn 45 MB của GitHub nên chưa được đồng bộ (${skippedTooLarge.map((a) => a.name).join(', ')}).`
+          );
+        }
+        if (genuinelyMissing.length > 0) {
+          warnings.push(
+            `"${notebook.title}": thiếu ${genuinelyMissing.length} tệp đính kèm trên GitHub (${genuinelyMissing.map((a) => a.name).join(', ')}).`
+          );
+        }
+        return { notebook, hasMissingAssets: genuinelyMissing.length > 0 };
       }
-      return { notebook, hasMissingAssets: missingAssets.length > 0 };
+      return { notebook, hasMissingAssets: false };
     }
     const notebook = await restoreSerializedPackage(pkg, { persistNotebook: false });
     return { notebook, hasMissingAssets: false };
@@ -700,9 +710,36 @@ async function syncAllWithGitHubImpl(
     targetPath: string,
     sha: string | undefined,
     commitMsg: string,
-    legacyPathToDelete?: { path: string; sha: string }
+    legacyPathToDelete?: { path: string; sha: string },
+    uploadOpts?: {
+      preservedRefs?: ReadonlyMap<string, ExternalAssetRef>;
+      remoteEntryForRefs?: GitHubContentEntry;
+    }
   ) => {
-    const { pkg, blobs, missingLocalAssetIds } = await serializeNotebookPackageV2(localNb);
+    let preservedRefs = uploadOpts?.preservedRefs;
+    let serialized = await serializeNotebookPackageV2(localNb, preservedRefs);
+    if (serialized.missingLocalAssetIds.length > 0 && !preservedRefs && uploadOpts?.remoteEntryForRefs) {
+      const rawRemote = await fetchRemoteFileContent(
+        owner,
+        repo,
+        branch,
+        uploadOpts.remoteEntryForRefs,
+        config.token,
+        fetchImpl
+      );
+      if (rawRemote) {
+        try {
+          const parsedRemote = JSON.parse(rawRemote) as unknown;
+          if (isAnySerializedPackage(parsedRemote) && parsedRemote.format === 'inkfolio-v2') {
+            preservedRefs = new Map(parsedRemote.assetRefs.map((r) => [r.id, r]));
+            serialized = await serializeNotebookPackageV2(localNb, preservedRefs);
+          }
+        } catch {
+          // Ignore malformed remote JSON when attempting ref preservation
+        }
+      }
+    }
+    const { pkg, blobs, missingLocalAssetIds } = serialized;
     if (missingLocalAssetIds.length > 0) {
       warnings.push(
         `"${localNb.title}": chưa thể tải lên vì thiếu ${missingLocalAssetIds.length} tệp đính kèm trên máy (hãy đồng bộ lại để tải bù trước).`
@@ -712,18 +749,24 @@ async function syncAllWithGitHubImpl(
 
     // Upload content-addressed external assets first (single base64, skipped if SHA-256 already exists)
     if (pkg.assetRefs.length > 0) {
-      const existingAssets = await ensureExistingAssetsListed();
+      const hasUploadableBlobs = pkg.assetRefs.some((ref) => !ref.skippedRemote && blobs.has(ref.remotePath));
+      const existingAssets = hasUploadableBlobs ? await ensureExistingAssetsListed() : new Set<string>();
       const keptRefs: ExternalAssetRef[] = [];
       for (const ref of pkg.assetRefs) {
+        if (ref.skippedRemote) {
+          keptRefs.push(ref);
+          continue;
+        }
         if (ref.sizeBytes > GITHUB_MAX_EXTERNAL_ASSET_BYTES) {
           const mb = (ref.sizeBytes / (1024 * 1024)).toFixed(1);
           warnings.push(`"${localNb.title}": bỏ qua tệp "${ref.name}" (${mb} MB > 45 MB giới hạn GitHub API).`);
+          keptRefs.push({ ...ref, skippedRemote: true });
           continue;
         }
-        const assetFileName = `${ref.sha256}.${ref.ext}`;
-        if (!existingAssets.has(assetFileName)) {
-          const blob = blobs.get(ref.remotePath);
-          if (blob) {
+        const blob = blobs.get(ref.remotePath);
+        if (blob) {
+          const assetFileName = `${ref.sha256}.${ref.ext}`;
+          if (!existingAssets.has(assetFileName)) {
             const b64 = await blobToBase64(blob);
             const fullAssetPath = basePath ? `${basePath}/${ref.remotePath}` : ref.remotePath;
             await putGitHubBinaryAsset(owner, repo, branch, fullAssetPath, b64, config.token, fetchImpl);
@@ -884,7 +927,8 @@ async function syncAllWithGitHubImpl(
             canonicalPath,
             isLegacy ? undefined : entry.sha,
             `sync(inkfolio): update ${knownLocal.title}`,
-            isLegacy ? { path: entry.path, sha: entry.sha } : undefined
+            isLegacy ? { path: entry.path, sha: entry.sha } : undefined,
+            { remoteEntryForRefs: entry }
           );
         }
         continue;
@@ -1003,12 +1047,17 @@ async function syncAllWithGitHubImpl(
           ? `${basePath}/${cloudNotebookFileName(localNb.id)}`
           : cloudNotebookFileName(localNb.id);
         const isLegacy = entry.path !== canonicalPath;
+        const preservedRefs =
+          pkg.format === 'inkfolio-v2' && pkg.assetRefs.length > 0
+            ? new Map(pkg.assetRefs.map((r) => [r.id, r]))
+            : undefined;
         await uploadWithConflictRecovery(
           localNb,
           canonicalPath,
           isLegacy ? undefined : entry.sha,
           `sync(inkfolio): update ${localNb.title}`,
-          isLegacy ? { path: entry.path, sha: entry.sha } : undefined
+          isLegacy ? { path: entry.path, sha: entry.sha } : undefined,
+          { preservedRefs }
         );
       } else {
         // Both sides diverged since last sync — never silently overwrite

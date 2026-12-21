@@ -655,4 +655,63 @@ describe('testWebDavConnection', () => {
     expect(r.uploaded).toBe(1);
     expect(r.warnings.some((w) => w.includes('Missing Asset Note'))).toBe(true);
   });
+
+  it('skips corrupt remote JSON files with a warning instead of aborting the entire sync', async () => {
+    memAssets.clear();
+    const cfg: WebDavConfig = { ...baseCfg, remotePath: '/InkFolio-corrupt-json' };
+    const nbHealthy: Notebook = {
+      id: 'nb-good-1',
+      title: 'Healthy Remote Note',
+      folderId: null,
+      tags: [],
+      coverColor: '#2563eb',
+      defaultTemplate: 'blank',
+      defaultPageSize: 'a4',
+      starred: false,
+      createdAt: 1000,
+      updatedAt: 2000,
+      pages: [
+        {
+          id: 'p1',
+          width: 794,
+          height: 1123,
+          template: 'blank',
+          lineSpacing: 28,
+          strokes: [],
+          textBlocks: [],
+          imageBlocks: [],
+        },
+      ],
+    };
+
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (method === 'MKCOL') return new Response(null, { status: 405 });
+      if (method === 'PROPFIND') {
+        return new Response(
+          `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:">
+            <d:response><d:href>/dav/InkFolio-corrupt-json/nb-corrupt.inkfolio.json</d:href><d:propstat><d:prop><d:resourcetype/></d:prop></d:propstat></d:response>
+            <d:response><d:href>/dav/InkFolio-corrupt-json/nb-good-1.inkfolio.json</d:href><d:propstat><d:prop><d:resourcetype/></d:prop></d:propstat></d:response>
+          </d:multistatus>`,
+          { status: 207 }
+        );
+      }
+      if (method === 'GET' && url.endsWith('/nb-corrupt.inkfolio.json')) {
+        return new Response('{ truncated json', { status: 200 });
+      }
+      if (method === 'GET' && url.endsWith('/nb-good-1.inkfolio.json')) {
+        return new Response(
+          JSON.stringify({ format: 'inkfolio-v1', exportedAt: 2000, notebook: nbHealthy, assets: [] }),
+          { status: 200 }
+        );
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const r = await syncAllWithWebDav(cfg, [], { fetchImpl: mockFetch });
+    expect(r.downloaded).toBe(1);
+    expect(r.importedNotebooks.some((n) => n.id === 'nb-good-1')).toBe(true);
+    expect(r.warnings.some((w) => w.includes('nb-corrupt.inkfolio.json'))).toBe(true);
+  });
 });

@@ -339,6 +339,9 @@ export function FloatingToolbar() {
                       onPointerUp={() => {
                         sliderSnapshotTakenRef.current = false;
                       }}
+                      onPointerCancel={() => {
+                        sliderSnapshotTakenRef.current = false;
+                      }}
                       onKeyUp={() => {
                         sliderSnapshotTakenRef.current = false;
                       }}

@@ -256,8 +256,11 @@ export interface ScratchOutResult {
   erasedIds: string[];
 }
 
-function analyzeAxis(values: number[], invZoom = 1): { span: number; reversals: number } {
-  if (values.length < 3) return { span: 0, reversals: 0 };
+function analyzeAxis(
+  values: number[],
+  invZoom = 1
+): { span: number; reversals: number; wideSwings: number } {
+  if (values.length < 3) return { span: 0, reversals: 0, wideSwings: 0 };
   let minVal = Infinity;
   let maxVal = -Infinity;
   for (const v of values) {
@@ -265,12 +268,13 @@ function analyzeAxis(values: number[], invZoom = 1): { span: number; reversals: 
     if (v > maxVal) maxVal = v;
   }
   const span = maxVal - minVal;
-  if (span < 6 * invZoom) return { span, reversals: 0 };
+  if (span < 6 * invZoom) return { span, reversals: 0, wideSwings: 0 };
   const minSwing = Math.max(5 * invZoom, span * 0.14);
 
   let dir = 0;
   let extreme = values[0];
   let reversals = 0;
+  const extrema: number[] = [values[0]];
 
   for (let i = 1; i < values.length; i++) {
     const v = values[i];
@@ -286,6 +290,7 @@ function analyzeAxis(values: number[], invZoom = 1): { span: number; reversals: 
       if (v > extreme) {
         extreme = v;
       } else if (extreme - v >= minSwing) {
+        extrema.push(extreme);
         reversals++;
         dir = -1;
         extreme = v;
@@ -293,13 +298,30 @@ function analyzeAxis(values: number[], invZoom = 1): { span: number; reversals: 
     } else if (v < extreme) {
       extreme = v;
     } else if (v - extreme >= minSwing) {
+      extrema.push(extreme);
       reversals++;
       dir = 1;
       extreme = v;
     }
   }
 
-  return { span, reversals };
+  if (dir !== 0) {
+    extrema.push(extreme);
+  }
+  const lastVal = values[values.length - 1];
+  if (Math.abs(lastVal - extrema[extrema.length - 1]) >= minSwing) {
+    extrema.push(lastVal);
+  }
+
+  const wideThresh = span * 0.55;
+  let wideSwings = 0;
+  for (let i = 1; i < extrema.length; i++) {
+    if (Math.abs(extrema[i] - extrema[i - 1]) >= wideThresh) {
+      wideSwings++;
+    }
+  }
+
+  return { span, reversals, wideSwings };
 }
 
 /**
@@ -477,17 +499,30 @@ export function isScratchOutGesture(
     : minorAxis.reversals;
 
   // Short sharp vertical zig-zags (\/\/\/ across a short word < 140px) have majorAxis.reversals === 0
-  // but strong minorAxis reversals + sharp V-corners + high fold ratio (unlike smooth cursive "m").
+  // but strong minorAxis reversals + sharp V-corners + high fold ratio (unlike smooth cursive "m" or looped "ao"/"oa").
   // Kept separate from isClassicScribble so it must also satisfy span-coverage checks below.
   const isShortSharpZigZag =
+    majorAxis.reversals <= 1 &&
     foldRatio >= 1.75 &&
     minorAxis.reversals >= 4 &&
     minorAxis.span >= 20 * invZoom &&
     sharpCorners >= 3;
 
+  // Reject progressive 2D looped cursive pairs (e.g. "ao", "oa", "oo", "aa", "cao") or over-closed
+  // ovals ("o", "a") that oscillate in both axes side-by-side instead of sweeping back-and-forth
+  // across the full stroke span.
+  const primaryWideSwings = allowAxisSwap
+    ? Math.max(majorAxis.wideSwings, minorAxis.wideSwings)
+    : majorAxis.wideSwings;
+  const isSmoothLoopedHandwriting =
+    secondaryReversals >= 2 &&
+    ((sharpCorners <= 4 && primaryWideSwings < 3 && primaryReversals <= 6) ||
+      (sharpCorners <= 1 && primaryReversals <= 4));
+
   // Require stronger evidence for 3-reversal strokes so looped single letters (a, d, g, o, 8)
   // written directly on top of existing strokes don't trigger accidental erasure
   const isClassicScribble =
+    !isSmoothLoopedHandwriting &&
     foldRatio >= 2.0 &&
     (primaryReversals >= 4 ||
       (primaryReversals === 3 && (sharpCorners >= 2 || secondaryReversals === 0)));

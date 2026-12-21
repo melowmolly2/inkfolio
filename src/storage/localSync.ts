@@ -36,6 +36,7 @@ export interface ExternalAssetRef {
   createdAt: number;
   ext: string;
   remotePath: string; // e.g. "assets/<sha256>.pdf"
+  skippedRemote?: boolean;
 }
 
 export interface SerializedNotebookPackageV2 {
@@ -298,6 +299,27 @@ export async function computeBlobSha256(blob: Blob): Promise<string> {
   return sha256PureJs(new Uint8Array(buffer));
 }
 
+const assetSha256Cache = new Map<string, { size: number; sha256: string }>();
+
+async function getOrComputeAssetSha256(record: AssetRecord): Promise<string> {
+  if (record.sha256 && /^[0-9a-f]{64}$/i.test(record.sha256)) {
+    assetSha256Cache.set(record.id, { size: record.blob.size, sha256: record.sha256 });
+    return record.sha256;
+  }
+  const cached = assetSha256Cache.get(record.id);
+  if (cached && cached.size === record.blob.size) {
+    return cached.sha256;
+  }
+  const sha256 = await computeBlobSha256(record.blob);
+  assetSha256Cache.set(record.id, { size: record.blob.size, sha256 });
+  try {
+    await saveAsset({ ...record, sha256 });
+  } catch {
+    // Best-effort persistence; in-memory cache still avoids redundant hashing in this session
+  }
+  return sha256;
+}
+
 export async function serializeNotebookPackageV2(
   notebook: Notebook,
   preservedRefs?: ReadonlyMap<string, ExternalAssetRef>
@@ -333,7 +355,7 @@ export async function serializeNotebookPackageV2(
       }
       continue;
     }
-    const sha256 = await computeBlobSha256(record.blob);
+    const sha256 = await getOrComputeAssetSha256(record);
     const ext = assetExtensionFromMime(record.mimeType, record.name);
     const remotePath = `assets/${sha256}.${ext}`;
     assetRefs.push({
@@ -375,18 +397,27 @@ export async function restoreSerializedPackageV2(
   for (const ref of pkg.assetRefs ?? []) {
     const existing = await getAsset(ref.id);
     if (existing) continue;
+    if (ref.skippedRemote) {
+      missingAssets.push(ref);
+      continue;
+    }
     const blob = await fetchAssetBlob(ref);
     if (!blob) {
       missingAssets.push(ref);
       continue;
     }
+    const validSha = /^[0-9a-f]{64}$/i.test(ref.sha256) ? ref.sha256 : undefined;
     await saveAsset({
       id: ref.id,
       mimeType: ref.mimeType,
       name: ref.name,
       blob,
       createdAt: ref.createdAt,
+      ...(validSha ? { sha256: validSha } : {}),
     });
+    if (validSha) {
+      assetSha256Cache.set(ref.id, { size: blob.size, sha256: validSha });
+    }
   }
   if (opts?.persistNotebook !== false) {
     await saveNotebook(pkg.notebook);
