@@ -1,6 +1,20 @@
 import { useState } from 'react';
-import { ArrowsClockwise, CheckCircle, CloudArrowUp, WarningCircle, X } from '@phosphor-icons/react';
+import {
+  ArrowsClockwise,
+  CheckCircle,
+  CloudArrowUp,
+  GithubLogo,
+  WarningCircle,
+  X,
+} from '@phosphor-icons/react';
 import { useT } from '../i18n';
+import {
+  loadGitHubConfig,
+  saveGitHubConfig,
+  syncAllWithGitHub,
+  testGitHubConnection,
+  type GitHubSyncConfig,
+} from '../storage/githubSync';
 import {
   loadWebDavConfig,
   saveWebDavConfig,
@@ -10,33 +24,71 @@ import {
 } from '../storage/webdavSync';
 import { useAppStore } from '../store/useAppStore';
 
+type CloudProviderTab = 'github' | 'webdav';
+
+const CLOUD_TAB_STORAGE_KEY = 'inkfolio:cloud:provider';
+
+function loadInitialTab(): CloudProviderTab {
+  try {
+    const saved = localStorage.getItem(CLOUD_TAB_STORAGE_KEY);
+    if (saved === 'github' || saved === 'webdav') return saved;
+  } catch {
+    // Ignore storage access errors
+  }
+  return 'github';
+}
+
 export function WebDavSyncModal() {
   const open = useAppStore((s) => s.webdavModalOpen);
   if (!open) return null;
-  return <WebDavSyncModalContent />;
+  return <CloudSyncModalContent />;
 }
 
-function WebDavSyncModalContent() {
+function CloudSyncModalContent() {
   const { t } = useT();
   const { setWebdavModalOpen, notebooks, mergeSyncedNotebooks, showToast } = useAppStore();
-  const [config, setConfig] = useState<WebDavConfig>(() => loadWebDavConfig());
+  const [tab, setTab] = useState<CloudProviderTab>(() => loadInitialTab());
+  const [webdavConfig, setWebdavConfig] = useState<WebDavConfig>(() => loadWebDavConfig());
+  const [githubConfig, setGithubConfig] = useState<GitHubSyncConfig>(() => loadGitHubConfig());
   const [testing, setTesting] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
-  const update = (patch: Partial<WebDavConfig>) => {
-    const next = { ...config, ...patch };
-    setConfig(next);
+  const switchTab = (next: CloudProviderTab) => {
+    setTab(next);
+    setStatusMsg(null);
+    try {
+      localStorage.setItem(CLOUD_TAB_STORAGE_KEY, next);
+    } catch {
+      // Ignore storage access errors
+    }
+  };
+
+  const updateWebDav = (patch: Partial<WebDavConfig>) => {
+    const next = { ...webdavConfig, ...patch };
+    setWebdavConfig(next);
     saveWebDavConfig(next);
+  };
+
+  const updateGitHub = (patch: Partial<GitHubSyncConfig>) => {
+    const next = { ...githubConfig, ...patch };
+    setGithubConfig(next);
+    saveGitHubConfig(next);
   };
 
   const handleTest = async () => {
     setTesting(true);
     setStatusMsg(null);
     try {
-      saveWebDavConfig(config);
-      const res = await testWebDavConnection(config);
-      setStatusMsg({ ok: res.ok, text: res.message });
+      if (tab === 'github') {
+        saveGitHubConfig(githubConfig);
+        const res = await testGitHubConnection(githubConfig);
+        setStatusMsg({ ok: res.ok, text: res.message });
+      } else {
+        saveWebDavConfig(webdavConfig);
+        const res = await testWebDavConnection(webdavConfig);
+        setStatusMsg({ ok: res.ok, text: res.message });
+      }
     } catch (err) {
       setStatusMsg({
         ok: false,
@@ -51,8 +103,11 @@ function WebDavSyncModalContent() {
     setSyncing(true);
     setStatusMsg(null);
     try {
-      saveWebDavConfig(config);
-      const result = await syncAllWithWebDav(config, notebooks);
+      const result =
+        tab === 'github'
+          ? (saveGitHubConfig(githubConfig), await syncAllWithGitHub(githubConfig, notebooks))
+          : (saveWebDavConfig(webdavConfig), await syncAllWithWebDav(webdavConfig, notebooks));
+
       if (result.importedNotebooks.length > 0) {
         mergeSyncedNotebooks(result.importedNotebooks);
       }
@@ -72,6 +127,11 @@ function WebDavSyncModalContent() {
       setSyncing(false);
     }
   };
+
+  const canSubmit =
+    tab === 'github'
+      ? Boolean(githubConfig.repo.trim() && githubConfig.token.trim())
+      : Boolean(webdavConfig.serverUrl.trim());
 
   return (
     <div
@@ -96,69 +156,169 @@ function WebDavSyncModalContent() {
           </button>
         </div>
 
+        <div className="border-b border-zinc-200 px-4 pt-3 pb-2.5 dark:border-zinc-800">
+          <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-zinc-100 p-1 dark:bg-zinc-800/80">
+            <button
+              type="button"
+              onClick={() => switchTab('github')}
+              className={`flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                tab === 'github'
+                  ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-900 dark:text-zinc-100'
+                  : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100'
+              }`}
+            >
+              <GithubLogo size={14} weight="fill" />
+              <span>GitHub</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => switchTab('webdav')}
+              className={`flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                tab === 'webdav'
+                  ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-900 dark:text-zinc-100'
+                  : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100'
+              }`}
+            >
+              <CloudArrowUp size={14} />
+              <span>WebDAV</span>
+            </button>
+          </div>
+        </div>
+
         <div className="space-y-3 p-4">
-          <p className="text-xs text-zinc-500 dark:text-zinc-400">{t('webdav.corsHint')}</p>
+          {tab === 'github' ? (
+            <>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">{t('github.hint')}</p>
 
-          <div>
-            <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-              {t('webdav.serverUrl')}
-            </label>
-            <input
-              type="url"
-              value={config.serverUrl}
-              onChange={(e) => update({ serverUrl: e.target.value })}
-              placeholder={t('webdav.serverPlaceholder')}
-              className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-900 outline-none focus:border-blue-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
-            />
-          </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                  {t('github.repo')}
+                </label>
+                <input
+                  type="text"
+                  value={githubConfig.repo}
+                  onChange={(e) => updateGitHub({ repo: e.target.value })}
+                  placeholder={t('github.repoPlaceholder')}
+                  className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-900 outline-none focus:border-blue-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
+                />
+              </div>
 
-          <div>
-            <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-              {t('webdav.remotePath')}
-            </label>
-            <input
-              type="text"
-              value={config.remotePath}
-              onChange={(e) => update({ remotePath: e.target.value })}
-              placeholder="/InkFolio"
-              className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-900 outline-none focus:border-blue-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
-            />
-          </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                    {t('github.branch')}
+                  </label>
+                  <input
+                    type="text"
+                    value={githubConfig.branch}
+                    onChange={(e) => updateGitHub({ branch: e.target.value })}
+                    placeholder="main"
+                    className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-900 outline-none focus:border-blue-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                    {t('github.basePath')}
+                  </label>
+                  <input
+                    type="text"
+                    value={githubConfig.basePath}
+                    onChange={(e) => updateGitHub({ basePath: e.target.value })}
+                    placeholder="inkfolio"
+                    className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-900 outline-none focus:border-blue-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
+                  />
+                </div>
+              </div>
 
-          <div className="grid grid-cols-2 gap-2.5">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                {t('webdav.username')}
+              <div>
+                <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                  {t('github.token')}
+                </label>
+                <input
+                  type="password"
+                  value={githubConfig.token}
+                  onChange={(e) => updateGitHub({ token: e.target.value })}
+                  placeholder={t('github.tokenPlaceholder')}
+                  className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-900 outline-none focus:border-blue-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
+                />
+              </div>
+
+              <label className="flex cursor-pointer items-center gap-2 text-xs text-zinc-600 dark:text-zinc-300">
+                <input
+                  type="checkbox"
+                  checked={githubConfig.rememberToken}
+                  onChange={(e) => updateGitHub({ rememberToken: e.target.checked })}
+                  className="rounded border-zinc-300 text-blue-600"
+                />
+                <span>{t('github.rememberToken')}</span>
               </label>
-              <input
-                type="text"
-                value={config.username}
-                onChange={(e) => update({ username: e.target.value })}
-                className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-900 outline-none focus:border-blue-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                {t('webdav.password')}
-              </label>
-              <input
-                type="password"
-                value={config.password}
-                onChange={(e) => update({ password: e.target.value })}
-                className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-900 outline-none focus:border-blue-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
-              />
-            </div>
-          </div>
+            </>
+          ) : (
+            <>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">{t('webdav.corsHint')}</p>
 
-          <label className="flex cursor-pointer items-center gap-2 text-xs text-zinc-600 dark:text-zinc-300">
-            <input
-              type="checkbox"
-              checked={config.rememberPassword}
-              onChange={(e) => update({ rememberPassword: e.target.checked })}
-              className="rounded border-zinc-300 text-blue-600"
-            />
-            <span>{t('webdav.rememberPassword')}</span>
-          </label>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                  {t('webdav.serverUrl')}
+                </label>
+                <input
+                  type="url"
+                  value={webdavConfig.serverUrl}
+                  onChange={(e) => updateWebDav({ serverUrl: e.target.value })}
+                  placeholder={t('webdav.serverPlaceholder')}
+                  className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-900 outline-none focus:border-blue-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                  {t('webdav.remotePath')}
+                </label>
+                <input
+                  type="text"
+                  value={webdavConfig.remotePath}
+                  onChange={(e) => updateWebDav({ remotePath: e.target.value })}
+                  placeholder="/InkFolio"
+                  className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-900 outline-none focus:border-blue-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                    {t('webdav.username')}
+                  </label>
+                  <input
+                    type="text"
+                    value={webdavConfig.username}
+                    onChange={(e) => updateWebDav({ username: e.target.value })}
+                    className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-900 outline-none focus:border-blue-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                    {t('webdav.password')}
+                  </label>
+                  <input
+                    type="password"
+                    value={webdavConfig.password}
+                    onChange={(e) => updateWebDav({ password: e.target.value })}
+                    className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-900 outline-none focus:border-blue-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
+                  />
+                </div>
+              </div>
+
+              <label className="flex cursor-pointer items-center gap-2 text-xs text-zinc-600 dark:text-zinc-300">
+                <input
+                  type="checkbox"
+                  checked={webdavConfig.rememberPassword}
+                  onChange={(e) => updateWebDav({ rememberPassword: e.target.checked })}
+                  className="rounded border-zinc-300 text-blue-600"
+                />
+                <span>{t('webdav.rememberPassword')}</span>
+              </label>
+            </>
+          )}
 
           {statusMsg && (
             <div
@@ -180,7 +340,7 @@ function WebDavSyncModalContent() {
           <div className="flex items-center justify-end gap-2 pt-2">
             <button
               type="button"
-              disabled={testing || syncing || !config.serverUrl.trim()}
+              disabled={testing || syncing || !canSubmit}
               onClick={() => void handleTest()}
               className="rounded-xl border border-zinc-300 px-3 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
             >
@@ -188,7 +348,7 @@ function WebDavSyncModalContent() {
             </button>
             <button
               type="button"
-              disabled={testing || syncing || !config.serverUrl.trim()}
+              disabled={testing || syncing || !canSubmit}
               onClick={() => void handleSync()}
               className="flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-40"
             >

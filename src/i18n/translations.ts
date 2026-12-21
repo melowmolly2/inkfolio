@@ -409,10 +409,10 @@ const vi = {
   'pdf.searchBadge': 'PDF',
   'search.ocrBadge': 'OCR',
 
-  // WebDAV Sync
-  'webdav.title': 'Đồng bộ đám mây WebDAV',
-  'webdav.button': 'WebDAV',
-  'webdav.buttonTitle': 'Đồng bộ đa thiết bị qua WebDAV (Nextcloud, Koofr, Synology...)',
+  // Cloud Sync (WebDAV & GitHub)
+  'webdav.title': 'Đồng bộ đám mây (WebDAV & GitHub)',
+  'webdav.button': 'Cloud',
+  'webdav.buttonTitle': 'Đồng bộ đa thiết bị qua GitHub hoặc WebDAV (Nextcloud, Koofr, Synology...)',
   'webdav.serverUrl': 'Địa chỉ máy chủ WebDAV',
   'webdav.serverPlaceholder': 'https://cloud.example.com/remote.php/dav/files/user',
   'webdav.remotePath': 'Thư mục lưu trên máy chủ',
@@ -425,6 +425,14 @@ const vi = {
   'webdav.testing': 'Đang kiểm tra...',
   'webdav.summary': 'Đã tải lên {up} · tải về {down} · giữ nguyên {skip}',
   'webdav.corsHint': 'Hỗ trợ Nextcloud, OwnCloud, Koofr, Synology NAS (cần bật CORS nếu chạy trên Web).',
+  'github.hint': 'Đồng bộ trực tiếp vào repo GitHub (nên dùng repo Private). Cần Personal Access Token có quyền Contents: Read & Write.',
+  'github.repo': 'Repository (owner/repo hoặc URL)',
+  'github.repoPlaceholder': 'username/inkfolio-notes',
+  'github.branch': 'Nhánh (Branch)',
+  'github.basePath': 'Thư mục trong repo',
+  'github.token': 'Personal Access Token (PAT)',
+  'github.tokenPlaceholder': 'github_pat_... hoặc ghp_...',
+  'github.rememberToken': 'Ghi nhớ token trên thiết bị này (localStorage)',
 
   // Handwriting & Math OCR
   'ocr.title': 'Nhận dạng chữ viết tay & Công thức (OCR)',
@@ -765,10 +773,10 @@ const en: Record<TranslationKey, string> = {
   'pdf.searchBadge': 'PDF',
   'search.ocrBadge': 'OCR',
 
-  // WebDAV Sync
-  'webdav.title': 'WebDAV Cloud Sync',
-  'webdav.button': 'WebDAV',
-  'webdav.buttonTitle': 'Sync notebooks across devices via WebDAV (Nextcloud, Koofr, Synology...)',
+  // Cloud Sync (WebDAV & GitHub)
+  'webdav.title': 'Cloud Sync (WebDAV & GitHub)',
+  'webdav.button': 'Cloud',
+  'webdav.buttonTitle': 'Sync notebooks across devices via GitHub or WebDAV (Nextcloud, Koofr, Synology...)',
   'webdav.serverUrl': 'WebDAV Server URL',
   'webdav.serverPlaceholder': 'https://cloud.example.com/remote.php/dav/files/user',
   'webdav.remotePath': 'Remote Folder',
@@ -781,6 +789,14 @@ const en: Record<TranslationKey, string> = {
   'webdav.testing': 'Testing...',
   'webdav.summary': 'Uploaded {up} · Downloaded {down} · Unchanged {skip}',
   'webdav.corsHint': 'Works with Nextcloud, OwnCloud, Koofr, Synology NAS (CORS required on Web).',
+  'github.hint': 'Sync directly to a GitHub repository (private repo recommended). Requires a Personal Access Token with Contents: Read & Write.',
+  'github.repo': 'Repository (owner/repo or URL)',
+  'github.repoPlaceholder': 'username/inkfolio-notes',
+  'github.branch': 'Branch',
+  'github.basePath': 'Folder in repo',
+  'github.token': 'Personal Access Token (PAT)',
+  'github.tokenPlaceholder': 'github_pat_... or ghp_...',
+  'github.rememberToken': 'Remember token on this device (localStorage)',
 
   // Handwriting & Math OCR
   'ocr.title': 'Handwriting & Math OCR',
