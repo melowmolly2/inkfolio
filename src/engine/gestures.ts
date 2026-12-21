@@ -1,40 +1,31 @@
 import type { BBox, Page, PenTool, SelectionState, Stroke, StrokePoint } from '../types/note';
-import { hitTestStroke } from './strokeRenderer';
+import { computeShapeBBox, hitTestStroke } from './strokeRenderer';
+
+function getStrokeHalfWidth(stroke: Stroke): number {
+  const mult = stroke.tool === 'highlighter' ? 1.55 : 0.5;
+  return Math.max(1.5, (stroke.size || 2) * mult);
+}
 
 function getTightStrokeBounds(stroke: Stroke): BBox {
+  const halfWidth = getStrokeHalfWidth(stroke);
+  if (stroke.shape) {
+    return computeShapeBBox(stroke.shape, halfWidth);
+  }
+
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
   let maxY = -Infinity;
-
-  if (stroke.shape) {
-    const s = stroke.shape;
-    if (s.cx !== undefined && s.cy !== undefined && s.rx !== undefined && s.ry !== undefined) {
-      minX = s.cx - s.rx;
-      maxX = s.cx + s.rx;
-      minY = s.cy - s.ry;
-      maxY = s.cy + s.ry;
-    } else if (s.points.length > 0) {
-      for (const p of s.points) {
-        if (p.x < minX) minX = p.x;
-        if (p.x > maxX) maxX = p.x;
-        if (p.y < minY) minY = p.y;
-        if (p.y > maxY) maxY = p.y;
-      }
-    }
-  } else {
-    for (const p of stroke.points) {
-      if (p.x < minX) minX = p.x;
-      if (p.x > maxX) maxX = p.x;
-      if (p.y < minY) minY = p.y;
-      if (p.y > maxY) maxY = p.y;
-    }
+  for (const p of stroke.points) {
+    if (p.x < minX) minX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y > maxY) maxY = p.y;
   }
 
   if (!Number.isFinite(minX)) {
     return stroke.bbox;
   }
-  const halfWidth = Math.max(1.5, (stroke.size || 2) * 0.5);
   return {
     minX: minX - halfWidth,
     minY: minY - halfWidth,
@@ -66,27 +57,39 @@ function computeOverlapCoverage(
   const cW = Math.max(1e-3, cMaxX - cMinX);
   const cH = Math.max(1e-3, cMaxY - cMinY);
 
-  // Thin 1D strokes (lines/dashes) should match when crossed across their full thickness
+  // Thin 1D strokes (lines/dashes) should match when crossed locally across their full thickness
   const thinThresh = 6 * invZoom;
   const strokeCovX = sW < thinThresh ? (interW > 0 ? 1 : 0) : interW / sW;
   const strokeCovY = sH < thinThresh ? (interH > 0 ? 1 : 0) : interH / sH;
   const candCovX = interW / cW;
   const candCovY = interH / cH;
 
+  if (sH < thinThresh && interH >= sH * 0.8 && candCovX >= 0.35) {
+    return Math.max(strokeCovX * strokeCovY, candCovX);
+  }
+  if (sW < thinThresh && interW >= sW * 0.8 && candCovY >= 0.35) {
+    return Math.max(strokeCovX * strokeCovY, candCovY);
+  }
+
   return Math.max(strokeCovX * strokeCovY, candCovX * candCovY);
 }
 
-function resampleMinDist(points: StrokePoint[], minDist = 6): { x: number; y: number }[] {
+function resampleMinDist(
+  points: StrokePoint[],
+  minDist = 6,
+  invZoom = 1
+): { x: number; y: number }[] {
   if (points.length === 0) return [];
   const res: { x: number; y: number }[] = [{ x: points[0].x, y: points[0].y }];
   let last = res[0];
   let maxDistSinceLast = 0;
+  const minPullback = 1.5 * invZoom;
 
   for (let i = 1; i < points.length; i++) {
     const p = points[i];
     const d = Math.hypot(p.x - last.x, p.y - last.y);
-    // Preserve sharp turnaround apexes so uniform resampling doesn't clip V-corners
-    if (d < maxDistSinceLast && maxDistSinceLast >= minDist * 0.45) {
+    // Preserve sharp turnaround apexes only on meaningful pullback (ignores 120-240Hz pen jitter)
+    if (maxDistSinceLast - d >= minPullback && maxDistSinceLast >= minDist * 0.45) {
       const prev = points[i - 1];
       last = { x: prev.x, y: prev.y };
       res.push(last);
@@ -107,6 +110,11 @@ function resampleMinDist(points: StrokePoint[], minDist = 6): { x: number; y: nu
       res.push(last);
       maxDistSinceLast = 0;
     }
+  }
+
+  const tail = points[points.length - 1];
+  if (tail && Math.hypot(tail.x - last.x, tail.y - last.y) >= minPullback) {
+    res.push({ x: tail.x, y: tail.y });
   }
   return res;
 }
@@ -210,7 +218,7 @@ function getStrokeProjectedBounds(
   for (const p of stroke.points) {
     project(p.x, p.y);
   }
-  const halfWidth = Math.max(1.5, (stroke.size || 2) * 0.5);
+  const halfWidth = getStrokeHalfWidth(stroke);
   return {
     minU: minU - halfWidth,
     maxU: maxU + halfWidth,
@@ -329,8 +337,13 @@ function analyzeAxis(
  * back-and-forth scribbling (sharp zig-zags, smooth U-loops, or diagonal scribbles)
  * with compact overlap directly over at least 1 existing stroke.
  */
-function countSharpCorners(simplified: { x: number; y: number }[], minAngleDeg = 120): number {
+function countSharpCorners(
+  simplified: { x: number; y: number }[],
+  minAngleDeg = 120,
+  invZoom = 1
+): number {
   let sharpCorners = 0;
+  const minSegLen = 3 * invZoom;
   for (let i = 1; i < simplified.length - 1; i++) {
     const v1x = simplified[i].x - simplified[i - 1].x;
     const v1y = simplified[i].y - simplified[i - 1].y;
@@ -338,7 +351,7 @@ function countSharpCorners(simplified: { x: number; y: number }[], minAngleDeg =
     const v2y = simplified[i + 1].y - simplified[i].y;
     const m1 = Math.hypot(v1x, v1y);
     const m2 = Math.hypot(v2x, v2y);
-    if (m1 < 1e-3 || m2 < 1e-3) continue;
+    if (m1 < minSegLen || m2 < minSegLen) continue;
     const cosTheta = Math.max(-1, Math.min(1, (v1x * v2x + v1y * v2y) / (m1 * m2)));
     const angleDeg = (Math.acos(cosTheta) * 180) / Math.PI;
     if (angleDeg >= minAngleDeg) {
@@ -433,7 +446,7 @@ export function isScratchOutGesture(
 
   const avgSpeed = computeActiveScreenSpeed(candidatePoints, pathLen, safeZoom, invZoom);
 
-  const simplified = resampleMinDist(candidatePoints, 5 * invZoom);
+  const simplified = resampleMinDist(candidatePoints, 5 * invZoom, invZoom);
   if (simplified.length < 5) {
     return { triggered: false, erasedIds: [] };
   }
@@ -467,7 +480,7 @@ export function isScratchOutGesture(
   const majorAxis = analyzeAxis(majorProj, invZoom);
   const minorAxis = analyzeAxis(minorProj, invZoom);
 
-  const sharpCorners = countSharpCorners(simplified, 120);
+  const sharpCorners = countSharpCorners(simplified, 120, invZoom);
 
   if (
     isFigureEightStroke(
@@ -541,15 +554,19 @@ export function isScratchOutGesture(
 
   const DETECT_RADIUS = 8 * invZoom;
   const overlappingStrokes = existingStrokes.filter((stroke) => {
+    const tight = getTightStrokeBounds(stroke);
     if (
-      stroke.bbox.maxX < minX - DETECT_RADIUS ||
-      stroke.bbox.minX > maxX + DETECT_RADIUS ||
-      stroke.bbox.maxY < minY - DETECT_RADIUS ||
-      stroke.bbox.minY > maxY + DETECT_RADIUS
+      tight.maxX < minX - DETECT_RADIUS ||
+      tight.minX > maxX + DETECT_RADIUS ||
+      tight.maxY < minY - DETECT_RADIUS ||
+      tight.minY > maxY + DETECT_RADIUS
     ) {
       return false;
     }
-    const tight = getTightStrokeBounds(stroke);
+    // Shapes have hollow interiors, so scratching a corner/edge has low area overlap; defer to hitTestStroke
+    if (stroke.shape) {
+      return true;
+    }
     return computeOverlapCoverage(minX, minY, maxX, maxY, tight, invZoom) >= 0.28;
   });
   if (overlappingStrokes.length === 0) {
@@ -584,6 +601,21 @@ export function isScratchOutGesture(
     return { triggered: false, erasedIds: [] };
   }
 
+  let candMinU = Infinity;
+  let candMaxU = -Infinity;
+  let candMinV = Infinity;
+  let candMaxV = -Infinity;
+  for (const p of candidatePoints) {
+    const dx = p.x - meanX;
+    const dy = p.y - meanY;
+    const u = dx * ux + dy * uy;
+    const v = -dx * uy + dy * ux;
+    if (u < candMinU) candMinU = u;
+    if (u > candMaxU) candMaxU = u;
+    if (v < candMinV) candMinV = v;
+    if (v > candMaxV) candMaxV = v;
+  }
+
   const hitSpanRatio =
     majorAxis.span > 1e-3 && Number.isFinite(minHitProj)
       ? (maxHitProj - minHitProj) / majorAxis.span
@@ -591,8 +623,31 @@ export function isScratchOutGesture(
   const matchedRatio = matchedSamples / Math.max(1, hitSamples.length);
 
   if (isClassicScribble) {
+    // Allow narrow enclosed characters ("1", "l", "I") centered inside a wider scribble
+    const hasCenteredEnclosedTarget =
+      Number.isFinite(minHitProj) &&
+      candMaxU - candMinU > 1e-3 &&
+      (() => {
+        const hitCenterNorm = ((minHitProj + maxHitProj) * 0.5 - candMinU) / (candMaxU - candMinU);
+        if (hitCenterNorm < 0.15 || hitCenterNorm > 0.85) return false;
+        const pad = 2 * invZoom;
+        const thinThresh = 6 * invZoom;
+        for (const stroke of overlappingStrokes) {
+          if (!erasedSet.has(stroke.id)) continue;
+          const tight = getTightStrokeBounds(stroke);
+          const sW = tight.maxX - tight.minX;
+          const sH = tight.maxY - tight.minY;
+          const interW = Math.max(0, Math.min(maxX + pad, tight.maxX) - Math.max(minX - pad, tight.minX));
+          const interH = Math.max(0, Math.min(maxY + pad, tight.maxY) - Math.max(minY - pad, tight.minY));
+          const covX = sW < thinThresh ? (interW > 0 ? 1 : 0) : interW / sW;
+          const covY = sH < thinThresh ? (interH > 0 ? 1 : 0) : interH / sH;
+          if (covX >= 0.8 && covY >= 0.5) return true;
+        }
+        return false;
+      })();
+
     // Reject edge-grazes (e.g. a looped letter/word whose start or tail barely brushes a neighbor)
-    if (hitSpanRatio < 0.25 && matchedRatio < 0.2) {
+    if (hitSpanRatio < 0.25 && matchedRatio < 0.2 && !hasCenteredEnclosedTarget) {
       return { triggered: false, erasedIds: [] };
     }
   } else if (isShortSharpZigZag) {
@@ -602,7 +657,22 @@ export function isScratchOutGesture(
       return { triggered: false, erasedIds: [] };
     }
   } else {
+    // Verify the wave actually crosses through the target(s) along minorAxis rather than
+    // merely brushing one side (e.g. writing on top of an underline or drawing wavy ~~~ below text).
+    const crossMargin = 4 * invZoom;
+    let crossesTargetInterior = false;
+    for (const stroke of overlappingStrokes) {
+      if (!erasedSet.has(stroke.id)) continue;
+      const proj = getStrokeProjectedBounds(stroke, meanX, meanY, ux, uy);
+      const tCenterV = (proj.minV + proj.maxV) * 0.5;
+      if (candMinV <= tCenterV - crossMargin && candMaxV >= tCenterV + crossMargin) {
+        crossesTargetInterior = true;
+        break;
+      }
+    }
+
     const confirmedLongWave =
+      crossesTargetInterior &&
       hitSpanRatio >= 0.35 &&
       ((erasedSet.size >= 3 &&
         (avgSpeed >= 300 ||
@@ -615,7 +685,8 @@ export function isScratchOutGesture(
             (minorAxis.reversals >= 7 &&
               minorAxis.span >= 26 * invZoom &&
               foldRatio >= 1.32 &&
-              matchedSamples >= 5))));
+              matchedSamples >= 5 &&
+              (avgSpeed >= 220 || sharpCorners >= 3)))));
     if (!confirmedLongWave) {
       return { triggered: false, erasedIds: [] };
     }
@@ -626,20 +697,6 @@ export function isScratchOutGesture(
   // enclosed inside the rotated scratch-out band without clipping neighbors on adjacent lines.
   if (erasedSet.size >= 2 || ((isClassicScribble || isShortSharpZigZag) && foldRatio >= 2.2)) {
     const pad = 2 * invZoom;
-    let candMinU = Infinity;
-    let candMaxU = -Infinity;
-    let candMinV = Infinity;
-    let candMaxV = -Infinity;
-    for (const p of candidatePoints) {
-      const dx = p.x - meanX;
-      const dy = p.y - meanY;
-      const u = dx * ux + dy * uy;
-      const v = -dx * uy + dy * ux;
-      if (u < candMinU) candMinU = u;
-      if (u > candMaxU) candMaxU = u;
-      if (v < candMinV) candMinV = v;
-      if (v > candMaxV) candMaxV = v;
-    }
 
     for (const stroke of overlappingStrokes) {
       if (erasedSet.has(stroke.id)) continue;

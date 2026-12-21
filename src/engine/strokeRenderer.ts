@@ -341,7 +341,7 @@ function pointToSegmentDistSq(
 }
 
 export function hitTestStroke(stroke: Stroke, x: number, y: number, radius = 10): boolean {
-  const pad = radius + stroke.size * 0.6;
+  const pad = radius + stroke.size * (stroke.tool === 'highlighter' ? 1.55 : 0.6);
   const b = stroke.bbox;
   if (x < b.minX - pad || x > b.maxX + pad || y < b.minY - pad || y > b.maxY + pad) {
     return false;

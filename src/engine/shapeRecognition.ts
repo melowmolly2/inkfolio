@@ -154,23 +154,28 @@ export function recognizeShape(rawPoints: StrokePoint[]): ShapeData | null {
   const ry = height / 2;
 
   if (rx >= 10 && ry >= 10) {
-    // Normalized radial error against axis-aligned ellipse
-    let sumSqErr = 0;
-    for (const p of pts) {
-      const nx = (p.x - cx) / rx;
-      const ny = (p.y - cy) / ry;
-      const dist = Math.hypot(nx, ny);
-      sumSqErr += (dist - 1) * (dist - 1);
-    }
-    const rmse = Math.sqrt(sumSqErr / pts.length);
-
-    if (rmse < 0.17) {
-      const aspect = rx / ry;
-      if (aspect >= 0.82 && aspect <= 1.22) {
-        const r = (rx + ry) / 2;
-        return { kind: 'circle', points: [], cx, cy, rx: r, ry: r };
+    // Reject multi-loop spiral scratch-outs whose perimeter greatly exceeds a single ellipse loop
+    const approxCircumference =
+      Math.PI * (3 * (rx + ry) - Math.sqrt((3 * rx + ry) * (rx + 3 * ry)));
+    if (perimeter <= approxCircumference * 1.45) {
+      // Normalized radial error against axis-aligned ellipse
+      let sumSqErr = 0;
+      for (const p of pts) {
+        const nx = (p.x - cx) / rx;
+        const ny = (p.y - cy) / ry;
+        const dist = Math.hypot(nx, ny);
+        sumSqErr += (dist - 1) * (dist - 1);
       }
-      return { kind: 'ellipse', points: [], cx, cy, rx, ry };
+      const rmse = Math.sqrt(sumSqErr / pts.length);
+
+      if (rmse < 0.17) {
+        const aspect = rx / ry;
+        if (aspect >= 0.82 && aspect <= 1.22) {
+          const r = (rx + ry) / 2;
+          return { kind: 'circle', points: [], cx, cy, rx: r, ry: r };
+        }
+        return { kind: 'ellipse', points: [], cx, cy, rx, ry };
+      }
     }
   }
 

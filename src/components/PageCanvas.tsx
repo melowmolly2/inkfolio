@@ -1371,7 +1371,10 @@ export const PageCanvas = memo(function PageCanvas({
         }
 
         const last = d.points[d.points.length - 1];
-        const minDistSq = d.points.length > 400 ? 12.25 : d.points.length > 150 ? 6.25 : 2.25;
+        const invZoom = 1 / Math.max(0.25, Math.min(8, zoom));
+        const baseMinDist = d.points.length > 400 ? 3.5 : d.points.length > 150 ? 2.5 : 1.5;
+        const scaledMinDist = Math.max(0.45, baseMinDist * invZoom);
+        const minDistSq = scaledMinDist * scaledMinDist;
         const dx = last ? pt.x - last.x : 0;
         const dy = last ? pt.y - last.y : 0;
         const distSq = dx * dx + dy * dy;

@@ -560,6 +560,190 @@ describe('InkFolio engine', () => {
         denseSpiral.push([140 + Math.cos(theta) * 28, 102 + Math.sin(theta) * 14]);
       }
       expect(isScratchOutGesture(pts(denseSpiral), [existing]).triggered).toBe(true);
+      // And Hold-to-Shape must not hijack multi-loop spiral scratch-outs as circles/ellipses
+      expect(recognizeShape(pts(denseSpiral))).toBeNull();
+    });
+
+    it('erases long 400px lines locally, large rectangle corners, narrow "1" strokes, and wide highlighters', () => {
+      // 1. Local 90x36 scribble over a 400px horizontal axis line
+      const longAxis: Stroke = {
+        ...existing,
+        id: 'long-axis',
+        size: 3,
+        points: pts([
+          [50, 200],
+          [450, 200],
+        ]),
+        bbox: computeBBox(
+          [
+            { x: 50, y: 200 },
+            { x: 450, y: 200 },
+          ],
+          4
+        ),
+      };
+      const localScribble = pts([
+        [150, 182],
+        [240, 218],
+        [155, 184],
+        [238, 216],
+        [158, 186],
+        [235, 214],
+        [160, 188],
+      ]);
+      const axisRes = isScratchOutGesture(localScribble, [longAxis]);
+      expect(axisRes.triggered).toBe(true);
+      expect(axisRes.erasedIds).toContain('long-axis');
+
+      // 2. Corner scratch-out over a 300x200 rectangle shape
+      const bigRect: Stroke = {
+        ...existing,
+        id: 'big-rect',
+        points: [],
+        shape: {
+          kind: 'rectangle',
+          points: [
+            { x: 100, y: 100 },
+            { x: 400, y: 100 },
+            { x: 400, y: 300 },
+            { x: 100, y: 300 },
+          ],
+        },
+        bbox: { minX: 96, minY: 96, maxX: 404, maxY: 304 },
+      };
+      const cornerScribble = pts([
+        [75, 80],
+        [135, 130],
+        [78, 84],
+        [132, 128],
+        [80, 88],
+        [130, 126],
+        [82, 90],
+      ]);
+      const rectRes = isScratchOutGesture(cornerScribble, [bigRect]);
+      expect(rectRes.triggered).toBe(true);
+      expect(rectRes.erasedIds).toContain('big-rect');
+
+      // 3. Wide 100px classic scribble centered over a narrow vertical "1"
+      const digitOne: Stroke = {
+        ...existing,
+        id: 'digit-1',
+        size: 3,
+        points: pts([
+          [200, 90],
+          [200, 120],
+        ]),
+        bbox: computeBBox(
+          [
+            { x: 200, y: 90 },
+            { x: 200, y: 120 },
+          ],
+          4
+        ),
+      };
+      const wideScribble = pts([
+        [150, 96],
+        [250, 110],
+        [152, 98],
+        [248, 112],
+        [154, 100],
+        [246, 114],
+        [156, 102],
+      ]);
+      const oneRes = isScratchOutGesture(wideScribble, [digitOne]);
+      expect(oneRes.triggered).toBe(true);
+      expect(oneRes.erasedIds).toContain('digit-1');
+
+      // 4. Scratch-out across the outer band of a wide highlighter stroke (size=10 -> visual halfWidth 15.5)
+      const hlStroke: Stroke = {
+        ...existing,
+        id: 'hl-1',
+        tool: 'highlighter',
+        size: 10,
+        opacity: 0.35,
+        points: pts([
+          [100, 200],
+          [260, 200],
+        ]),
+        bbox: computeBBox(
+          [
+            { x: 100, y: 200 },
+            { x: 260, y: 200 },
+          ],
+          16
+        ),
+      };
+      const hlScribble = pts([
+        [130, 185],
+        [210, 212],
+        [134, 187],
+        [208, 210],
+        [138, 189],
+        [206, 208],
+      ]);
+      const hlRes = isScratchOutGesture(hlScribble, [hlStroke]);
+      expect(hlRes.triggered).toBe(true);
+      expect(hlRes.erasedIds).toContain('hl-1');
+    });
+
+    it('does not erase text above a fast wavy underline (~~~) or a table line under slow tall cursive', () => {
+      // Three letters sitting above y=100; wavy underline drawn strictly below at y=104..128
+      const lettersAbove: Stroke[] = [0, 1, 2].map((idx) => {
+        const x = 100 + idx * 55;
+        const p = pts([
+          [x, 76],
+          [x + 12, 98],
+        ]);
+        return {
+          ...existing,
+          id: `above-${idx}`,
+          points: p,
+          bbox: computeBBox(p, 4),
+        };
+      });
+      const wavyUnderline: StrokePoint[] = [];
+      for (let i = 0; i <= 48; i++) {
+        const frac = i / 48;
+        wavyUnderline.push({
+          x: 90 + frac * 180,
+          y: 116 + Math.sin(frac * Math.PI * 7) * 12,
+          pressure: 0.5,
+          tiltX: 0,
+          tiltY: 0,
+          t: i * 8, // ~500+ px/s
+        });
+      }
+      expect(isScratchOutGesture(wavyUnderline, lettersAbove).triggered).toBe(false);
+
+      // Slow tall cursive word written sitting on top of a horizontal table line (y=120)
+      const tableLine: Stroke = {
+        ...existing,
+        id: 'table-line',
+        points: pts([
+          [80, 120],
+          [320, 120],
+        ]),
+        bbox: computeBBox(
+          [
+            { x: 80, y: 120 },
+            { x: 320, y: 120 },
+          ],
+          4
+        ),
+      };
+      const tallSlowWord: StrokePoint[] = [];
+      for (let i = 0; i <= 80; i++) {
+        const frac = i / 80;
+        tallSlowWord.push({
+          x: 90 + frac * 190,
+          y: 104 + Math.sin(frac * Math.PI * 9) * 15, // spans y=89..119 (all above y=120)
+          pressure: 0.5,
+          tiltX: 0,
+          tiltY: 0,
+          t: i * 35, // slow writing (~110 px/s)
+        });
+      }
+      expect(isScratchOutGesture(tallSlowWord, [tableLine]).triggered).toBe(false);
     });
 
     it('does not erase when writing a connected Vietnamese cursive word ("mình" / "minimum") brushing an existing word', () => {
