@@ -15,6 +15,7 @@ import {
   testGitHubConnection,
   type GitHubSyncConfig,
 } from '../storage/githubSync';
+import { computeNotebookContentHash } from '../storage/localSync';
 import {
   loadWebDavConfig,
   saveWebDavConfig,
@@ -102,6 +103,10 @@ function CloudSyncModalContent() {
   const handleSync = async () => {
     setSyncing(true);
     setStatusMsg(null);
+    const snapshotHashes: Record<string, string> = {};
+    for (const nb of notebooks) {
+      snapshotHashes[nb.id] = computeNotebookContentHash(nb);
+    }
     try {
       const result =
         tab === 'github'
@@ -109,7 +114,7 @@ function CloudSyncModalContent() {
           : (saveWebDavConfig(webdavConfig), await syncAllWithWebDav(webdavConfig, notebooks));
 
       if (result.importedNotebooks.length > 0) {
-        mergeSyncedNotebooks(result.importedNotebooks);
+        mergeSyncedNotebooks(result.importedNotebooks, snapshotHashes);
       }
       const summary = t('webdav.summary', {
         up: result.uploaded,

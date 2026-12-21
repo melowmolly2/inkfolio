@@ -1,5 +1,19 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Notebook } from '../../types/note';
+
+const lsMap = new Map<string, string>();
+vi.stubGlobal('localStorage', {
+  getItem: (k: string) => lsMap.get(k) ?? null,
+  setItem: (k: string, v: string) => {
+    lsMap.set(k, v);
+  },
+  removeItem: (k: string) => {
+    lsMap.delete(k);
+  },
+  clear: () => {
+    lsMap.clear();
+  },
+});
 
 vi.mock('../db', () => ({
   getAsset: vi.fn(async () => undefined),
@@ -53,6 +67,10 @@ const baseConfig: GitHubSyncConfig = {
 };
 
 describe('githubSync', () => {
+  beforeEach(() => {
+    lsMap.clear();
+  });
+
   it('parses owner/repo, HTTPS URLs, and git SSH URLs cleanly', () => {
     expect(parseGitHubRepo('melowmolly2/inkfolio-notes')).toEqual({
       owner: 'melowmolly2',
@@ -99,8 +117,8 @@ describe('githubSync', () => {
     expect(ok.message).toContain('melowmolly2/inkfolio-notes');
   });
 
-  it('uploads new local notebooks with ID filename, updates stale remote ones with sha, and downloads newer remote notebooks', async () => {
-    const localNewer = makeNotebook('nb-1', 'Giải tích 2 (đã sửa)', 5000);
+  it('preserves first-sync divergence as conflict copy, uploads brand-new notebooks by ID, and downloads remote-only notebooks', async () => {
+    const localDiverged = makeNotebook('nb-1', 'Giải tích 2 (đã sửa)', 5000);
     const localOnly = makeNotebook('nb-2', 'Triết học', 6000);
     const remoteOlder = makeNotebook('nb-1', 'Giải tích 2', 2000);
     const remoteOnly = makeNotebook('nb-3', 'Xác suất thống kê', 7000);
@@ -170,18 +188,18 @@ describe('githubSync', () => {
       return new Response('Not Found', { status: 404 });
     }) as unknown as typeof fetch;
 
-    const result = await syncAllWithGitHub(baseConfig, [localNewer, localOnly], mockFetch);
-    expect(result.uploaded).toBe(2);
-    expect(result.downloaded).toBe(1);
+    const result = await syncAllWithGitHub(baseConfig, [localDiverged, localOnly], mockFetch);
+    // First sync on nb-1 has no baseline hash -> conflict copy preserved instead of overwriting remote!
+    expect(result.uploaded).toBe(1);
+    expect(result.downloaded).toBe(2);
     expect(result.skipped).toBe(0);
-    expect(result.importedNotebooks.map((n) => n.id)).toEqual(['nb-3']);
+    expect(result.warnings.length).toBeGreaterThanOrEqual(1);
+    expect(result.importedNotebooks.some((n) => n.id.startsWith('nb-conflict-'))).toBe(true);
+    expect(result.importedNotebooks.some((n) => n.id === 'nb-3')).toBe(true);
 
-    // Update of existing legacy remote file includes its sha; brand-new file uses stable ID filename & omits sha
-    const updatePut = putPayloads.find((p) => p.url.includes('giai-tich-2-nb-1'));
+    // Brand-new file uses stable ID filename & compact JSON
     const addPut = putPayloads.find((p) => p.url.includes('nb-2.inkfolio.json'));
-    expect(updatePut?.body.sha).toBe('sha-nb-1');
     expect(addPut?.body.sha).toBeUndefined();
-    // Compact JSON (no pretty-print indentation)
     expect(decodeBase64ToUtf8(addPut!.body.content)).not.toContain('\n  ');
   });
 
@@ -191,18 +209,50 @@ describe('githubSync', () => {
     const remoteAStale = makeNotebook('nb-conflict-a', 'Ghi chú A (old)', 2000);
     const remoteAFresh = makeNotebook('nb-conflict-a', 'Ghi chú A (remote newest)', 9500);
 
-    let getCountA = 0;
-    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    // Seed baseline state by syncing identical remote first, then editing localA
+    const seedCfg: GitHubSyncConfig = { ...baseConfig, basePath: 'conflict-409-test' };
+    const seedFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       const method = init?.method ?? 'GET';
-
-      if (method === 'GET' && url.includes('/contents/inkfolio?ref=main')) {
+      if (method === 'GET' && url.includes('/contents/conflict-409-test?ref=main')) {
         return new Response(
           JSON.stringify([
             {
               type: 'file',
               name: 'nb-conflict-a.inkfolio.json',
-              path: 'inkfolio/nb-conflict-a.inkfolio.json',
+              path: 'conflict-409-test/nb-conflict-a.inkfolio.json',
+              sha: 'sha-old',
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+      const pkg = { format: 'inkfolio-v1', exportedAt: 2000, notebook: remoteAStale, assets: [] };
+      return new Response(
+        JSON.stringify({
+          type: 'file',
+          name: 'nb-conflict-a.inkfolio.json',
+          path: 'conflict-409-test/nb-conflict-a.inkfolio.json',
+          sha: 'sha-old',
+          content: encodeUtf8ToBase64(JSON.stringify(pkg)),
+        }),
+        { status: 200 }
+      );
+    }) as unknown as typeof fetch;
+    await syncAllWithGitHub(seedCfg, [remoteAStale], seedFetch);
+
+    // Now localA is modified locally while remote changed concurrently -> PUT returns 409
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+
+      if (method === 'GET' && url.includes('/contents/conflict-409-test?ref=main')) {
+        return new Response(
+          JSON.stringify([
+            {
+              type: 'file',
+              name: 'nb-conflict-a.inkfolio.json',
+              path: 'conflict-409-test/nb-conflict-a.inkfolio.json',
               sha: 'sha-old',
             },
           ]),
@@ -211,15 +261,13 @@ describe('githubSync', () => {
       }
 
       if (method === 'GET' && url.includes('nb-conflict-a.inkfolio.json')) {
-        getCountA++;
-        const nb = getCountA === 1 ? remoteAStale : remoteAFresh;
-        const pkg = { format: 'inkfolio-v1', exportedAt: nb.updatedAt, notebook: nb, assets: [] };
+        const pkg = { format: 'inkfolio-v1', exportedAt: remoteAFresh.updatedAt, notebook: remoteAFresh, assets: [] };
         return new Response(
           JSON.stringify({
             type: 'file',
             name: 'nb-conflict-a.inkfolio.json',
-            path: 'inkfolio/nb-conflict-a.inkfolio.json',
-            sha: getCountA === 1 ? 'sha-old' : 'sha-fresh',
+            path: 'conflict-409-test/nb-conflict-a.inkfolio.json',
+            sha: 'sha-fresh',
             content: encodeUtf8ToBase64(JSON.stringify(pkg)),
           }),
           { status: 200 }
@@ -227,7 +275,10 @@ describe('githubSync', () => {
       }
 
       if (method === 'PUT' && url.includes('nb-conflict-a.inkfolio.json')) {
-        return new Response('Conflict', { status: 409, statusText: 'Conflict' });
+        return new Response(JSON.stringify({ message: 'sha does not match' }), {
+          status: 409,
+          statusText: 'Conflict',
+        });
       }
 
       if (method === 'PUT' && url.includes('nb-ok-b.inkfolio.json')) {
@@ -237,12 +288,30 @@ describe('githubSync', () => {
       return new Response('Not Found', { status: 404 });
     }) as unknown as typeof fetch;
 
-    const result = await syncAllWithGitHub(baseConfig, [localA, localB], mockFetch);
+    const result = await syncAllWithGitHub(seedCfg, [localA, localB], mockFetch);
     expect(result.uploaded).toBe(1); // nb-ok-b still succeeded!
     expect(result.downloaded).toBe(1);
     expect(result.warnings.length).toBeGreaterThanOrEqual(1);
     expect(result.importedNotebooks.some((n) => n.id.startsWith('nb-conflict-'))).toBe(true);
     expect(result.importedNotebooks.some((n) => n.id === 'nb-conflict-a' && n.title === 'Ghi chú A (remote newest)')).toBe(true);
+  });
+
+  it('surfaces non-SHA 422 validation errors clearly without misclassifying them as conflicts', async () => {
+    const nb = makeNotebook('nb-422-val', 'Quá lớn', 5000);
+    const cfg: GitHubSyncConfig = { ...baseConfig, basePath: 'err-422-test' };
+    const mockFetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if ((init?.method ?? 'GET') === 'GET') {
+        return new Response('Not Found', { status: 404 });
+      }
+      return new Response(JSON.stringify({ message: 'File exceeds GitHub size limit' }), {
+        status: 422,
+        statusText: 'Unprocessable Entity',
+      });
+    }) as unknown as typeof fetch;
+
+    const result = await syncAllWithGitHub(cfg, [nb], mockFetch);
+    expect(result.uploaded).toBe(0);
+    expect(result.warnings[0]).toContain('File exceeds GitHub size limit');
   });
 
   it('handles 404 remote folder gracefully on first sync and uploads local notebooks', async () => {

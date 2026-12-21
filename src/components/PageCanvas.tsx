@@ -478,6 +478,7 @@ export const PageCanvas = memo(function PageCanvas({
   const bgCanvasRef = useRef<HTMLCanvasElement>(null);
   const committedCanvasRef = useRef<HTMLCanvasElement>(null);
   const activeCanvasRef = useRef<HTMLCanvasElement>(null);
+  const predictedSvgRef = useRef<SVGSVGElement>(null);
   const predictedPathRef = useRef<SVGPathElement>(null);
   const activeCtxRef = useRef<CanvasRenderingContext2D | null>(null);
   const prepaintedStrokeRef = useRef<Stroke | null>(null);
@@ -1388,9 +1389,10 @@ export const PageCanvas = memo(function PageCanvas({
         scheduleEraseFlush();
       } else if (d.mode === 'draw' && !d.snappedShape && d.tool !== 'highlighter') {
         drawIncrementalPenPoints(false);
-        // Transient 1-2 point predicted stroke tip via zero-VRAM SVG overlay to cut perceived latency
+        // Transient 1-2 point predicted stroke tip updated only on pointermove (never pointerrawupdate) to avoid 120-240Hz flicker
         const predEl = predictedPathRef.current;
-        if (predEl) {
+        const predSvg = predictedSvgRef.current;
+        if (!fromRawUpdate && predEl && predSvg) {
           const predictedRaw =
             typeof nativeEv.getPredictedEvents === 'function'
               ? nativeEv.getPredictedEvents().slice(0, 2)
@@ -1401,11 +1403,17 @@ export const PageCanvas = memo(function PageCanvas({
             const alpha = d.tool === 'pencil' ? cfg.opacity * 0.78 : cfg.opacity;
             const lastPt = d.points[d.points.length - 1];
             const baseW = d.tool === 'pencil' ? cfg.size * 0.85 : cfg.size;
-            const width = Math.max(
-              1,
-              baseW * (pressureEnabled ? 0.55 + Math.min(1, Math.max(0.05, lastPt.pressure)) * 0.8 : 1)
-            );
-            let pathD = `M ${d.liveAnchorX.toFixed(1)} ${d.liveAnchorY.toFixed(1)} L ${lastPt.x.toFixed(1)} ${lastPt.y.toFixed(1)}`;
+            const p = Math.min(1, Math.max(0.05, lastPt.pressure));
+            const factor = !pressureEnabled
+              ? 1
+              : d.tool === 'fountain'
+                ? 0.4 + p * 1.15
+                : d.tool === 'pencil'
+                  ? 0.65 + p * 0.65
+                  : 0.78 + p * 0.42;
+            const width = Math.max(1, baseW * factor);
+            // Start strictly at lastPt (not liveAnchor) so translucent/pencil strokes never double-darken
+            let pathD = `M ${lastPt.x.toFixed(1)} ${lastPt.y.toFixed(1)}`;
             for (const pev of predictedRaw) {
               const rawP = toLogicalPoint(pev, rect, zoom, pressureEnabled);
               const projected =
@@ -1426,12 +1434,12 @@ export const PageCanvas = memo(function PageCanvas({
             predEl.setAttribute('stroke', adapted);
             predEl.setAttribute('stroke-width', width.toFixed(2));
             predEl.setAttribute('stroke-opacity', alpha.toFixed(2));
-          } else {
-            predEl.setAttribute('d', '');
+            predSvg.style.display = 'block';
           }
         }
       } else if (d.mode === 'draw' || d.mode === 'lasso') {
         predictedPathRef.current?.setAttribute('d', '');
+        if (predictedSvgRef.current) predictedSvgRef.current.style.display = 'none';
         scheduleLivePreview();
       }
     },
@@ -1507,15 +1515,15 @@ export const PageCanvas = memo(function PageCanvas({
       }
     }
 
-    // Palm rejection: ignore palm-sized touch contacts (width/height >= 32px) immediately even before stylus hover
-    const isPalmContact = e.pointerType === 'touch' && (e.width >= 32 || e.height >= 32);
-    if (palmRejection && isPalmContact) {
-      return;
+    // Dismiss any pending action toast (e.g. scratch-out Undo) once the user starts a new interaction
+    if (useAppStore.getState().toast?.action) {
+      useAppStore.getState().dismissToast();
     }
 
-    // Palm rejection: pen draws with touchAction: 'none'; fingers scroll/pinch smoothly unless pen is active/nearby
+    // Palm rejection: pen draws with touchAction: 'none'; fingers scroll/pinch smoothly unless pen is active/nearby or palm-sized contact
     if (palmRejection && e.pointerType === 'touch' && activeTool !== 'pan') {
-      if (drawingRef.current.active || performance.now() - lastPenTimeRef.current < 500) {
+      const isPalmContact = stylusMarkedRef.current && (e.width >= 48 || e.height >= 48);
+      if (isPalmContact || drawingRef.current.active || performance.now() - lastPenTimeRef.current < 500) {
         return;
       }
       touchPointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -1655,8 +1663,7 @@ export const PageCanvas = memo(function PageCanvas({
       const prev = touchPointersRef.current.get(e.pointerId);
       if (!prev) return;
       if (
-        e.width >= 32 ||
-        e.height >= 32 ||
+        (stylusMarkedRef.current && (e.width >= 48 || e.height >= 48)) ||
         drawingRef.current.active ||
         performance.now() - lastPenTimeRef.current < 500
       ) {
@@ -1746,12 +1753,14 @@ export const PageCanvas = memo(function PageCanvas({
 
     const clearActiveOverlay = () => {
       predictedPathRef.current?.setAttribute('d', '');
+      if (predictedSvgRef.current) predictedSvgRef.current.style.display = 'none';
       if (canvas) {
         const ctx = getActiveCtx();
         ctx?.clearRect(0, 0, canvas.width, canvas.height);
       }
     };
     predictedPathRef.current?.setAttribute('d', '');
+    if (predictedSvgRef.current) predictedSvgRef.current.style.display = 'none';
 
     if (mode === 'lasso') {
       clearActiveOverlay();
@@ -1812,10 +1821,16 @@ export const PageCanvas = memo(function PageCanvas({
         const scratch = isScratchOutGesture(points, page.strokes, tool, zoom);
         if (scratch.triggered) {
           clearActiveOverlay();
+          const targetNotebookId = useAppStore.getState().activeNotebookId;
           eraseStrokesByIds(page.id, scratch.erasedIds);
           showToast(`Đã gạch xóa ${scratch.erasedIds.length} nét`, {
             label: t('topbar.undo'),
-            onClick: () => useAppStore.getState().undo(),
+            onClick: () => {
+              const st = useAppStore.getState();
+              if (st.activeNotebookId === targetNotebookId) {
+                st.undo();
+              }
+            },
           });
           return;
         }
@@ -2342,7 +2357,9 @@ export const PageCanvas = memo(function PageCanvas({
               className={`absolute inset-0 h-full w-full ${cursorClass}`}
             />
             <svg
+              ref={predictedSvgRef}
               viewBox={`0 0 ${page.width} ${page.height}`}
+              style={{ display: 'none' }}
               className="pointer-events-none absolute inset-0 h-full w-full"
             >
               <path

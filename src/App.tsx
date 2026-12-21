@@ -551,18 +551,22 @@ export function App() {
 
   // Flush debounced notebook writes before tab hide / window close
   useEffect(() => {
-    const onHideOrUnload = () => {
+    const onVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
-        flushPendingNotebookSaves();
+        // Alt-Tab / minimize: flush fast IndexedDB saves only; keep 10s folder sync debounce intact
+        flushPendingNotebookSaves({ includeFolderSync: false });
       }
     };
-    window.addEventListener('beforeunload', flushPendingNotebookSaves);
-    window.addEventListener('pagehide', flushPendingNotebookSaves);
-    document.addEventListener('visibilitychange', onHideOrUnload);
+    const onUnload = () => {
+      flushPendingNotebookSaves({ includeFolderSync: true });
+    };
+    window.addEventListener('beforeunload', onUnload);
+    window.addEventListener('pagehide', onUnload);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
-      window.removeEventListener('beforeunload', flushPendingNotebookSaves);
-      window.removeEventListener('pagehide', flushPendingNotebookSaves);
-      document.removeEventListener('visibilitychange', onHideOrUnload);
+      window.removeEventListener('beforeunload', onUnload);
+      window.removeEventListener('pagehide', onUnload);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, []);
 

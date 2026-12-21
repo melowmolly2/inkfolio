@@ -48,6 +48,8 @@ import {
   setMeta,
 } from '../storage/db';
 import {
+  buildConflictCopy,
+  computeNotebookContentHash,
   getLocalServerSyncStatus,
   importNotebookBackupJSON,
   importNotebooksFromFolder,
@@ -198,7 +200,7 @@ interface AppState {
   swapSplitView: () => void;
   setSplitRatio: (ratio: number) => void;
   setPageOcrText: (pageId: string, ocrText: string) => void;
-  mergeSyncedNotebooks: (incoming: Notebook[]) => void;
+  mergeSyncedNotebooks: (incoming: Notebook[], snapshotHashes?: Record<string, string>) => void;
 
   selectNotebook: (notebookId: string, pageId?: string) => void;
   createNotebook: (opts: {
@@ -363,10 +365,13 @@ function collectReferencedAssetIds(notebooks: Notebook[]): Set<string> {
   return refs;
 }
 
-export function flushPendingNotebookSaves(): void {
+export function flushPendingNotebookSaves(opts?: { includeFolderSync?: boolean }): void {
+  const includeFolderSync = opts?.includeFolderSync !== false;
   if (
     !getStoreRef ||
-    (saveTimers.size === 0 && saveIdleHandles.size === 0 && folderSyncTimers.size === 0)
+    (saveTimers.size === 0 &&
+      saveIdleHandles.size === 0 &&
+      (!includeFolderSync || folderSyncTimers.size === 0))
   ) {
     return;
   }
@@ -375,10 +380,11 @@ export function flushPendingNotebookSaves(): void {
   const pendingIds = new Set<string>([
     ...saveTimers.keys(),
     ...saveIdleHandles.keys(),
-    ...folderSyncTimers.keys(),
+    ...(includeFolderSync ? folderSyncTimers.keys() : []),
   ]);
 
   for (const nbId of pendingIds) {
+    const hadDbSave = saveTimers.has(nbId) || saveIdleHandles.has(nbId);
     const timer = saveTimers.get(nbId);
     if (timer !== undefined) {
       window.clearTimeout(timer);
@@ -391,15 +397,20 @@ export function flushPendingNotebookSaves(): void {
       }
       saveIdleHandles.delete(nbId);
     }
-    const hadFolderSync = folderSyncTimers.has(nbId);
-    const folderTimer = folderSyncTimers.get(nbId);
-    if (folderTimer !== undefined) {
-      window.clearTimeout(folderTimer);
-      folderSyncTimers.delete(nbId);
+    let hadFolderSync = false;
+    if (includeFolderSync) {
+      hadFolderSync = folderSyncTimers.has(nbId);
+      const folderTimer = folderSyncTimers.get(nbId);
+      if (folderTimer !== undefined) {
+        window.clearTimeout(folderTimer);
+        folderSyncTimers.delete(nbId);
+      }
     }
     const latest = notebooks.find((n) => n.id === nbId);
     if (latest) {
-      void saveNotebook(latest);
+      if (hadDbSave) {
+        void saveNotebook(latest);
+      }
       if (hadFolderSync) {
         if (state.syncDirPath) {
           void syncNotebookViaLocalServer(latest, state.folders).catch(() => undefined);
@@ -1122,16 +1133,33 @@ export const useAppStore = create<AppState>((set, get) => {
       );
     },
 
-    mergeSyncedNotebooks: (incoming) => {
+    mergeSyncedNotebooks: (incoming, snapshotHashes) => {
       if (incoming.length === 0) return;
       set((s) => {
         const byId = new Map(s.notebooks.map((n) => [n.id, n]));
+        const nextHistory = { ...s.historyByNotebook };
         for (const nb of incoming) {
+          const current = byId.get(nb.id);
+          const snapHash = snapshotHashes?.[nb.id];
+          if (current && snapHash) {
+            const currentHash = computeNotebookContentHash(current);
+            const incomingHash = computeNotebookContentHash(nb);
+            if (currentHash !== snapHash && currentHash !== incomingHash) {
+              // User edited this notebook while sync was in-flight: preserve their edits as a conflict copy
+              const midSyncCopy = buildConflictCopy(current, 'Mid-sync edit');
+              byId.set(midSyncCopy.id, midSyncCopy);
+              void saveNotebook(midSyncCopy);
+            }
+          }
           byId.set(nb.id, nb);
           void saveNotebook(nb);
+          // Reset undo/redo history for synced notebooks so Undo cannot revert freshly pulled changes
+          if (current) {
+            delete nextHistory[nb.id];
+          }
         }
         const merged = Array.from(byId.values()).sort((a, b) => b.updatedAt - a.updatedAt);
-        return { notebooks: merged };
+        return { notebooks: merged, historyByNotebook: nextHistory };
       });
     },
 

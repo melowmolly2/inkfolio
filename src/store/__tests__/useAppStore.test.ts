@@ -43,17 +43,21 @@ vi.mock('../../storage/db', () => ({
   }),
 }));
 
-vi.mock('../../storage/localSync', () => ({
-  getLocalServerSyncStatus: vi.fn(async () => ({ available: false, syncDir: null })),
-  importNotebookBackupJSON: vi.fn(),
-  importNotebooksFromFolder: vi.fn(async () => []),
-  importNotebooksViaLocalServer: vi.fn(async () => []),
-  isDirectoryPickerSupported: vi.fn(() => false),
-  pickFolderViaLocalServer: vi.fn(),
-  pickSyncFolder: vi.fn(),
-  syncNotebookToFolder: vi.fn(),
-  syncNotebookViaLocalServer: vi.fn(),
-}));
+vi.mock('../../storage/localSync', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../storage/localSync')>();
+  return {
+    ...actual,
+    getLocalServerSyncStatus: vi.fn(async () => ({ available: false, syncDir: null })),
+    importNotebookBackupJSON: vi.fn(),
+    importNotebooksFromFolder: vi.fn(async () => []),
+    importNotebooksViaLocalServer: vi.fn(async () => []),
+    isDirectoryPickerSupported: vi.fn(() => false),
+    pickFolderViaLocalServer: vi.fn(),
+    pickSyncFolder: vi.fn(),
+    syncNotebookToFolder: vi.fn(),
+    syncNotebookViaLocalServer: vi.fn(),
+  };
+});
 
 import { buildFolderTreeOptions, getDescendantFolderIds } from '../../engine/folders';
 import { fitImageDimensions, useAppStore } from '../useAppStore';
@@ -696,5 +700,47 @@ describe('useAppStore', () => {
       },
     ]);
     expect(useAppStore.getState().notebooks.some((n) => n.id === 'nb-remote-1')).toBe(true);
+  });
+
+  it('mergeSyncedNotebooks preserves mid-sync local edits as a conflict copy and resets undo history', async () => {
+    const { computeNotebookContentHash } = await import('../../storage/localSync');
+    const store = useAppStore.getState();
+
+    store.createNotebook({
+      title: 'Sync Target',
+      folderId: null,
+      coverColor: '#111827',
+      template: 'blank',
+      pageSize: 'a4',
+    });
+    const nbId = useAppStore.getState().activeNotebookId!;
+    const pageId = useAppStore.getState().activePageId!;
+
+    // Snapshot hash before sync starts
+    const beforeNb = useAppStore.getState().notebooks.find((n) => n.id === nbId)!;
+    const snapHashes = { [nbId]: computeNotebookContentHash(beforeNb) };
+
+    // User draws a stroke WHILE sync is running
+    store.addStroke(pageId, makeStroke('mid-sync-stroke'));
+    expect(useAppStore.getState().historyByNotebook[nbId]?.past.length).toBeGreaterThan(0);
+
+    // Sync returns a remote version of the same notebook
+    const remoteNb = {
+      ...structuredClone(beforeNb),
+      title: 'Sync Target (remote)',
+      updatedAt: beforeNb.updatedAt + 10000,
+    };
+    store.mergeSyncedNotebooks([remoteNb], snapHashes);
+
+    const stateAfter = useAppStore.getState();
+    // Remote version applied AND mid-sync local edit preserved as conflict copy
+    expect(stateAfter.notebooks.find((n) => n.id === nbId)?.title).toBe('Sync Target (remote)');
+    const conflictCopy = stateAfter.notebooks.find(
+      (n) => n.id.startsWith('nb-conflict-') && n.title.includes('Mid-sync edit')
+    );
+    expect(conflictCopy).toBeDefined();
+    expect(conflictCopy?.pages[0].strokes.some((s) => s.id === 'mid-sync-stroke')).toBe(true);
+    // Undo history for synced notebook was reset so Undo cannot revert remote pull
+    expect(stateAfter.historyByNotebook[nbId]).toBeUndefined();
   });
 });

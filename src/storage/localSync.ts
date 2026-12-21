@@ -383,7 +383,10 @@ export async function syncNotebookToFolder(
   }
 }
 
-export async function restoreSerializedPackage(pkg: SerializedNotebookPackage): Promise<Notebook> {
+export async function restoreSerializedPackage(
+  pkg: SerializedNotebookPackage,
+  opts?: { persistNotebook?: boolean }
+): Promise<Notebook> {
   if (pkg.format !== 'inkfolio-v1' || !pkg.notebook) {
     throw new Error('Định dạng tệp InkFolio không hợp lệ.');
   }
@@ -397,7 +400,9 @@ export async function restoreSerializedPackage(pkg: SerializedNotebookPackage): 
     };
     await saveAsset(record);
   }
-  await saveNotebook(pkg.notebook);
+  if (opts?.persistNotebook !== false) {
+    await saveNotebook(pkg.notebook);
+  }
   return pkg.notebook;
 }
 
