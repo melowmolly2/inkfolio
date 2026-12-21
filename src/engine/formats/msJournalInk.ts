@@ -276,8 +276,12 @@ export async function importMsJournalInkBuffer(
     try {
       const metaRes = db.exec('SELECT color FROM metadata LIMIT 1');
       const rawColor = metaRes[0]?.values?.[0]?.[0];
-      if (typeof rawColor === 'string' && rawColor.length >= 7) {
-        coverColor = rawColor.length === 9 ? `#${rawColor.slice(3)}` : rawColor;
+      if (typeof rawColor === 'string') {
+        if (/^#[0-9a-f]{8}$/i.test(rawColor)) {
+          coverColor = `#${rawColor.slice(3)}`;
+        } else if (/^#[0-9a-f]{6}$/i.test(rawColor)) {
+          coverColor = rawColor;
+        }
       }
     } catch {
       // Default cover color
@@ -366,6 +370,8 @@ export async function importMsJournalInkBuffer(
 
     const pages: Page[] = [];
     const pendingAssets: AssetRecord[] = [];
+    const MAX_RASTER_BUDGET_BYTES = 180 * 1024 * 1024;
+    let totalRasterBytes = 0;
 
     try {
       for (const row of pageRows) {
@@ -386,6 +392,8 @@ export async function importMsJournalInkBuffer(
         ) => {
           const imgBytes = readRasterBytes(ownerId);
           if (!imgBytes || (!isPngBytes(imgBytes) && !isJpegBytes(imgBytes))) return;
+          if (totalRasterBytes + imgBytes.byteLength > MAX_RASTER_BUDGET_BYTES) return;
+          totalRasterBytes += imgBytes.byteLength;
           const mime = isPngBytes(imgBytes) ? 'image/png' : 'image/jpeg';
           const ext = mime === 'image/png' ? 'png' : 'jpg';
           const assetId = `ink-img-${crypto.randomUUID()}`;

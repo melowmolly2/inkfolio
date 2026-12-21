@@ -11,6 +11,8 @@ function splitMarkdownChunks(mdText: string): MdChunk[] {
   const chunks: MdChunk[] = [];
   let buf: string[] = [];
   let inCodeFence = false;
+  let fenceChar = '';
+  let fenceLen = 0;
   let inMathBlock = false;
 
   const flush = (isCode: boolean) => {
@@ -34,17 +36,28 @@ function splitMarkdownChunks(mdText: string): MdChunk[] {
   for (const line of lines) {
     const trimmed = line.trim();
 
-    if (trimmed.startsWith('```')) {
+    const fenceMatch = /^(`{3,}|~{3,})/.exec(trimmed);
+    if (fenceMatch) {
       if (!inCodeFence) {
         flush(false);
         inCodeFence = true;
+        fenceChar = fenceMatch[1][0];
+        fenceLen = fenceMatch[1].length;
         buf.push(line);
-      } else {
+        continue;
+      }
+      if (
+        fenceMatch[1][0] === fenceChar &&
+        fenceMatch[1].length >= fenceLen &&
+        trimmed.slice(fenceMatch[1].length).trim() === ''
+      ) {
         buf.push(line);
         inCodeFence = false;
+        fenceChar = '';
+        fenceLen = 0;
         flush(true);
+        continue;
       }
-      continue;
     }
 
     if (inCodeFence) {
@@ -52,20 +65,18 @@ function splitMarkdownChunks(mdText: string): MdChunk[] {
       continue;
     }
 
-    if (trimmed === '$$' || (trimmed.startsWith('$$') && !trimmed.endsWith('$$'))) {
-      if (!inMathBlock) {
-        flush(false);
-        inMathBlock = true;
-        buf.push(line);
-      } else {
-        buf.push(line);
+    if (inMathBlock) {
+      buf.push(line);
+      if (trimmed === '$$' || trimmed.endsWith('$$')) {
         inMathBlock = false;
         flush(false);
       }
       continue;
     }
 
-    if (inMathBlock) {
+    if (trimmed === '$$' || (trimmed.startsWith('$$') && !trimmed.endsWith('$$'))) {
+      flush(false);
+      inMathBlock = true;
       buf.push(line);
       continue;
     }

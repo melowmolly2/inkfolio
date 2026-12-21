@@ -43,8 +43,9 @@ const PRESET_COLORS: Record<string, string> = {
 
 function resolveCanvasColor(raw?: string, fallback = '#2563eb'): string {
   if (!raw) return fallback;
-  if (PRESET_COLORS[raw]) return PRESET_COLORS[raw];
-  return raw.startsWith('#') ? raw : fallback;
+  const trimmed = raw.trim();
+  if (PRESET_COLORS[trimmed]) return PRESET_COLORS[trimmed];
+  return /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(trimmed) ? trimmed : fallback;
 }
 
 function anchorPoint(
@@ -69,8 +70,19 @@ function anchorPoint(
  * Import an Obsidian JSON Canvas (`.canvas`) file into an InkFolio notebook.
  */
 export function importObsidianCanvasJson(jsonText: string, fileName = 'board.canvas'): Notebook {
-  const parsed = JSON.parse(jsonText) as CanvasDocument;
-  const nodes = Array.isArray(parsed.nodes) ? parsed.nodes : [];
+  const parsed = JSON.parse(jsonText) as CanvasDocument | null;
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error('Tệp Obsidian Canvas không hợp lệ.');
+  }
+  const nodes = (Array.isArray(parsed.nodes) ? parsed.nodes : []).filter(
+    (n) =>
+      n &&
+      typeof n === 'object' &&
+      Number.isFinite(n.x) &&
+      Number.isFinite(n.y) &&
+      Number.isFinite(n.width) &&
+      Number.isFinite(n.height)
+  );
   const edges = Array.isArray(parsed.edges) ? parsed.edges : [];
 
   let minX = Infinity;

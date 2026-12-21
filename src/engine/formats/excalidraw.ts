@@ -32,6 +32,17 @@ interface ExcalidrawDocument {
   };
 }
 
+function minMaxNums(values: number[]): [number, number] {
+  let min = Infinity;
+  let max = -Infinity;
+  for (let i = 0; i < values.length; i++) {
+    const v = values[i];
+    if (v < min) min = v;
+    if (v > max) max = v;
+  }
+  return [min, max];
+}
+
 function makeBaseElement(
   id: string,
   type: string,
@@ -88,18 +99,16 @@ export function exportNotebookToExcalidrawJson(notebook: Notebook, pageOnly?: Pa
           continue;
         }
         if (sh.kind === 'rectangle' && sh.points.length >= 3) {
-          const xs = sh.points.map((p) => p.x);
-          const ys = sh.points.map((p) => p.y);
-          const minX = Math.min(...xs);
-          const minY = Math.min(...ys);
+          const [minX, maxX] = minMaxNums(sh.points.map((p) => p.x));
+          const [minY, maxY] = minMaxNums(sh.points.map((p) => p.y));
           elements.push(
             makeBaseElement(
               s.id,
               'rectangle',
               minX,
               minY + yOffset,
-              Math.max(4, Math.max(...xs) - minX),
-              Math.max(4, Math.max(...ys) - minY),
+              Math.max(4, maxX - minX),
+              Math.max(4, maxY - minY),
               s.color,
               strokeWidth,
               opacity
@@ -111,16 +120,16 @@ export function exportNotebookToExcalidrawJson(notebook: Notebook, pageOnly?: Pa
           const p0 = sh.points[0];
           const rel: [number, number][] = sh.points.map((p) => [p.x - p0.x, p.y - p0.y]);
           rel.push([0, 0]);
-          const xs = rel.map((p) => p[0]);
-          const ys = rel.map((p) => p[1]);
+          const [minRx, maxRx] = minMaxNums(rel.map((p) => p[0]));
+          const [minRy, maxRy] = minMaxNums(rel.map((p) => p[1]));
           elements.push({
             ...makeBaseElement(
               s.id,
               'line',
               p0.x,
               p0.y + yOffset,
-              Math.max(4, Math.max(...xs) - Math.min(...xs)),
-              Math.max(4, Math.max(...ys) - Math.min(...ys)),
+              Math.max(4, maxRx - minRx),
+              Math.max(4, maxRy - minRy),
               s.color,
               strokeWidth,
               opacity
@@ -155,16 +164,16 @@ export function exportNotebookToExcalidrawJson(notebook: Notebook, pageOnly?: Pa
       if (s.points.length === 0) continue;
       const p0 = s.points[0];
       const relPoints = s.points.map((p) => [p.x - p0.x, p.y - p0.y] as [number, number]);
-      const xs = relPoints.map((p) => p[0]);
-      const ys = relPoints.map((p) => p[1]);
+      const [minRx, maxRx] = minMaxNums(relPoints.map((p) => p[0]));
+      const [minRy, maxRy] = minMaxNums(relPoints.map((p) => p[1]));
       elements.push({
         ...makeBaseElement(
           s.id,
           'freedraw',
           p0.x,
           p0.y + yOffset,
-          Math.max(1, Math.max(...xs) - Math.min(...xs)),
-          Math.max(1, Math.max(...ys) - Math.min(...ys)),
+          Math.max(1, maxRx - minRx),
+          Math.max(1, maxRy - minRy),
           s.color,
           strokeWidth,
           opacity
@@ -221,7 +230,9 @@ export function importExcalidrawJson(rawJson: string, filename: string): Noteboo
     throw new Error('Tệp không phải định dạng Excalidraw hợp lệ');
   }
 
-  const activeElements = parsed.elements.filter((el) => !el.isDeleted);
+  const activeElements = parsed.elements.filter(
+    (el) => el && !el.isDeleted && Number.isFinite(el.x) && Number.isFinite(el.y)
+  );
 
   // Compute bounding box to normalize negative/large scene coordinates onto InkFolio page
   let minX = Infinity;
@@ -230,13 +241,15 @@ export function importExcalidrawJson(rawJson: string, filename: string): Noteboo
   let maxY = -Infinity;
 
   for (const el of activeElements) {
-    if (typeof el.x !== 'number' || typeof el.y !== 'number') continue;
-    minX = Math.min(minX, el.x);
-    minY = Math.min(minY, el.y);
-    maxX = Math.max(maxX, el.x + (el.width || 0));
-    maxY = Math.max(maxY, el.y + (el.height || 0));
+    const w = Number.isFinite(el.width) ? el.width : 0;
+    const h = Number.isFinite(el.height) ? el.height : 0;
+    minX = Math.min(minX, el.x, el.x + w);
+    minY = Math.min(minY, el.y, el.y + h);
+    maxX = Math.max(maxX, el.x, el.x + w);
+    maxY = Math.max(maxY, el.y, el.y + h);
     if (Array.isArray(el.points)) {
       for (const pt of el.points) {
+        if (!Array.isArray(pt) || !Number.isFinite(pt[0]) || !Number.isFinite(pt[1])) continue;
         minX = Math.min(minX, el.x + pt[0]);
         minY = Math.min(minY, el.y + pt[1]);
         maxX = Math.max(maxX, el.x + pt[0]);
@@ -279,7 +292,12 @@ export function importExcalidrawJson(rawJson: string, filename: string): Noteboo
     }
 
     if (el.type === 'freedraw' && Array.isArray(el.points) && el.points.length > 0) {
-      const points: StrokePoint[] = el.points.map((pt, idx) => ({
+      const validPts = el.points.filter(
+        (pt): pt is [number, number] =>
+          Array.isArray(pt) && Number.isFinite(pt[0]) && Number.isFinite(pt[1])
+      );
+      if (validPts.length === 0) continue;
+      const points: StrokePoint[] = validPts.map((pt, idx) => ({
         x: (el.x + pt[0]) * scale + shiftX,
         y: (el.y + pt[1]) * scale + shiftY,
         pressure: el.pressures?.[idx] ?? 0.5,
@@ -300,7 +318,12 @@ export function importExcalidrawJson(rawJson: string, filename: string): Noteboo
     }
 
     if ((el.type === 'line' || el.type === 'arrow') && Array.isArray(el.points) && el.points.length >= 2) {
-      const absPts = el.points.map((pt) => ({
+      const validPts = el.points.filter(
+        (pt): pt is [number, number] =>
+          Array.isArray(pt) && Number.isFinite(pt[0]) && Number.isFinite(pt[1])
+      );
+      if (validPts.length < 2) continue;
+      const absPts = validPts.map((pt) => ({
         x: (el.x + pt[0]) * scale + shiftX,
         y: (el.y + pt[1]) * scale + shiftY,
       }));
@@ -320,10 +343,12 @@ export function importExcalidrawJson(rawJson: string, filename: string): Noteboo
     }
 
     if (el.type === 'rectangle') {
-      const x0 = el.x * scale + shiftX;
-      const y0 = el.y * scale + shiftY;
-      const w = (el.width || 60) * scale;
-      const h = (el.height || 40) * scale;
+      const rawW = Number.isFinite(el.width) && el.width !== 0 ? el.width : 60;
+      const rawH = Number.isFinite(el.height) && el.height !== 0 ? el.height : 40;
+      const x0 = Math.min(el.x, el.x + rawW) * scale + shiftX;
+      const y0 = Math.min(el.y, el.y + rawH) * scale + shiftY;
+      const w = Math.abs(rawW) * scale;
+      const h = Math.abs(rawH) * scale;
       const pts = [
         { x: x0, y: y0 },
         { x: x0 + w, y: y0 },
@@ -345,10 +370,12 @@ export function importExcalidrawJson(rawJson: string, filename: string): Noteboo
     }
 
     if (el.type === 'ellipse') {
-      const rx = Math.max(8, ((el.width || 60) * scale) / 2);
-      const ry = Math.max(8, ((el.height || 60) * scale) / 2);
-      const cx = el.x * scale + shiftX + rx;
-      const cy = el.y * scale + shiftY + ry;
+      const rawW = Number.isFinite(el.width) && el.width !== 0 ? el.width : 60;
+      const rawH = Number.isFinite(el.height) && el.height !== 0 ? el.height : 60;
+      const rx = Math.max(8, (Math.abs(rawW) * scale) / 2);
+      const ry = Math.max(8, (Math.abs(rawH) * scale) / 2);
+      const cx = Math.min(el.x, el.x + rawW) * scale + shiftX + rx;
+      const cy = Math.min(el.y, el.y + rawH) * scale + shiftY + ry;
       const shape = { kind: 'ellipse' as const, points: [], cx, cy, rx, ry };
       strokes.push({
         id: `exc-${crypto.randomUUID()}`,

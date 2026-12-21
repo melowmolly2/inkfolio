@@ -11,8 +11,19 @@ function escapeXml(str: string): string {
 }
 
 function getAttr(attrStr: string, name: string, fallback = ''): string {
-  const m = new RegExp(`${name}="([^"]*)"`, 'i').exec(attrStr);
-  return m ? m[1] : fallback;
+  const m = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i').exec(attrStr);
+  return m ? (m[1] ?? m[2] ?? fallback) : fallback;
+}
+
+function getBrushProp(body: string, propName: string): string {
+  const tagRe = /<brushProperty\b([^>]*)\/?>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = tagRe.exec(body)) !== null) {
+    if (getAttr(m[1], 'name').toLowerCase() === propName.toLowerCase()) {
+      return getAttr(m[1], 'value');
+    }
+  }
+  return '';
 }
 
 export function exportNotebookToInkMLString(notebook: Notebook): string {
@@ -98,21 +109,21 @@ export function importInkMLString(xml: string, filename: string): Notebook {
     const id = getAttr(bMatch[1], 'xml:id') || getAttr(bMatch[1], 'id');
     if (!id) continue;
     const body = bMatch[2];
-    const colorM = /name="color"\s+value="([^"]*)"/i.exec(body);
-    const widthM = /name="width"\s+value="([^"]*)"/i.exec(body);
-    const toolM = /<annotation[^>]*type="inkfolioTool"[^>]*>([^<]+)<\/annotation>/i.exec(body);
-    const tipM = /name="tip"\s+value="([^"]*)"/i.exec(body);
+    const colorVal = getBrushProp(body, 'color');
+    const widthVal = getBrushProp(body, 'width');
+    const toolM = /<annotation[^>]*type\s*=\s*(?:"inkfolioTool"|'inkfolioTool')[^>]*>([^<]+)<\/annotation>/i.exec(body);
+    const tipVal = getBrushProp(body, 'tip');
 
     const tool: PenTool =
-      toolM?.[1] === 'highlighter' || tipM?.[1] === 'rectangular'
+      toolM?.[1] === 'highlighter' || tipVal === 'rectangular'
         ? 'highlighter'
         : toolM?.[1] === 'fountain' || toolM?.[1] === 'pencil'
           ? (toolM[1] as PenTool)
           : 'ballpoint';
 
     brushes.set(id.replace(/^#/, ''), {
-      color: colorM?.[1] || '#18181b',
-      size: Math.max(1.5, parseFloat(widthM?.[1] || '3') || 3),
+      color: colorVal || '#18181b',
+      size: Math.max(1.5, parseFloat(widthVal || '3') || 3),
       tool,
     });
   }
@@ -194,7 +205,7 @@ export function importInkMLString(xml: string, filename: string): Notebook {
   const page: Page = {
     id: `page-${crypto.randomUUID()}`,
     width: pageW,
-    height: Math.min(3000, pageH),
+    height: Math.min(12000, pageH),
     template: 'ruled',
     lineSpacing: 32,
     strokes,

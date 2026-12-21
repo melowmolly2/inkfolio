@@ -56,22 +56,38 @@ function parseTransform(raw: string | undefined, parent: TransformState): Transf
   if (!raw) return parent;
   let { tx, ty, sx, sy } = parent;
 
-  const tMatch = /translate\(\s*([^)]+)\)/i.exec(raw);
-  if (tMatch) {
-    const nums = tMatch[1].trim().split(/[\s,]+/).map(Number);
-    if (Number.isFinite(nums[0])) tx += nums[0] * sx;
-    if (Number.isFinite(nums[1])) ty += nums[1] * sy;
-  }
-
-  const sMatch = /scale\(\s*([^)]+)\)/i.exec(raw);
-  if (sMatch) {
-    const nums = sMatch[1].trim().split(/[\s,]+/).map(Number);
-    if (Number.isFinite(nums[0])) sx *= nums[0];
-    if (Number.isFinite(nums[1])) sy *= nums[1];
-    else if (Number.isFinite(nums[0])) sy *= nums[0];
+  const opRe = /(translate|scale|matrix)\(\s*([^)]+)\)/gi;
+  let m: RegExpExecArray | null;
+  while ((m = opRe.exec(raw)) !== null) {
+    const op = m[1].toLowerCase();
+    const nums = m[2].trim().split(/[\s,]+/).map(Number);
+    if (op === 'translate') {
+      if (Number.isFinite(nums[0])) tx += nums[0] * sx;
+      if (Number.isFinite(nums[1])) ty += nums[1] * sy;
+    } else if (op === 'scale') {
+      if (Number.isFinite(nums[0])) sx *= nums[0];
+      if (Number.isFinite(nums[1])) sy *= nums[1];
+      else if (Number.isFinite(nums[0])) sy *= nums[0];
+    } else if (op === 'matrix' && nums.length >= 6 && nums.every(Number.isFinite)) {
+      // Axis-aligned affine matrix(a, b, c, d, e, f)
+      const [a, , , d, e, f] = nums;
+      tx += e * sx;
+      ty += f * sy;
+      sx *= a;
+      sy *= d;
+    }
   }
 
   return { tx, ty, sx, sy };
+}
+
+function decodeXmlEntities(text: string): string {
+  return text
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&amp;/g, '&');
 }
 
 function sampleSvgPath(d: string): { x: number; y: number }[][] {
@@ -425,9 +441,12 @@ export function importSvgString(svgText: string, fileName = 'vector.svg'): Noteb
     }
 
     if (tag === 'text' && !selfClosing) {
-      const closeIdx = cleaned.indexOf('</text>', tagRe.lastIndex);
-      if (closeIdx !== -1) {
-        const textBody = cleaned.slice(tagRe.lastIndex, closeIdx).replace(/<[^>]+>/g, '').trim();
+      const rest = cleaned.slice(tagRe.lastIndex);
+      const closeMatch = /<\/text>/i.exec(rest);
+      if (closeMatch) {
+        const textBody = decodeXmlEntities(
+          rest.slice(0, closeMatch.index).replace(/<[^>]+>/g, '')
+        ).trim();
         if (textBody) {
           rawTexts.push({
             x: applyX(Number.parseFloat(attrs.x ?? '20') || 20),

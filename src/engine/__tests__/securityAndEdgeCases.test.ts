@@ -4,7 +4,9 @@ import { buildConflictCopy, notebookBaseName, notebookToObsidianMarkdown } from 
 import { buildPageSvgString } from '../export';
 import { exportNotebookToExcalidrawJson, importExcalidrawJson } from '../formats/excalidraw';
 import { importInkMLString } from '../formats/inkml';
+import { importMarkdownString } from '../formats/markdownImport';
 import { parseMsJournalInkBlob } from '../formats/msJournalInk';
+import { importObsidianCanvasJson } from '../formats/obsidianCanvas';
 import { importSvgString } from '../formats/svgImport';
 import { importXoppBuffer } from '../formats/xournalpp';
 import { isScratchOutGesture } from '../gestures';
@@ -350,5 +352,43 @@ describe('Security & Malformed Inputs / Edge Cases', () => {
     const split = splitStrokeByEraser(hlStroke, [{ x: 100, y: 116 }], 4);
     expect(split).not.toBeNull();
     expect(split!.length).toBe(2);
+  });
+
+  it('format parsers handle reversed InkML attrs, ~~~ fences, negative Excalidraw dims, Canvas sanitization, and SVG matrix/entities', () => {
+    const inkml = `<ink><definitions><brush xml:id='b1'><brushProperty value='#dc2626' name='color'/><brushProperty value='5' name='width'/></brush></definitions><trace brushRef='#b1'>10 20 0.5, 50 60 0.5</trace></ink>`;
+    const nbInkml = importInkMLString(inkml, 'test.inkml');
+    expect(nbInkml.pages[0].strokes[0].color).toBe('#dc2626');
+    expect(nbInkml.pages[0].strokes[0].size).toBe(5);
+
+    const md = '# Title\n\n~~~ts\nconst a = 1;\n~~~\n\n$$x = 1\ny = 2$$\n\nAfter math';
+    const nbMd = importMarkdownString(md, 'doc.md');
+    const blocks = nbMd.pages[0].textBlocks;
+    expect(blocks.some((b) => b.fontFamily === 'mono' && b.content.includes('const a = 1;'))).toBe(true);
+    expect(blocks.some((b) => b.content === 'After math')).toBe(true);
+
+    const exc = JSON.stringify({
+      type: 'excalidraw',
+      version: 2,
+      elements: [
+        { id: 'r1', type: 'rectangle', x: 200, y: 200, width: -100, height: -80 },
+        { id: 'e1', type: 'ellipse', x: 150, y: 150, width: -60, height: -40 },
+      ],
+    });
+    const nbExc = importExcalidrawJson(exc, 'neg.excalidraw');
+    expect(nbExc.pages[0].strokes).toHaveLength(2);
+    expect(nbExc.pages[0].strokes[1].shape?.rx).toBeGreaterThanOrEqual(25);
+
+    const canvas = JSON.stringify({
+      nodes: [
+        { id: 'n1', type: 'text', x: 10, y: 20, width: 120, height: 60, text: 'Ok', color: '#000" onload="x' },
+      ],
+      edges: [],
+    });
+    const nbCanvas = importObsidianCanvasJson(canvas, 'safe.canvas');
+    expect(nbCanvas.pages[0].textBlocks[0].color).toBe('#18181b');
+
+    const svg = `<svg viewBox="0 0 200 200"><g transform="matrix(2, 0, 0, 2, 10, 20)"><text x="5" y="10">A &amp; B &lt; C</text></g></svg>`;
+    const nbSvg = importSvgString(svg, 'mat.svg');
+    expect(nbSvg.pages[0].textBlocks[0].content).toBe('A & B < C');
   });
 });
