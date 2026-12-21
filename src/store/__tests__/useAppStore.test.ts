@@ -868,7 +868,7 @@ describe('useAppStore', () => {
     expect(getPage().lineSpacing).toBe(35);
 
     // Slider drag with 1 snapshot collapses multiple updates into a single undo step
-    store.recordHistorySnapshot();
+    store.snapshotHistory();
     store.setPageLineSpacing(pageId, 44, false);
     store.setPageLineSpacing(pageId, 48, false);
     store.setPageLineSpacing(pageId, 52, false);

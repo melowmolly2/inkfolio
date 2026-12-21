@@ -536,4 +536,123 @@ describe('testWebDavConnection', () => {
     expect(r.importedNotebooks.some((n) => n.id === 'nb-noetag-1' && n.title === 'Remote Edit')).toBe(true);
     expect(r.importedNotebooks.some((n) => n.id.startsWith('nb-conflict-') && n.title.includes('Local Edit'))).toBe(true);
   });
+
+  it('preserves conflict copy instead of blindly deleting renamed legacy slug file in Loop 2', async () => {
+    memAssets.clear();
+    const cfg: WebDavConfig = { ...baseCfg, remotePath: '/InkFolio-legacy-rename' };
+    const nbLocal: Notebook = {
+      id: 'nb-ren-1',
+      title: 'Renamed Local Title',
+      folderId: null,
+      tags: [],
+      coverColor: '#2563eb',
+      defaultTemplate: 'blank',
+      defaultPageSize: 'a4',
+      starred: false,
+      createdAt: 1000,
+      updatedAt: 5000,
+      pages: [
+        {
+          id: 'p1',
+          width: 794,
+          height: 1123,
+          template: 'blank',
+          lineSpacing: 28,
+          strokes: [],
+          textBlocks: [],
+          imageBlocks: [],
+        },
+      ],
+    };
+    const nbRemoteLegacy: Notebook = {
+      ...structuredClone(nbLocal),
+      title: 'Remote Device Title',
+      updatedAt: 6000,
+    };
+    const deletedUrls: string[] = [];
+
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (method === 'MKCOL') return new Response(null, { status: 405 });
+      if (method === 'PROPFIND') {
+        // Server only has the legacy slug file under the other device's title
+        return new Response(
+          `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:">
+            <d:response><d:href>/dav/InkFolio-legacy-rename/remote-device-title-nb-ren-1.inkfolio.json</d:href><d:propstat><d:prop><d:resourcetype/></d:prop></d:propstat></d:response>
+          </d:multistatus>`,
+          { status: 207 }
+        );
+      }
+      if (method === 'PUT' && url.endsWith('/nb-ren-1.inkfolio.json')) {
+        return new Response(null, { status: 201 });
+      }
+      if (method === 'GET' && url.endsWith('/remote-device-title-nb-ren-1.inkfolio.json')) {
+        return new Response(
+          JSON.stringify({ format: 'inkfolio-v1', exportedAt: 6000, notebook: nbRemoteLegacy, assets: [] }),
+          { status: 200 }
+        );
+      }
+      if (method === 'DELETE') {
+        deletedUrls.push(url);
+        return new Response(null, { status: 204 });
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const r = await syncAllWithWebDav(cfg, [nbLocal], { fetchImpl: mockFetch });
+    // Remote edits are preserved (pulled) AND local edits kept as conflict copy, while legacy slug is cleaned up
+    expect(r.importedNotebooks.some((n) => n.id === 'nb-ren-1' && n.title === 'Remote Device Title')).toBe(true);
+    expect(r.importedNotebooks.some((n) => n.id.startsWith('nb-conflict-') && n.title.includes('Renamed Local Title'))).toBe(true);
+    expect(deletedUrls.some((u) => u.endsWith('/remote-device-title-nb-ren-1.inkfolio.json'))).toBe(true);
+  });
+
+  it('warns and continues syncing other notebooks when one notebook has missing local assets', async () => {
+    memAssets.clear();
+    const cfg: WebDavConfig = { ...baseCfg, remotePath: '/InkFolio-missing-asset' };
+    const nbBroken: Notebook = {
+      id: 'nb-miss-1',
+      title: 'Missing Asset Note',
+      folderId: null,
+      tags: [],
+      coverColor: '#2563eb',
+      defaultTemplate: 'blank',
+      defaultPageSize: 'a4',
+      starred: false,
+      createdAt: 1000,
+      updatedAt: 2000,
+      pages: [
+        {
+          id: 'p1',
+          width: 794,
+          height: 1123,
+          template: 'blank',
+          lineSpacing: 28,
+          strokes: [],
+          textBlocks: [],
+          imageBlocks: [{ id: 'ib1', assetId: 'missing-asset-id', x: 0, y: 0, width: 100, height: 100 }],
+        },
+      ],
+    };
+    const nbHealthy: Notebook = {
+      ...structuredClone(nbBroken),
+      id: 'nb-ok-2',
+      title: 'Healthy Note',
+      pages: [{ ...structuredClone(nbBroken.pages[0]), imageBlocks: [] }],
+    };
+
+    const mockFetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      if (method === 'MKCOL') return new Response(null, { status: 405 });
+      if (method === 'PROPFIND') {
+        return new Response(`<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"></d:multistatus>`, { status: 207 });
+      }
+      if (method === 'PUT') return new Response(null, { status: 201 });
+      return new Response('Not Found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const r = await syncAllWithWebDav(cfg, [nbBroken, nbHealthy], { fetchImpl: mockFetch });
+    expect(r.uploaded).toBe(1);
+    expect(r.warnings.some((w) => w.includes('Missing Asset Note'))).toBe(true);
+  });
 });

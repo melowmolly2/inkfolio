@@ -247,7 +247,6 @@ interface AppState {
   reorderPage: (pageId: string, toIndex: number) => void;
   setPageTemplate: (pageId: string, template: PaperTemplate) => void;
   setPageLineSpacing: (pageId: string, lineSpacing: number, recordHistory?: boolean) => void;
-  recordHistorySnapshot: () => void;
 
   addStroke: (pageId: string, stroke: Stroke) => void;
   insertStamp: (pageId: string, kind: StampKind, cx?: number, cy?: number) => void;
@@ -1723,20 +1722,6 @@ export const useAppStore = create<AppState>((set, get) => {
           pages.map((p) => (p.id === pageId ? { ...p, lineSpacing: clamped } : p)),
         recordHistory
       );
-    },
-
-    recordHistorySnapshot: () => {
-      const state = get();
-      const nb = state.notebooks.find((n) => n.id === state.activeNotebookId);
-      if (!nb) return;
-      const stack = state.historyByNotebook[nb.id] ?? { past: [], future: [] };
-      const past = [...stack.past, nb.pages].slice(-MAX_HISTORY);
-      set({
-        historyByNotebook: {
-          ...state.historyByNotebook,
-          [nb.id]: { past, future: [] },
-        },
-      });
     },
 
     addStroke: (pageId, stroke) => {

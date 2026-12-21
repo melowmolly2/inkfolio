@@ -2252,7 +2252,10 @@ export const PageCanvas = memo(function PageCanvas({
   return (
     <div className="group/page relative flex flex-col items-center">
       {/* Subtle Page Header Controls */}
-      <div className="mb-1.5 flex w-full flex-wrap items-center justify-between gap-y-1 px-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+      <div
+        style={{ maxWidth: page.width * zoom }}
+        className="mb-1.5 flex w-full flex-wrap items-center justify-between gap-y-1 px-1 text-[11px] text-zinc-500 dark:text-zinc-400"
+      >
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-medium">
             {t('page.of', { current: pageIndex + 1, total: totalPages })}
@@ -2310,7 +2313,7 @@ export const PageCanvas = memo(function PageCanvas({
                   −
                 </button>
                 <span className="px-1 text-[10px] font-medium tabular-nums text-zinc-500 dark:text-zinc-400">
-                  {page.lineSpacing}px
+                  {clampLineSpacing(page.lineSpacing)}px
                 </span>
                 <button
                   type="button"

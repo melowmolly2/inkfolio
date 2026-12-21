@@ -676,4 +676,168 @@ describe('githubSync', () => {
     expect(r.importedNotebooks[0].title).toBe('Canonical Version');
     expect(deletedUrls.some((u) => u.endsWith('/stale-legacy-nb-dup-1.inkfolio.json'))).toBe(true);
   });
+
+  it('preserves offline local edits when remote tombstone arrives while remote file still exists on GitHub (fast-path)', async () => {
+    memAssets.clear();
+    const now = Date.now();
+    const cfg: GitHubSyncConfig = { ...baseConfig, basePath: 'tomb-fastpath' };
+    const nbBase = makeNotebook('nb-fp-1', 'Base Note', now - 20_000);
+    const nbEdited: Notebook = {
+      ...structuredClone(nbBase),
+      title: 'Offline Edit Before Remote Tombstone',
+      updatedAt: now - 15_000,
+    };
+
+    // 1. Seed baseline so syncState stores prevMeta.sha & prevMeta.hash
+    const seedFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (method === 'GET' && url.includes('/contents/tomb-fastpath?ref=main')) {
+        return new Response('Not Found', { status: 404 });
+      }
+      if (method === 'PUT') {
+        return new Response(JSON.stringify({ content: { sha: 'sha-same' } }), { status: 201 });
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as unknown as typeof fetch;
+    await syncAllWithGitHub(cfg, [nbBase], seedFetch);
+
+    // 2. Remote still lists nb-fp-1.inkfolio.json with same sha AND tombstones.json marks nb-fp-1 deleted
+    const tombFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (method === 'GET' && url.includes('/contents/tomb-fastpath?ref=main')) {
+        return new Response(
+          JSON.stringify([
+            {
+              type: 'file',
+              name: 'tombstones.json',
+              path: 'tomb-fastpath/tombstones.json',
+              sha: 'sha-tomb',
+            },
+            {
+              type: 'file',
+              name: 'nb-fp-1.inkfolio.json',
+              path: 'tomb-fastpath/nb-fp-1.inkfolio.json',
+              sha: 'sha-same',
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (method === 'GET' && url.includes('tombstones.json')) {
+        return new Response(
+          JSON.stringify({
+            type: 'file',
+            name: 'tombstones.json',
+            path: 'tomb-fastpath/tombstones.json',
+            sha: 'sha-tomb',
+            content: encodeUtf8ToBase64(JSON.stringify({ 'nb-fp-1': now - 5_000 })),
+          }),
+          { status: 200 }
+        );
+      }
+      if (method === 'DELETE') {
+        return new Response(JSON.stringify({ commit: { sha: 'c-del' } }), { status: 200 });
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const r = await syncAllWithGitHub(cfg, [nbEdited], tombFetch);
+    expect(r.deletedNotebookIds).toContain('nb-fp-1');
+    const preserved = r.importedNotebooks.find(
+      (n) => n.id.startsWith('nb-conflict-') && n.title.includes('Deleted remotely')
+    );
+    expect(preserved).toBeDefined();
+    expect(preserved?.title).toContain('Offline Edit Before Remote Tombstone');
+  });
+
+  it('backfills missing v2 external assets when localHash === remoteHash on retry sync', async () => {
+    memAssets.clear();
+    const cfg: GitHubSyncConfig = { ...baseConfig, basePath: 'backfill-v2' };
+    const imgBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 7, 8, 9]);
+    const fakeSha = 'a'.repeat(64);
+    const nbWithImg: Notebook = {
+      ...makeNotebook('nb-bf-1', 'With Image', 5000),
+      pages: [
+        {
+          id: 'p1',
+          width: 794,
+          height: 1123,
+          template: 'blank',
+          lineSpacing: 28,
+          strokes: [],
+          textBlocks: [],
+          imageBlocks: [{ id: 'ib1', assetId: 'img-bf-1', x: 0, y: 0, width: 100, height: 100 }],
+        },
+      ],
+    };
+    const pkgV2 = {
+      format: 'inkfolio-v2',
+      exportedAt: 5000,
+      notebook: nbWithImg,
+      assetRefs: [
+        {
+          id: 'img-bf-1',
+          sha256: fakeSha,
+          ext: 'png',
+          mimeType: 'image/png',
+          name: 'img.png',
+          sizeBytes: imgBytes.byteLength,
+          remotePath: `assets/${fakeSha}.png`,
+        },
+      ],
+    };
+
+    // Asset is missing from local IndexedDB, but notebook content hash matches remote
+    const retryFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (method === 'GET' && url.includes('/contents/backfill-v2?ref=main')) {
+        return new Response(
+          JSON.stringify([
+            {
+              type: 'file',
+              name: 'nb-bf-1.inkfolio.json',
+              path: 'backfill-v2/nb-bf-1.inkfolio.json',
+              sha: 'sha-v2',
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (method === 'GET' && url.includes('nb-bf-1.inkfolio.json')) {
+        return new Response(
+          JSON.stringify({
+            type: 'file',
+            name: 'nb-bf-1.inkfolio.json',
+            path: 'backfill-v2/nb-bf-1.inkfolio.json',
+            sha: 'sha-v2',
+            content: encodeUtf8ToBase64(JSON.stringify(pkgV2)),
+          }),
+          { status: 200 }
+        );
+      }
+      if (method === 'GET' && url.includes(`assets/${fakeSha}.png`)) {
+        let bin = '';
+        for (const b of imgBytes) bin += String.fromCharCode(b);
+        return new Response(
+          JSON.stringify({
+            type: 'file',
+            name: `${fakeSha}.png`,
+            path: `backfill-v2/assets/${fakeSha}.png`,
+            sha: 'sha-img',
+            content: btoa(bin),
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const r = await syncAllWithGitHub(cfg, [nbWithImg], retryFetch);
+    expect(r.skipped).toBe(1);
+    expect(memAssets.get('img-bf-1')).toBeDefined();
+    expect(memAssets.get('img-bf-1')?.blob.size).toBe(imgBytes.byteLength);
+  });
 });

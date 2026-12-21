@@ -74,7 +74,7 @@ export function FloatingToolbar() {
     activePageLineSpacing,
     setPageTemplate,
     setPageLineSpacing,
-    recordHistorySnapshot,
+    snapshotHistory,
     addImageFromFile,
     appendPdfToCurrentNotebook,
   } = useAppStore(
@@ -113,7 +113,7 @@ export function FloatingToolbar() {
         activePageLineSpacing: page?.lineSpacing ?? 32,
         setPageTemplate: s.setPageTemplate,
         setPageLineSpacing: s.setPageLineSpacing,
-        recordHistorySnapshot: s.recordHistorySnapshot,
+        snapshotHistory: s.snapshotHistory,
         addImageFromFile: s.addImageFromFile,
         appendPdfToCurrentNotebook: s.appendPdfToCurrentNotebook,
       };
@@ -329,15 +329,9 @@ export function FloatingToolbar() {
                       max={MAX_LINE_SPACING}
                       step={LINE_SPACING_STEP}
                       value={clampLineSpacing(activePageLineSpacing)}
-                      onPointerDown={() => {
-                        if (!sliderSnapshotTakenRef.current) {
-                          recordHistorySnapshot();
-                          sliderSnapshotTakenRef.current = true;
-                        }
-                      }}
                       onChange={(e) => {
                         if (!sliderSnapshotTakenRef.current) {
-                          recordHistorySnapshot();
+                          snapshotHistory();
                           sliderSnapshotTakenRef.current = true;
                         }
                         setPageLineSpacing(activePageId, Number(e.target.value), false);

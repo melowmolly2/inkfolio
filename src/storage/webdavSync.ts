@@ -45,7 +45,7 @@ export interface WebDavSyncResult {
 }
 
 export const WEBDAV_CONFIG_STORAGE_KEY = 'inkfolio:webdav:config';
-const WEBDAV_SYNC_STATE_KEY = 'inkfolio:webdav:syncState:v2';
+const WEBDAV_SYNC_STATE_KEY = 'inkfolio:webdav:syncState:v3';
 const TOMBSTONES_FILE_NAME = 'tombstones.json';
 
 interface WebDavNotebookSyncState {
@@ -429,14 +429,12 @@ export async function uploadNotebookToWebDav(
   notebook: Notebook,
   fetchImpl: typeof fetch = fetch,
   opts?: { fileName?: string; ifMatchEtag?: string; ifNoneMatch?: boolean; ensuredAssetsDir?: { done: boolean } }
-): Promise<{ etag?: string }> {
+): Promise<{ etag?: string; missingLocalAssetIds?: string[] }> {
   const fileName = opts?.fileName ?? cloudNotebookFileName(notebook.id);
   const url = buildWebDavUrl(config.serverUrl, config.remotePath, fileName);
   const { pkg, blobs, missingLocalAssetIds } = await serializeNotebookPackageV2(notebook);
   if (missingLocalAssetIds.length > 0) {
-    throw new Error(
-      `Thiếu ${missingLocalAssetIds.length} tệp đính kèm trên máy cho "${notebook.title}" — hủy tải lên để tránh làm hỏng liên kết asset.`
-    );
+    return { missingLocalAssetIds };
   }
 
   if (pkg.assetRefs.length > 0) {
@@ -682,7 +680,7 @@ async function syncAllWithWebDavImpl(
     warnings.push(`Xung đột trên "${local.title}" — đã giữ bản sao cục bộ và tải bản WebDAV.`);
   };
 
-  const handledLocalIds = new Set<string>();
+  const matchedRemoteIds = new Set<string>();
 
   const applyRemoteTombstoneToLocal = (local: Notebook) => {
     const prevState = syncState[local.id];
@@ -711,6 +709,12 @@ async function syncAllWithWebDavImpl(
         ifNoneMatch: putOpts?.ifNoneMatch,
         ensuredAssetsDir,
       });
+      if (putResult.missingLocalAssetIds && putResult.missingLocalAssetIds.length > 0) {
+        warnings.push(
+          `"${local.title}": chưa thể tải lên vì thiếu ${putResult.missingLocalAssetIds.length} tệp đính kèm trên máy (hãy đồng bộ lại để tải bù trước).`
+        );
+        return;
+      }
       syncState[local.id] = {
         ...(putResult.etag ? { etag: putResult.etag } : {}),
         contentHash: localHash,
@@ -747,7 +751,6 @@ async function syncAllWithWebDavImpl(
 
   // 1. Compare local notebooks against remote files (ID-based first, legacy slug fallback)
   for (const local of localNotebooks) {
-    handledLocalIds.add(local.id);
     const idFileName = cloudNotebookFileName(local.id);
     const prevState = syncState[local.id];
     const legacyFileName = `${notebookBaseName(local)}.inkfolio.json`;
@@ -758,7 +761,10 @@ async function syncAllWithWebDavImpl(
 
     const isLegacyRemote = Boolean(remote && remote.name !== idFileName);
     const targetFileName = remote ? remote.name : idFileName;
-    if (remote) handledRemoteNames.add(remote.name);
+    if (remote) {
+      handledRemoteNames.add(remote.name);
+      matchedRemoteIds.add(local.id);
+    }
 
     const etagMatches = Boolean(
       prevState?.etag && remote?.etag && normalizeEtag(prevState.etag) === normalizeEtag(remote.etag)
@@ -775,17 +781,33 @@ async function syncAllWithWebDavImpl(
           if (fetchedRemote && tombTs > fetchedRemote.pkg.notebook.updatedAt) {
             await deleteWebDavFile(config, remote.name, fetchImpl);
           } else if (fetchedRemote) {
-            // Remote was updated AFTER the tombstone -> pull newer remote version instead of deleting
-            const { notebook: restored, hasMissingAssets } = await restoreAnyPackage(fetchedRemote.pkg);
-            importedById.set(restored.id, restored);
-            if (!hasMissingAssets) {
-              syncState[restored.id] = {
-                ...(fetchedRemote.etag ?? remote.etag ? { etag: fetchedRemote.etag ?? remote.etag } : {}),
-                contentHash: computeNotebookContentHash(restored),
-                fileName: targetFileName,
-              };
+            // Remote was updated AFTER the tombstone -> pull newer remote version, preserving any unsynced offline local edits
+            const localHashNow = computeNotebookContentHash(local);
+            const remoteHashNow = computeNotebookContentHash(fetchedRemote.pkg.notebook);
+            const hasOfflineLocalEdits = Boolean(
+              prevState?.contentHash && localHashNow !== prevState.contentHash && localHashNow !== remoteHashNow
+            );
+            if (hasOfflineLocalEdits) {
+              await preserveConflictAndPullRemote(
+                local,
+                fetchedRemote.pkg,
+                targetFileName,
+                fetchedRemote.etag ?? remote.etag
+              );
+            } else {
+              const { notebook: restored, hasMissingAssets } = await restoreAnyPackage(fetchedRemote.pkg);
+              importedById.set(restored.id, restored);
+              if (!hasMissingAssets) {
+                syncState[restored.id] = {
+                  ...(fetchedRemote.etag ?? remote.etag ? { etag: fetchedRemote.etag ?? remote.etag } : {}),
+                  contentHash: computeNotebookContentHash(restored),
+                  fileName: targetFileName,
+                };
+              } else {
+                delete syncState[restored.id];
+              }
+              downloaded++;
             }
-            downloaded++;
             continue;
           }
         }
@@ -827,11 +849,20 @@ async function syncAllWithWebDavImpl(
     const effectiveEtag = fetched.etag ?? remote.etag;
 
     if (localHash === remoteHash) {
-      syncState[local.id] = {
-        ...(effectiveEtag ? { etag: effectiveEtag } : {}),
-        contentHash: localHash,
-        fileName: targetFileName,
-      };
+      let hasMissingAssets = false;
+      if (fetched.pkg.format === 'inkfolio-v2' && fetched.pkg.assetRefs.length > 0) {
+        const res = await restoreAnyPackage(fetched.pkg);
+        hasMissingAssets = res.hasMissingAssets;
+      }
+      if (!hasMissingAssets) {
+        syncState[local.id] = {
+          ...(effectiveEtag ? { etag: effectiveEtag } : {}),
+          contentHash: localHash,
+          fileName: targetFileName,
+        };
+      } else {
+        delete syncState[local.id];
+      }
       skipped++;
       continue;
     }
@@ -878,8 +909,8 @@ async function syncAllWithWebDavImpl(
     if (!fetched) continue;
     const incoming = fetched.pkg.notebook;
 
-    // Duplicate legacy slug file for a notebook already handled via its canonical ID filename in Loop 1
-    if (handledLocalIds.has(incoming.id)) {
+    // Duplicate legacy slug file for a notebook already reconciled against a remote file in Loop 1
+    if (matchedRemoteIds.has(incoming.id)) {
       if (remote.name !== cloudNotebookFileName(incoming.id)) {
         await deleteWebDavFile(config, remote.name, fetchImpl);
       }
@@ -905,7 +936,7 @@ async function syncAllWithWebDavImpl(
     if (!existing) {
       const { notebook: restored, hasMissingAssets } = await restoreAnyPackage(fetched.pkg);
       importedById.set(restored.id, restored);
-      handledLocalIds.add(restored.id);
+      matchedRemoteIds.add(restored.id);
       if (!hasMissingAssets) {
         syncState[restored.id] = {
           ...(effectiveEtag ? { etag: effectiveEtag } : {}),
@@ -915,14 +946,30 @@ async function syncAllWithWebDavImpl(
       }
       downloaded++;
     } else if (computeNotebookContentHash(existing) === remoteHash) {
-      syncState[existing.id] = {
-        ...(effectiveEtag ? { etag: effectiveEtag } : {}),
-        contentHash: remoteHash,
-        fileName: remote.name,
-      };
+      let hasMissingAssets = false;
+      if (fetched.pkg.format === 'inkfolio-v2' && fetched.pkg.assetRefs.length > 0) {
+        const res = await restoreAnyPackage(fetched.pkg);
+        hasMissingAssets = res.hasMissingAssets;
+      }
+      if (remote.name !== cloudNotebookFileName(existing.id)) {
+        await deleteWebDavFile(config, remote.name, fetchImpl);
+      }
+      if (!hasMissingAssets && !syncState[existing.id]) {
+        syncState[existing.id] = {
+          ...(effectiveEtag ? { etag: effectiveEtag } : {}),
+          contentHash: remoteHash,
+          fileName: cloudNotebookFileName(existing.id),
+        };
+      }
       skipped++;
     } else {
-      await preserveConflictAndPullRemote(existing, fetched.pkg, remote.name, effectiveEtag);
+      // Loop 1 did not match this renamed legacy file and uploaded canonical ID file;
+      // preserve conflict copy instead of blindly deleting remote edits, then clean up the legacy slug file.
+      await preserveConflictAndPullRemote(existing, fetched.pkg, cloudNotebookFileName(existing.id), undefined);
+      delete syncState[existing.id];
+      if (remote.name !== cloudNotebookFileName(existing.id)) {
+        await deleteWebDavFile(config, remote.name, fetchImpl);
+      }
     }
   }
 

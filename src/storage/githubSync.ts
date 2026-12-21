@@ -36,7 +36,7 @@ export interface GitHubSyncResult {
 }
 
 export const GITHUB_CONFIG_STORAGE_KEY = 'inkfolio:github:config';
-const GITHUB_SYNC_STATE_KEY = 'inkfolio:github:syncState:v2';
+const GITHUB_SYNC_STATE_KEY = 'inkfolio:github:syncState:v3';
 const GITHUB_MAX_EXTERNAL_ASSET_BYTES = 45 * 1024 * 1024; // ~45 MB raw (~60 MB base64)
 const TOMBSTONES_FILE_NAME = 'tombstones.json';
 
@@ -862,9 +862,10 @@ async function syncAllWithGitHubImpl(
           config.token,
           fetchImpl
         );
-        delete syncState[mappedId];
         if (knownLocal) {
           applyRemoteTombstoneToLocal(knownLocal);
+        } else {
+          delete syncState[mappedId];
         }
         continue;
       }
@@ -938,10 +939,11 @@ async function syncAllWithGitHubImpl(
         config.token,
         fetchImpl
       );
-      delete syncState[remoteNb.id];
       const localDel = localById.get(remoteNb.id);
       if (localDel && tombTs > localDel.updatedAt) {
         applyRemoteTombstoneToLocal(localDel);
+      } else {
+        delete syncState[remoteNb.id];
       }
       continue;
     }
@@ -970,7 +972,16 @@ async function syncAllWithGitHubImpl(
     const baseHash = syncState[localNb.id]?.hash;
 
     if (localHash === remoteHash) {
-      syncState[localNb.id] = { hash: localHash, sha: entry.sha, path: entry.path };
+      let hasMissingAssets = false;
+      if (pkg.format === 'inkfolio-v2' && pkg.assetRefs.length > 0) {
+        const res = await restoreAnyPackage(pkg);
+        hasMissingAssets = res.hasMissingAssets;
+      }
+      if (!hasMissingAssets) {
+        syncState[localNb.id] = { hash: localHash, sha: entry.sha, path: entry.path };
+      } else {
+        delete syncState[localNb.id];
+      }
       skipped++;
       continue;
     }
