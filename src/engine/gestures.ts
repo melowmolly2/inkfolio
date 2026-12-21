@@ -463,16 +463,22 @@ export function isScratchOutGesture(
   }
 
   // When a scribble is nearly square, PCA major/minor axes can swap on small endpoint noise.
+  // Only promote minorAxis reversals when the stroke actually oscillates on majorAxis too
+  // (or has dense sharp reversals), so unidirectional letters/symbols (M, W, 3, E, xi) don't swap.
   const isNearSquare = majorAxis.span > 1e-3 && minorAxis.span / majorAxis.span >= 0.65;
-  const primaryReversals = isNearSquare
+  const allowAxisSwap =
+    isNearSquare &&
+    (majorAxis.reversals >= 2 || (minorAxis.reversals >= 5 && sharpCorners >= 3));
+  const primaryReversals = allowAxisSwap
     ? Math.max(majorAxis.reversals, minorAxis.reversals)
     : majorAxis.reversals;
-  const secondaryReversals = isNearSquare
+  const secondaryReversals = allowAxisSwap
     ? Math.min(majorAxis.reversals, minorAxis.reversals)
     : minorAxis.reversals;
 
   // Short sharp vertical zig-zags (\/\/\/ across a short word < 140px) have majorAxis.reversals === 0
   // but strong minorAxis reversals + sharp V-corners + high fold ratio (unlike smooth cursive "m").
+  // Kept separate from isClassicScribble so it must also satisfy span-coverage checks below.
   const isShortSharpZigZag =
     foldRatio >= 1.75 &&
     minorAxis.reversals >= 4 &&
@@ -482,19 +488,19 @@ export function isScratchOutGesture(
   // Require stronger evidence for 3-reversal strokes so looped single letters (a, d, g, o, 8)
   // written directly on top of existing strokes don't trigger accidental erasure
   const isClassicScribble =
-    (foldRatio >= 2.0 &&
-      (primaryReversals >= 4 ||
-        (primaryReversals === 3 && (sharpCorners >= 2 || secondaryReversals === 0)))) ||
-    isShortSharpZigZag;
+    foldRatio >= 2.0 &&
+    (primaryReversals >= 4 ||
+      (primaryReversals === 3 && (sharpCorners >= 2 || secondaryReversals === 0)));
 
   const isCandidateLongWave =
     !isClassicScribble &&
+    !isShortSharpZigZag &&
     majorAxis.span >= 140 * invZoom &&
     minorAxis.span >= 22 * invZoom &&
     minorAxis.reversals >= 3 &&
     foldRatio >= 1.18;
 
-  if (!isClassicScribble && !isCandidateLongWave) {
+  if (!isClassicScribble && !isShortSharpZigZag && !isCandidateLongWave) {
     return { triggered: false, erasedIds: [] };
   }
 
@@ -543,15 +549,32 @@ export function isScratchOutGesture(
     return { triggered: false, erasedIds: [] };
   }
 
-  if (!isClassicScribble) {
-    const hitSpanRatio =
-      majorAxis.span > 1e-3 && Number.isFinite(minHitProj)
-        ? (maxHitProj - minHitProj) / majorAxis.span
-        : 0;
+  const hitSpanRatio =
+    majorAxis.span > 1e-3 && Number.isFinite(minHitProj)
+      ? (maxHitProj - minHitProj) / majorAxis.span
+      : 0;
+  const matchedRatio = matchedSamples / Math.max(1, hitSamples.length);
+
+  if (isClassicScribble) {
+    // Reject edge-grazes (e.g. a looped letter/word whose start or tail barely brushes a neighbor)
+    if (hitSpanRatio < 0.25 && matchedRatio < 0.2) {
+      return { triggered: false, erasedIds: [] };
+    }
+  } else if (isShortSharpZigZag) {
+    // A real short zig-zag scratch-out (\/\/\/) cuts across the middle of the target,
+    // unlike pointy handwriting letters (m, w, M, W, nh) grazing one side of a neighbor.
+    if (hitSpanRatio < 0.4 || matchedSamples < 4) {
+      return { triggered: false, erasedIds: [] };
+    }
+  } else {
     const confirmedLongWave =
       hitSpanRatio >= 0.35 &&
-      (erasedSet.size >= 3 ||
-        (erasedSet.size >= 2 && (avgSpeed >= 380 || minorAxis.reversals >= 5)) ||
+      ((erasedSet.size >= 3 &&
+        (avgSpeed >= 300 ||
+          (minorAxis.reversals >= 6 && minorAxis.span >= 30 * invZoom && foldRatio >= 1.35))) ||
+        (erasedSet.size >= 2 &&
+          (avgSpeed >= 380 ||
+            (minorAxis.reversals >= 6 && minorAxis.span >= 28 * invZoom && avgSpeed >= 260))) ||
         (minorAxis.reversals >= 5 &&
           (avgSpeed >= 750 ||
             (minorAxis.reversals >= 7 &&
@@ -566,7 +589,7 @@ export function isScratchOutGesture(
   // Band enclosure consistency (in PCA-oriented OBB frame): when a multi-stroke scratch-out
   // or dense scribble spans across a word/row, also erase untouched characters/strokes strictly
   // enclosed inside the rotated scratch-out band without clipping neighbors on adjacent lines.
-  if (erasedSet.size >= 2 || (isClassicScribble && foldRatio >= 2.2)) {
+  if (erasedSet.size >= 2 || ((isClassicScribble || isShortSharpZigZag) && foldRatio >= 2.2)) {
     const pad = 2 * invZoom;
     let candMinU = Infinity;
     let candMaxU = -Infinity;

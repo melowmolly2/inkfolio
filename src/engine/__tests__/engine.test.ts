@@ -617,6 +617,84 @@ describe('InkFolio engine', () => {
       expect(res.erasedIds).toContain('short-word');
     });
 
+    it('does not erase a neighbor when writing a pointy "W"/"m" or square symbol grazing its edge', () => {
+      // Existing short stroke/accent just to the left of the new letter
+      const leftNeighbor: Stroke = {
+        ...existing,
+        id: 'edge-neighbor',
+        points: pts([
+          [88, 92],
+          [100, 102],
+          [106, 112],
+        ]),
+        bbox: computeBBox(
+          [
+            { x: 88, y: 92 },
+            { x: 106, y: 112 },
+          ],
+          8
+        ),
+      };
+
+      // Pointy "W"/"m"-like stroke whose left leg grazes leftNeighbor, rest continues right into blank space
+      const pointyWord = pts([
+        [102, 86],
+        [114, 114],
+        [126, 86],
+        [138, 114],
+        [150, 86],
+        [162, 114],
+        [174, 86],
+      ]);
+      expect(isScratchOutGesture(pointyWord, [leftNeighbor]).triggered).toBe(false);
+
+      // Tall/square handwritten "E" / "3"-like symbol grazing the right side of leftNeighbor
+      const squareSymbol = pts([
+        [104, 82],
+        [132, 84],
+        [106, 98],
+        [134, 100],
+        [106, 114],
+        [136, 116],
+      ]);
+      expect(isScratchOutGesture(squareSymbol, [leftNeighbor]).triggered).toBe(false);
+    });
+
+    it('does not erase 3 nearby strokes when slowly writing a connected cursive word across them', () => {
+      // 3 small descender/accent strokes from an adjacent line
+      const nearbyStrokes: Stroke[] = [0, 1, 2].map((idx) => {
+        const cx = 120 + idx * 65;
+        const p = pts([
+          [cx, 96],
+          [cx + 8, 104],
+          [cx + 4, 112],
+        ]);
+        return {
+          ...existing,
+          id: `descender-${idx}`,
+          points: p,
+          bbox: computeBBox(p, 8),
+        };
+      });
+
+      // Slow deliberate connected cursive word (~210 px/s, moderate height 24px)
+      const slowCursive: StrokePoint[] = [];
+      const steps = 60;
+      for (let i = 0; i <= steps; i++) {
+        const frac = i / steps;
+        slowCursive.push({
+          x: 105 + frac * 185,
+          y: 104 + Math.sin(frac * Math.PI * 5) * 12,
+          pressure: 0.5,
+          tiltX: 0,
+          tiltY: 0,
+          t: i * 22, // 1320ms total -> ~210 px/s
+        });
+      }
+
+      expect(isScratchOutGesture(slowCursive, nearbyStrokes).triggered).toBe(false);
+    });
+
     it('uses PCA-oriented OBB for band enclosure so diagonal scratch-outs do not erase corner neighbors', () => {
       // Target strokes laid out along a 45-degree diagonal from (100, 100) to (220, 220)
       const diagTarget1: Stroke = {
