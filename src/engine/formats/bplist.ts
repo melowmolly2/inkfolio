@@ -169,6 +169,7 @@ export function parseBinaryPlist(data: Uint8Array): PlistValue {
         break;
       }
       case 0x10: {
+        if (low > 3) break;
         const byteCount = 1 << low;
         if (pos + 1 + byteCount <= offsetTableOffset) {
           result =

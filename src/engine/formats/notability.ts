@@ -221,14 +221,20 @@ function parseSpatialHashStrokes(
 
 const MAX_NOTABILITY_PLIST_BYTES = 64 * 1024 * 1024;
 const MAX_NOTABILITY_PAGES = 1000;
+const MAX_NOTABILITY_ZIP_ENTRIES = 5000;
 
 /**
  * Import a Notability `.note` bundle (ZIP containing binary `Session.plist`).
  */
 export function importNotabilityNoteBuffer(buffer: Uint8Array, fileName = 'notability.note'): Notebook {
   let sessionSize = 0;
+  let entryCount = 0;
   const files = unzipSync(buffer, {
     filter(file) {
+      entryCount += 1;
+      if (entryCount > MAX_NOTABILITY_ZIP_ENTRIES) {
+        throw new Error('Tệp Notability (.note) chứa quá nhiều mục ZIP (vượt quá 5000).');
+      }
       if (!file.name.endsWith('Session.plist')) return false;
       sessionSize += file.originalSize;
       if (sessionSize > MAX_NOTABILITY_PLIST_BYTES) {

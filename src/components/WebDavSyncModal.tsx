@@ -140,21 +140,25 @@ function CloudSyncModalContent() {
         down: result.downloaded,
         skip: result.skipped,
       });
-      setStatusMsg({
-        ok: true,
-        text: summary,
-        warnings: result.warnings.length > 0 ? result.warnings : undefined,
-      });
+      if (mountedRef.current) {
+        setStatusMsg({
+          ok: true,
+          text: summary,
+          warnings: result.warnings.length > 0 ? result.warnings : undefined,
+        });
+      }
       showToast(
         result.warnings.length > 0 ? `${summary} (${result.warnings.length} cảnh báo)` : summary
       );
     } catch (err) {
-      setStatusMsg({
-        ok: false,
-        text: err instanceof Error ? err.message : String(err),
-      });
+      if (mountedRef.current) {
+        setStatusMsg({
+          ok: false,
+          text: err instanceof Error ? err.message : String(err),
+        });
+      }
     } finally {
-      setSyncing(false);
+      if (mountedRef.current) setSyncing(false);
     }
   };
 

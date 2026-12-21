@@ -23,6 +23,7 @@ import {
   computeNotebookContentHash,
   getLocalServerSyncStatus,
   hasDivergedNotebookContent,
+  importNotebooksFromFolder,
   mergeTombstones,
   notebookBaseName,
   notebookToObsidianMarkdown,
@@ -405,5 +406,53 @@ describe('localSync storage & Obsidian serialization', () => {
     expect(areTombstoneMapsEqual({ a: 100, b: 200 }, { b: 200, a: 100 })).toBe(true);
     expect(areTombstoneMapsEqual({ a: 100, b: 200 }, { a: 100, b: 201 })).toBe(false);
     expect(areTombstoneMapsEqual({ a: 100 }, { a: 100, b: 200 })).toBe(false);
+  });
+
+  it('importNotebooksFromFolder does not mutate caller existingMap while still deduplicating older files in the same scan', async () => {
+    const newer = makeSampleNotebook();
+    newer.id = 'nb-brand-new';
+    newer.updatedAt = 2_000;
+    const olderDup = structuredClone(newer);
+    olderDup.updatedAt = 1_000;
+
+    const fakeEntries = [
+      {
+        kind: 'file' as const,
+        name: 'newer.inkfolio.json',
+        async getFile() {
+          return {
+            async text() {
+              return JSON.stringify({ format: 'inkfolio-v1', notebook: newer, assets: [] });
+            },
+          };
+        },
+      },
+      {
+        kind: 'file' as const,
+        name: 'older.inkfolio.json',
+        async getFile() {
+          return {
+            async text() {
+              return JSON.stringify({ format: 'inkfolio-v1', notebook: olderDup, assets: [] });
+            },
+          };
+        },
+      },
+    ];
+
+    const fakeDir = {
+      async *values() {
+        for (const e of fakeEntries) yield e;
+      },
+    } as unknown as FileSystemDirectoryHandle;
+
+    const existingMap = new Map<string, Notebook>();
+    const imported = await importNotebooksFromFolder(fakeDir, existingMap);
+
+    // Caller map must stay untouched so store can detect brand-new notebooks
+    expect(existingMap.has('nb-brand-new')).toBe(false);
+    // Older duplicate in the same folder scan must still be skipped
+    expect(imported).toHaveLength(1);
+    expect(imported[0].updatedAt).toBe(2_000);
   });
 });

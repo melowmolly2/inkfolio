@@ -778,6 +778,7 @@ export async function importNotebooksFromFolder(
   dirHandle: FileSystemDirectoryHandle,
   existingMap: Map<string, Notebook>
 ): Promise<Notebook[]> {
+  const seenMap = new Map(existingMap);
   const imported: Notebook[] = [];
 
   const scanDir = async (currentDir: FileSystemDirectoryHandle, depth: number) => {
@@ -799,7 +800,7 @@ export async function importNotebooksFromFolder(
       const pkg = JSON.parse(raw) as SerializedNotebookPackage;
       if (pkg.format !== 'inkfolio-v1' || !pkg.notebook) continue;
 
-      const current = existingMap.get(pkg.notebook.id);
+      const current = seenMap.get(pkg.notebook.id);
       if (!current || pkg.notebook.updatedAt > current.updatedAt) {
         if (current && hasDivergedNotebookContent(current, pkg.notebook)) {
           const conflictCopy = buildConflictCopy(current);
@@ -807,7 +808,7 @@ export async function importNotebooksFromFolder(
           imported.push(conflictCopy);
         }
         const nb = await restoreSerializedPackage(pkg);
-        existingMap.set(nb.id, nb);
+        seenMap.set(nb.id, nb);
         imported.push(nb);
       }
     }
@@ -958,12 +959,13 @@ export async function importNotebooksViaLocalServer(
     files = data.files;
   }
 
+  const seenMap = new Map(existingMap);
   const imported: Notebook[] = [];
   for (const file of files) {
     try {
       const pkg = JSON.parse(file.content) as SerializedNotebookPackage;
       if (pkg.format !== 'inkfolio-v1' || !pkg.notebook) continue;
-      const current = existingMap.get(pkg.notebook.id);
+      const current = seenMap.get(pkg.notebook.id);
       if (!current || pkg.notebook.updatedAt > current.updatedAt) {
         if (current && hasDivergedNotebookContent(current, pkg.notebook)) {
           const conflictCopy = buildConflictCopy(current);
@@ -971,7 +973,7 @@ export async function importNotebooksViaLocalServer(
           imported.push(conflictCopy);
         }
         const nb = await restoreSerializedPackage(pkg);
-        existingMap.set(nb.id, nb);
+        seenMap.set(nb.id, nb);
         imported.push(nb);
       }
     } catch {

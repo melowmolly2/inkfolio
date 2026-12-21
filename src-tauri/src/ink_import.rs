@@ -356,15 +356,33 @@ struct EmbeddedRect {
 
 #[tauri::command]
 pub fn import_ms_journal_ink_path(path: String) -> Result<NativeInkPayload, String> {
-    let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+    let target = Path::new(&path);
+    let ext = target
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    if ext != "ink" {
+        return Err("Chỉ hỗ trợ tệp Microsoft Journal (.ink)".to_string());
+    }
+    let meta = fs::symlink_metadata(target).map_err(|e| format!("Không thể đọc thông tin tệp .ink: {e}"))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err("Đường dẫn tệp .ink không hợp lệ".to_string());
+    }
+
+    let conn = Connection::open_with_flags(target, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|e| format!("Không thể mở file .ink: {e}"))?;
 
     let mut cover_color = "#2563eb".to_string();
     if let Ok(raw_color) = conn.query_row::<String, _, _>("SELECT color FROM metadata LIMIT 1", [], |r| r.get(0)) {
-        if raw_color.is_ascii() && raw_color.len() == 9 && raw_color.starts_with('#') {
-            cover_color = format!("#{}", &raw_color[3..]);
-        } else if raw_color.is_ascii() && raw_color.len() == 7 && raw_color.starts_with('#') {
-            cover_color = raw_color;
+        if raw_color.starts_with('#')
+            && raw_color[1..].bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            if raw_color.len() == 9 {
+                cover_color = format!("#{}", &raw_color[3..]);
+            } else if raw_color.len() == 7 {
+                cover_color = raw_color;
+            }
         }
     }
 
@@ -595,8 +613,8 @@ pub fn read_local_file_bytes(path: String) -> Result<Vec<u8>, String> {
     if !ALLOWED_IMPORT_EXTENSIONS.contains(&ext.as_str()) {
         return Err(format!("Định dạng tệp nhập không được hỗ trợ: .{ext}"));
     }
-    let meta = fs::metadata(target).map_err(|e| format!("Không thể đọc thông tin tệp: {e}"))?;
-    if !meta.is_file() {
+    let meta = fs::symlink_metadata(target).map_err(|e| format!("Không thể đọc thông tin tệp: {e}"))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
         return Err("Đường dẫn không phải tệp thông thường".to_string());
     }
     if meta.len() > MAX_READ_BYTES {

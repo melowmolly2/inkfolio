@@ -205,7 +205,13 @@ export function TopBar({
     }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const recorder = new MediaRecorder(stream);
+      let recorder: MediaRecorder;
+      try {
+        recorder = new MediaRecorder(stream);
+      } catch (err) {
+        stream.getTracks().forEach((tr) => tr.stop());
+        throw err;
+      }
       recordChunksRef.current = [];
       const startedAt = Date.now();
       recordStartedAtRef.current = startedAt;

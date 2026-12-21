@@ -418,7 +418,12 @@ export async function importMsJournalInkBuffer(
         // Fallback: if page had no vector strokes and no embedded PDF/photo, attach ordinal 0 PNG snapshot
         if (strokes.length === 0 && imageBlocks.length === 0) {
           const previewPng = readRasterBytes(pageHex);
-          if (previewPng && isPngBytes(previewPng)) {
+          if (
+            previewPng &&
+            isPngBytes(previewPng) &&
+            totalRasterBytes + previewPng.byteLength <= MAX_RASTER_BUDGET_BYTES
+          ) {
+            totalRasterBytes += previewPng.byteLength;
             const assetId = `ink-snap-${crypto.randomUUID()}`;
             pendingAssets.push(
               makeAssetRecord(assetId, 'image/png', `page-${pages.length + 1}.png`, previewPng)
