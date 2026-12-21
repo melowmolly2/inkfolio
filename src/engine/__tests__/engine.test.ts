@@ -6,7 +6,12 @@ import {
   selectByLasso,
 } from '../gestures';
 import { renderMarkdownWithMath } from '../markdownMath';
-import { detectSpacingPreset, getSpacingForTemplate } from '../paperRenderer';
+import {
+  clampLineSpacing,
+  detectSpacingPreset,
+  findExactSpacingPreset,
+  getSpacingForTemplate,
+} from '../paperRenderer';
 import {
   RULER_HEIGHT,
   detectRulerEdgeLock,
@@ -1090,13 +1095,23 @@ describe('InkFolio engine', () => {
       expect(getTheme('sepia').isDark).toBe(false);
     });
 
-    it('maps and detects small / medium / large spacing per paper template', () => {
+    it('maps and detects xs / small / medium / large / xl spacing per paper template and clamps custom values', () => {
+      const xsRuled = getSpacingForTemplate('ruled', 'xs');
       const smallRuled = getSpacingForTemplate('ruled', 'small');
       const largeGrid = getSpacingForTemplate('grid', 'large');
+      const xlRuled = getSpacingForTemplate('ruled', 'xl');
+      expect(xsRuled).toBe(18);
       expect(smallRuled).toBe(24);
       expect(largeGrid).toBe(38);
+      expect(xlRuled).toBe(54);
       expect(detectSpacingPreset('ruled', smallRuled)).toBe('small');
       expect(detectSpacingPreset('grid', largeGrid)).toBe('large');
+      expect(detectSpacingPreset('ruled', xlRuled)).toBe('xl');
+      expect(findExactSpacingPreset('ruled', 32)).toBe('medium');
+      expect(findExactSpacingPreset('ruled', 34)).toBeNull();
+      expect(clampLineSpacing(10)).toBe(16);
+      expect(clampLineSpacing(90)).toBe(64);
+      expect(clampLineSpacing(34.4)).toBe(34);
     });
 
     it('builds uniform-width stroke outline when usePressure is false', () => {

@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { detectSpacingPreset, getSpacingForTemplate } from '../engine/paperRenderer';
+import { clampLineSpacing, detectSpacingPreset, getSpacingForTemplate } from '../engine/paperRenderer';
 import { importExcalidrawJson } from '../engine/formats/excalidraw';
 import { importGoodNotesBuffer } from '../engine/formats/goodnotes';
 import { importInkMLString } from '../engine/formats/inkml';
@@ -1660,8 +1660,9 @@ export const useAppStore = create<AppState>((set, get) => {
     },
 
     setPageLineSpacing: (pageId, lineSpacing) => {
+      const clamped = clampLineSpacing(lineSpacing);
       mutateActiveNotebookPages((pages) =>
-        pages.map((p) => (p.id === pageId ? { ...p, lineSpacing } : p))
+        pages.map((p) => (p.id === pageId ? { ...p, lineSpacing: clamped } : p))
       );
     },
 

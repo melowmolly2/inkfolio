@@ -27,9 +27,13 @@ import {
   selectByLasso,
 } from '../engine/gestures';
 import {
+  LINE_SPACING_STEP,
+  MAX_LINE_SPACING,
+  MIN_LINE_SPACING,
   PAPER_TEMPLATES,
   SPACING_PRESET_LABELS,
-  detectSpacingPreset,
+  clampLineSpacing,
+  findExactSpacingPreset,
   getSpacingForTemplate,
   renderPaperBackground,
 } from '../engine/paperRenderer';
@@ -2249,32 +2253,63 @@ export const PageCanvas = memo(function PageCanvas({
           </select>
 
           {page.template !== 'blank' && (
-            <div className="flex items-center rounded border border-zinc-200 bg-white/80 p-0.5 dark:border-zinc-700 dark:bg-zinc-800">
-              {SPACING_PRESET_LABELS.map((preset) => {
-                const active =
-                  detectSpacingPreset(page.template, page.lineSpacing) === preset.id;
-                const presetLabel = t(`spacing.${preset.id}`);
-                return (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    onClick={() =>
-                      setPageLineSpacing(
-                        page.id,
-                        getSpacingForTemplate(page.template, preset.id)
-                      )
-                    }
-                    title={t('page.spacingTitle', { label: presetLabel })}
-                    className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
-                      active
-                        ? 'bg-blue-600 text-white'
-                        : 'text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-700'
-                    }`}
-                  >
-                    {presetLabel}
-                  </button>
-                );
-              })}
+            <div className="flex items-center gap-1">
+              <div className="flex items-center rounded border border-zinc-200 bg-white/80 p-0.5 dark:border-zinc-700 dark:bg-zinc-800">
+                {SPACING_PRESET_LABELS.map((preset) => {
+                  const active =
+                    findExactSpacingPreset(page.template, page.lineSpacing) === preset.id;
+                  const presetLabel = t(`spacing.${preset.id}`);
+                  const px = getSpacingForTemplate(page.template, preset.id);
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => setPageLineSpacing(page.id, px)}
+                      title={`${t('page.spacingTitle', { label: presetLabel })} (${px}px)`}
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                        active
+                          ? 'bg-blue-600 text-white'
+                          : 'text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-700'
+                      }`}
+                    >
+                      {presetLabel}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="flex items-center rounded border border-zinc-200 bg-white/80 p-0.5 dark:border-zinc-700 dark:bg-zinc-800">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPageLineSpacing(
+                      page.id,
+                      clampLineSpacing(page.lineSpacing - LINE_SPACING_STEP)
+                    )
+                  }
+                  disabled={page.lineSpacing <= MIN_LINE_SPACING}
+                  className="rounded px-1 py-0.5 text-[10px] font-semibold text-zinc-600 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-300 dark:hover:bg-zinc-700"
+                  aria-label="-"
+                >
+                  −
+                </button>
+                <span className="px-1 text-[10px] font-medium tabular-nums text-zinc-500 dark:text-zinc-400">
+                  {page.lineSpacing}px
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPageLineSpacing(
+                      page.id,
+                      clampLineSpacing(page.lineSpacing + LINE_SPACING_STEP)
+                    )
+                  }
+                  disabled={page.lineSpacing >= MAX_LINE_SPACING}
+                  className="rounded px-1 py-0.5 text-[10px] font-semibold text-zinc-600 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-300 dark:hover:bg-zinc-700"
+                  aria-label="+"
+                >
+                  +
+                </button>
+              </div>
             </div>
           )}
         </div>

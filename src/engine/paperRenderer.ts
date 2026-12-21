@@ -9,20 +9,31 @@ export const PAPER_TEMPLATES: { id: PaperTemplate; label: string }[] = [
   { id: 'cornell', label: 'Cornell Notes' },
 ];
 
-export type LineSpacingPreset = 'small' | 'medium' | 'large';
+export type LineSpacingPreset = 'xs' | 'small' | 'medium' | 'large' | 'xl';
+
+export const MIN_LINE_SPACING = 16;
+export const MAX_LINE_SPACING = 64;
+export const LINE_SPACING_STEP = 2;
+
+export function clampLineSpacing(value: number): number {
+  if (!Number.isFinite(value)) return 28;
+  return Math.max(MIN_LINE_SPACING, Math.min(MAX_LINE_SPACING, Math.round(value)));
+}
 
 export const SPACING_PRESET_LABELS: { id: LineSpacingPreset; label: string }[] = [
+  { id: 'xs', label: 'Rất nhỏ' },
   { id: 'small', label: 'Nhỏ' },
   { id: 'medium', label: 'Vừa' },
   { id: 'large', label: 'To' },
+  { id: 'xl', label: 'Rất to' },
 ];
 
 export const SPACING_PRESETS: Record<PaperTemplate, Record<LineSpacingPreset, number>> = {
-  blank: { small: 28, medium: 28, large: 28 },
-  ruled: { small: 24, medium: 32, large: 42 },
-  cornell: { small: 24, medium: 32, large: 42 },
-  grid: { small: 20, medium: 28, large: 38 },
-  dot: { small: 20, medium: 28, large: 38 },
+  blank: { xs: 28, small: 28, medium: 28, large: 28, xl: 28 },
+  ruled: { xs: 18, small: 24, medium: 32, large: 42, xl: 54 },
+  cornell: { xs: 18, small: 24, medium: 32, large: 42, xl: 54 },
+  grid: { xs: 16, small: 20, medium: 28, large: 38, xl: 50 },
+  dot: { xs: 16, small: 20, medium: 28, large: 38, xl: 50 },
 };
 
 export function getSpacingForTemplate(
@@ -30,6 +41,17 @@ export function getSpacingForTemplate(
   preset: LineSpacingPreset
 ): number {
   return SPACING_PRESETS[template][preset];
+}
+
+export function findExactSpacingPreset(
+  template: PaperTemplate,
+  lineSpacing: number
+): LineSpacingPreset | null {
+  const map = SPACING_PRESETS[template];
+  for (const key of Object.keys(map) as LineSpacingPreset[]) {
+    if (map[key] === lineSpacing) return key;
+  }
+  return null;
 }
 
 export function detectSpacingPreset(

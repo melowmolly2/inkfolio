@@ -19,9 +19,13 @@ import {
   X,
 } from '@phosphor-icons/react';
 import {
+  LINE_SPACING_STEP,
+  MAX_LINE_SPACING,
+  MIN_LINE_SPACING,
   PAPER_TEMPLATES,
   SPACING_PRESET_LABELS,
-  detectSpacingPreset,
+  clampLineSpacing,
+  findExactSpacingPreset,
   getSpacingForTemplate,
 } from '../engine/paperRenderer';
 import { adaptInkColor, getHighlighterSwatches, getInkSwatches } from '../engine/smartColor';
@@ -269,26 +273,28 @@ export function FloatingToolbar() {
               </div>
 
               {activePageTemplate !== 'blank' && (
-                <div className="pt-1.5 flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
-                    {t('toolbar.lineSpacing')}
-                  </span>
-                  <div className="flex items-center gap-1">
+                <div className="pt-1.5 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
+                      {t('toolbar.lineSpacing')}
+                    </span>
+                    <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
+                      {activePageLineSpacing}px
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1">
                     {SPACING_PRESET_LABELS.map((preset) => {
                       const active =
-                        detectSpacingPreset(activePageTemplate, activePageLineSpacing) ===
+                        findExactSpacingPreset(activePageTemplate, activePageLineSpacing) ===
                         preset.id;
+                      const px = getSpacingForTemplate(activePageTemplate, preset.id);
                       return (
                         <button
                           key={preset.id}
                           type="button"
-                          onClick={() =>
-                            setPageLineSpacing(
-                              activePageId,
-                              getSpacingForTemplate(activePageTemplate, preset.id)
-                            )
-                          }
-                          className={`rounded-lg px-2.5 py-1 text-[11px] font-medium border transition-colors ${
+                          onClick={() => setPageLineSpacing(activePageId, px)}
+                          title={`${t(`spacing.${preset.id}`)} (${px}px)`}
+                          className={`rounded-lg px-2 py-1 text-[11px] font-medium border transition-colors ${
                             active
                               ? 'border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
                               : 'border-zinc-200 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800'
@@ -298,6 +304,45 @@ export function FloatingToolbar() {
                         </button>
                       );
                     })}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPageLineSpacing(
+                          activePageId,
+                          clampLineSpacing(activePageLineSpacing - LINE_SPACING_STEP)
+                        )
+                      }
+                      disabled={activePageLineSpacing <= MIN_LINE_SPACING}
+                      className="flex h-6 w-6 items-center justify-center rounded-md border border-zinc-200 text-xs font-semibold text-zinc-600 hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                      aria-label="-"
+                    >
+                      −
+                    </button>
+                    <input
+                      type="range"
+                      min={MIN_LINE_SPACING}
+                      max={MAX_LINE_SPACING}
+                      step={LINE_SPACING_STEP}
+                      value={clampLineSpacing(activePageLineSpacing)}
+                      onChange={(e) => setPageLineSpacing(activePageId, Number(e.target.value))}
+                      className="h-1.5 flex-1 cursor-pointer accent-blue-600"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPageLineSpacing(
+                          activePageId,
+                          clampLineSpacing(activePageLineSpacing + LINE_SPACING_STEP)
+                        )
+                      }
+                      disabled={activePageLineSpacing >= MAX_LINE_SPACING}
+                      className="flex h-6 w-6 items-center justify-center rounded-md border border-zinc-200 text-xs font-semibold text-zinc-600 hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                      aria-label="+"
+                    >
+                      +
+                    </button>
                   </div>
                 </div>
               )}
