@@ -410,7 +410,7 @@ export function LandingPage() {
                 className="overflow-hidden rounded-2xl border shadow-[0_20px_50px_-15px_rgba(0,0,0,0.2)]"
               >
                 <img
-                  src={`${base}images/hero-stylus.png`}
+                  src={`${base}images/${theme.isDark ? 'hero-workspace-dark.png' : 'hero-workspace-light.png'}`}
                   alt={copy.heroImgAlt}
                   className="block w-full h-auto object-cover"
                 />
@@ -496,9 +496,9 @@ export function LandingPage() {
               className="md:col-span-7 rounded-2xl border overflow-hidden flex flex-col"
             >
               <img
-                src={`${base}images/pdf-math-showcase.png`}
+                src={`${base}images/split-view-pdf.png`}
                 alt={copy.feat4ImgAlt}
-                className="h-56 w-full object-cover"
+                className="h-56 w-full object-cover object-top"
               />
               <div className="p-6 flex items-start gap-4">
                 <div
