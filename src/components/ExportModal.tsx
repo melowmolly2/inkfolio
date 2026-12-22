@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   FileCode,
   FileImage,
@@ -35,6 +35,15 @@ function ExportModalContent() {
 
   const [useLightPaper, setUseLightPaper] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const busyRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const activeNb = notebooks.find((n) => n.id === activeNotebookId);
   if (!activeNb) return null;
@@ -46,6 +55,8 @@ function ExportModalContent() {
   const runExport = async (
     kind: 'pdf' | 'png' | 'svg' | 'json' | 'xopp' | 'excalidraw' | 'inkml'
   ) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(kind);
     try {
       let res: { saved: boolean; path?: string } | null = null;
@@ -74,17 +85,24 @@ function ExportModalContent() {
       }
       if (!res?.saved) return;
       showToast(res.path ? t('export.savedAt', { path: res.path }) : fallbackToast);
-      setExportOpen(false);
+      if (mountedRef.current) {
+        setExportOpen(false);
+      }
     } catch (err) {
       showToast(t('export.error', { message: (err as Error).message }));
     } finally {
-      setBusy(null);
+      busyRef.current = false;
+      if (mountedRef.current) {
+        setBusy(null);
+      }
     }
   };
 
   return (
     <div
-      onClick={() => setExportOpen(false)}
+      onClick={() => {
+        if (!busy) setExportOpen(false);
+      }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs"
     >
       <div
@@ -100,8 +118,9 @@ function ExportModalContent() {
           </div>
           <button
             type="button"
+            disabled={busy !== null}
             onClick={() => setExportOpen(false)}
-            className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+            className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-100 disabled:opacity-40 dark:hover:bg-zinc-800"
           >
             <X size={16} />
           </button>

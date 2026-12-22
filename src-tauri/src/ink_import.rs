@@ -634,8 +634,11 @@ pub fn read_local_file_bytes(path: String) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        is_jpeg, is_png, map_journal_template, parse_ms_journal_ink_blob, read_f32_le, read_varint,
+        is_jpeg, is_png, map_journal_template, parse_ms_journal_ink_blob, read_f32_le,
+        read_local_file_bytes, read_varint,
     };
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
     fn test_read_varint_single_and_multibyte() {
@@ -670,5 +673,29 @@ mod tests {
         assert_eq!(map_journal_template(1, "C03"), "ruled");
         assert!(parse_ms_journal_ink_blob(&[], 0).is_empty());
         assert!(parse_ms_journal_ink_blob(&[0xff; 30], 0).is_empty());
+    }
+
+    #[test]
+    fn test_read_local_file_bytes_enforces_extension_allowlist() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("inkfolio_rust_import_test_{nonce}"));
+        fs::create_dir_all(&dir).expect("create temp import dir");
+
+        for bad_ext in ["exe", "ps1"] {
+            let bad_path = dir.join(format!("bad.{bad_ext}"));
+            fs::write(&bad_path, b"nope").expect("write bad file");
+            assert!(read_local_file_bytes(bad_path.to_string_lossy().into_owned()).is_err());
+        }
+
+        let ok_path = dir.join("note.json");
+        fs::write(&ok_path, b"{\"hello\":\"world\"}").expect("write json file");
+        let bytes = read_local_file_bytes(ok_path.to_string_lossy().into_owned())
+            .expect("read allowed json file");
+        assert_eq!(bytes, b"{\"hello\":\"world\"}");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

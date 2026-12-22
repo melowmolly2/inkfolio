@@ -93,6 +93,15 @@ pub(crate) fn validate_sync_base_name(base_name: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn reject_if_symlink(path: &Path) -> Result<(), String> {
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err("Không được ghi đè tệp liên kết tượng trưng (symlink)".to_string());
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn write_sync_pair(
     dir_path: &Path,
     base_name: &str,
@@ -103,6 +112,8 @@ pub(crate) fn write_sync_pair(
     let json_path = dir_path.join(format!("{base_name}.inkfolio.json"));
     let md_path = dir_path.join(format!("{base_name}.md"));
 
+    reject_if_symlink(&json_path)?;
+    reject_if_symlink(&md_path)?;
     fs::write(&json_path, json_content).map_err(|e| format!("Lỗi ghi JSON: {e}"))?;
     fs::write(&md_path, md_content).map_err(|e| format!("Lỗi ghi Markdown: {e}"))?;
     Ok(())
@@ -118,17 +129,23 @@ pub(crate) fn read_synced_files_in_dir(dir_path: &Path) -> Result<Vec<SyncedFile
         };
         for entry in entries.flatten() {
             let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            if path.is_dir() {
+            if meta.is_dir() {
                 if name == "attachments" || name.starts_with('.') {
                     continue;
                 }
                 walk(&path, depth + 1, out);
                 continue;
             }
-            if !path.is_file() || !name.ends_with(".inkfolio.json") {
+            if !meta.is_file() || !name.ends_with(".inkfolio.json") {
                 continue;
             }
             if let Ok(content) = fs::read_to_string(&path) {
@@ -269,6 +286,7 @@ fn sync_notebook_files(
                     continue;
                 }
                 let target = att_dir.join(&att.name);
+                reject_if_symlink(&target)?;
                 fs::write(target, att.content.as_bytes()).map_err(|e| e.to_string())?;
             }
         }
@@ -304,11 +322,7 @@ fn write_exported_file(path: String, data_base64: String) -> Result<String, Stri
     if !ALLOWED_EXPORT_EXTENSIONS.contains(&ext.as_str()) {
         return Err(format!("Định dạng tệp xuất không được hỗ trợ: .{ext}"));
     }
-    if let Ok(meta) = fs::symlink_metadata(target) {
-        if meta.file_type().is_symlink() {
-            return Err("Không được ghi đè tệp liên kết tượng trưng (symlink)".to_string());
-        }
-    }
+    reject_if_symlink(target)?;
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data_base64.as_bytes())
         .map_err(|e| format!("Lỗi giải mã dữ liệu xuất: {e}"))?;
@@ -350,7 +364,10 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{read_synced_files_in_dir, validate_sync_base_name, write_sync_pair};
+    use super::{
+        read_synced_files_in_dir, validate_sync_base_name, write_exported_file, write_sync_pair,
+    };
+    use base64::Engine as _;
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -395,6 +412,30 @@ mod tests {
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].name, "native-sync-demo.inkfolio.json");
         assert_eq!(listed[0].content, "{\"format\":\"inkfolio-v1\"}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_exported_file_enforces_extension_allowlist_and_writes_valid_payload() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("inkfolio_rust_export_test_{nonce}"));
+        fs::create_dir_all(&dir).expect("create temp export dir");
+
+        let b64 = base64::engine::general_purpose::STANDARD.encode(b"{\"ok\":true}");
+        for bad_ext in ["exe", "ps1", "bat"] {
+            let bad_path = dir.join(format!("bad.{bad_ext}"));
+            assert!(write_exported_file(bad_path.to_string_lossy().into_owned(), b64.clone()).is_err());
+            assert!(!bad_path.exists());
+        }
+
+        let ok_path = dir.join("export.json");
+        write_exported_file(ok_path.to_string_lossy().into_owned(), b64)
+            .expect("write allowed export file");
+        assert_eq!(fs::read_to_string(&ok_path).expect("read exported json"), "{\"ok\":true}");
 
         let _ = fs::remove_dir_all(&dir);
     }

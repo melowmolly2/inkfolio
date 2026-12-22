@@ -142,12 +142,15 @@ function ImageBlockOverlay({
 }) {
   const { t } = useT();
   const { updateImageBlock, deleteImageBlock, snapshotHistory } = useAppStore();
+  const cleanupPointerRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => cleanupPointerRef.current?.(), []);
 
   const handleDrag = (e: React.PointerEvent) => {
     if (!interactive || block.locked) return;
     if (e.button !== 0 && e.pointerType !== 'pen') return;
     e.preventDefault();
     e.stopPropagation();
+    cleanupPointerRef.current?.();
     const targetEl = e.currentTarget as HTMLElement;
     const pointerId = e.pointerId;
     try {
@@ -175,8 +178,7 @@ function ImageBlockOverlay({
         false
       );
     };
-    const onUp = (up: PointerEvent) => {
-      if (up.pointerId !== pointerId) return;
+    const cleanup = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
@@ -185,6 +187,13 @@ function ImageBlockOverlay({
       } catch {
         // Ignore
       }
+      if (cleanupPointerRef.current === cleanup) {
+        cleanupPointerRef.current = null;
+      }
+    };
+    const onUp = (up: PointerEvent) => {
+      if (up.pointerId !== pointerId) return;
+      cleanup();
       if (snapshotted) {
         updateImageBlock(
           pageId,
@@ -194,6 +203,7 @@ function ImageBlockOverlay({
         );
       }
     };
+    cleanupPointerRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
@@ -204,6 +214,7 @@ function ImageBlockOverlay({
     if (e.button !== 0 && e.pointerType !== 'pen') return;
     e.preventDefault();
     e.stopPropagation();
+    cleanupPointerRef.current?.();
     const targetEl = e.currentTarget as HTMLElement;
     const pointerId = e.pointerId;
     try {
@@ -246,8 +257,7 @@ function ImageBlockOverlay({
       }
       updateImageBlock(pageId, block.id, computeSize(mv.clientX, mv.clientY, mv.shiftKey), false);
     };
-    const onUp = (up: PointerEvent) => {
-      if (up.pointerId !== pointerId) return;
+    const cleanup = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
@@ -256,10 +266,18 @@ function ImageBlockOverlay({
       } catch {
         // Ignore
       }
+      if (cleanupPointerRef.current === cleanup) {
+        cleanupPointerRef.current = null;
+      }
+    };
+    const onUp = (up: PointerEvent) => {
+      if (up.pointerId !== pointerId) return;
+      cleanup();
       if (snapshotted) {
         updateImageBlock(pageId, block.id, computeSize(up.clientX, up.clientY, up.shiftKey), false);
       }
     };
+    cleanupPointerRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
@@ -612,6 +630,9 @@ export const PageCanvas = memo(function PageCanvas({
     isBarrelLasso: false,
   });
 
+  const cleanupWindowDragRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => cleanupWindowDragRef.current?.(), []);
+
   // Mount/unmount canvases smoothly with IntersectionObserver
   useEffect(() => {
     const el = containerRef.current;
@@ -622,6 +643,7 @@ export const PageCanvas = memo(function PageCanvas({
           if (!entry.isIntersecting) {
             committedStateRef.current = null;
             activeCtxRef.current = null;
+            cleanupWindowDragRef.current?.();
             if (drawingRef.current.active) {
               drawingRef.current.active = false;
               setPointerDrawingActive(false);
@@ -2085,6 +2107,7 @@ export const PageCanvas = memo(function PageCanvas({
     e.preventDefault();
     e.stopPropagation();
     if (!activeSelection) return;
+    cleanupWindowDragRef.current?.();
     const targetEl = e.currentTarget as HTMLElement;
     const pointerId = e.pointerId;
     try {
@@ -2105,8 +2128,7 @@ export const PageCanvas = memo(function PageCanvas({
       moveSelection(dx, dy, false);
     };
 
-    const onUp = (up: PointerEvent) => {
-      if (up.pointerId !== pointerId) return;
+    const cleanup = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
@@ -2115,8 +2137,17 @@ export const PageCanvas = memo(function PageCanvas({
       } catch {
         // Ignore
       }
+      if (cleanupWindowDragRef.current === cleanup) {
+        cleanupWindowDragRef.current = null;
+      }
     };
 
+    const onUp = (up: PointerEvent) => {
+      if (up.pointerId !== pointerId) return;
+      cleanup();
+    };
+
+    cleanupWindowDragRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
@@ -2127,6 +2158,7 @@ export const PageCanvas = memo(function PageCanvas({
     e.preventDefault();
     e.stopPropagation();
     if (!activeSelection) return;
+    cleanupWindowDragRef.current?.();
     const targetEl = e.currentTarget as HTMLElement;
     const pointerId = e.pointerId;
     try {
@@ -2170,8 +2202,7 @@ export const PageCanvas = memo(function PageCanvas({
       prevH = targetH;
     };
 
-    const onUp = (up: PointerEvent) => {
-      if (up.pointerId !== pointerId) return;
+    const cleanup = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
@@ -2180,8 +2211,17 @@ export const PageCanvas = memo(function PageCanvas({
       } catch {
         // Ignore
       }
+      if (cleanupWindowDragRef.current === cleanup) {
+        cleanupWindowDragRef.current = null;
+      }
     };
 
+    const onUp = (up: PointerEvent) => {
+      if (up.pointerId !== pointerId) return;
+      cleanup();
+    };
+
+    cleanupWindowDragRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
@@ -2192,6 +2232,8 @@ export const PageCanvas = memo(function PageCanvas({
     if (!addSpaceBar) return;
     e.stopPropagation();
     e.preventDefault();
+    cleanupWindowDragRef.current?.();
+    const pointerId = e.pointerId;
 
     snapshotHistory();
     const dragStartY = addSpaceBar.currentY;
@@ -2231,6 +2273,7 @@ export const PageCanvas = memo(function PageCanvas({
     const targetIds = { strokeIds, textIds, imageIds };
 
     const onMove = (mv: PointerEvent) => {
+      if (mv.pointerId !== pointerId) return;
       const rawDy = (mv.clientY - startClientY) / zoom;
       const desiredY = Math.max(minAllowedY, Math.min(2600, dragStartY + rawDy));
       const stepDy = desiredY - runningY;
@@ -2244,12 +2287,21 @@ export const PageCanvas = memo(function PageCanvas({
       setAddSpaceBar((prev) => (prev ? { ...prev, currentY: desiredY } : null));
     };
 
-    const onUp = () => {
+    const cleanup = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      if (cleanupWindowDragRef.current === cleanup) {
+        cleanupWindowDragRef.current = null;
+      }
     };
 
+    const onUp = (up: PointerEvent) => {
+      if (up.pointerId !== pointerId) return;
+      cleanup();
+    };
+
+    cleanupWindowDragRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);

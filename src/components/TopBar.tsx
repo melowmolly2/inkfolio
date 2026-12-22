@@ -157,6 +157,8 @@ export function TopBar({
   const recordTimerRef = useRef<number | null>(null);
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
+  const playReqIdRef = useRef(0);
 
   useEffect(() => {
     if (!audioMenuOpen) return;
@@ -170,7 +172,9 @@ export function TopBar({
   }, [audioMenuOpen]);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (recordTimerRef.current !== null) window.clearInterval(recordTimerRef.current);
       if (mediaRecorderRef.current) {
         const rec = mediaRecorderRef.current;
@@ -205,6 +209,10 @@ export function TopBar({
     }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (!mountedRef.current) {
+        stream.getTracks().forEach((tr) => tr.stop());
+        return;
+      }
       let recorder: MediaRecorder;
       try {
         recorder = new MediaRecorder(stream);
@@ -259,7 +267,7 @@ export function TopBar({
       }, 1000);
       showToast(t('topbar.audioRecordingStarted'));
     } catch {
-      showToast(t('topbar.audioMicError'));
+      if (mountedRef.current) showToast(t('topbar.audioMicError'));
     }
   };
 
@@ -278,11 +286,13 @@ export function TopBar({
 
   const togglePlayRecording = async (recId: string, assetId: string, startedAt: number) => {
     if (playingRecId === recId && audioElRef.current) {
+      playReqIdRef.current++;
       audioElRef.current.pause();
       setPlayingRecId(null);
       setAudioPlaybackTime(null);
       return;
     }
+    const reqId = ++playReqIdRef.current;
     if (audioElRef.current) {
       audioElRef.current.pause();
       audioElRef.current = null;
@@ -292,6 +302,7 @@ export function TopBar({
       audioUrlRef.current = null;
     }
     const asset = await getAsset(assetId);
+    if (!mountedRef.current || reqId !== playReqIdRef.current) return;
     if (!asset) {
       showToast(t('topbar.audioNotFound'));
       return;
@@ -309,8 +320,17 @@ export function TopBar({
     };
     setPlayingRecId(recId);
     void audio.play().catch(() => {
-      setPlayingRecId(null);
-      setAudioPlaybackTime(null);
+      if (audioUrlRef.current === url) {
+        URL.revokeObjectURL(url);
+        audioUrlRef.current = null;
+      }
+      if (audioElRef.current === audio) {
+        audioElRef.current = null;
+      }
+      if (mountedRef.current) {
+        setPlayingRecId(null);
+        setAudioPlaybackTime(null);
+      }
     });
   };
 
@@ -365,18 +385,18 @@ export function TopBar({
       className="relative z-30 min-h-12 shrink-0 flex items-center justify-between gap-2 border-b border-zinc-200 bg-white/85 px-3 py-1 backdrop-blur-md dark:border-zinc-800 dark:bg-zinc-900/85"
     >
       {/* Left: Sidebar toggle, title & tags */}
-      <div className="flex items-center gap-2 min-w-0 flex-1">
+      <div className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden">
         <button
           type="button"
           onClick={() => setSidebarOpen(!sidebarOpen)}
           title={t('topbar.toggleSidebar')}
-          className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white transition-colors"
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white transition-colors"
         >
           <SidebarSimple size={18} weight={sidebarOpen ? 'fill' : 'regular'} />
         </button>
 
         {activeNbId && activeNbTitle !== null ? (
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-center gap-2 min-w-0 overflow-hidden">
             <span
               className="h-3 w-3 rounded-sm shrink-0"
               style={{ backgroundColor: activeNbCoverColor ?? '#2563eb' }}
@@ -401,17 +421,17 @@ export function TopBar({
                   setEditingTitle(true);
                 }}
                 title={t('topbar.renameNotebook')}
-                className="truncate max-w-[220px] sm:max-w-[300px] text-left text-sm font-semibold text-zinc-900 hover:text-blue-600 dark:text-zinc-100 dark:hover:text-blue-400 transition-colors"
+                className="truncate min-w-0 max-w-[220px] sm:max-w-[300px] text-left text-sm font-semibold text-zinc-900 hover:text-blue-600 dark:text-zinc-100 dark:hover:text-blue-400 transition-colors"
               >
                 {activeNbTitle}
               </button>
             )}
 
-            <div className="hidden md:flex items-center gap-1 overflow-x-auto">
+            <div className="hidden xl:flex items-center gap-1 overflow-x-auto min-w-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
               {(activeNbTags ?? []).map((tag) => (
                 <span
                   key={tag}
-                  className="inline-flex items-center gap-1 rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
+                  className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
                 >
                   #{tag}
                   <button
@@ -439,14 +459,14 @@ export function TopBar({
                     }
                   }}
                   placeholder={t('topbar.tagPlaceholder')}
-                  className="h-5 w-20 rounded-full border border-blue-500 bg-white px-2 text-[11px] outline-none dark:bg-zinc-800"
+                  className="h-5 w-20 shrink-0 whitespace-nowrap rounded-full border border-blue-500 bg-white px-2 text-[11px] outline-none dark:bg-zinc-800"
                 />
               ) : (
                 <button
                   type="button"
                   onClick={() => setAddingTag(true)}
                   title={t('topbar.addTag')}
-                  className="inline-flex items-center gap-1 rounded-full border border-dashed border-zinc-300 px-2 py-0.5 text-[11px] text-zinc-500 hover:border-blue-500 hover:text-blue-600 dark:border-zinc-700 dark:text-zinc-400"
+                  className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-full border border-dashed border-zinc-300 px-2 py-0.5 text-[11px] text-zinc-500 hover:border-blue-500 hover:text-blue-600 dark:border-zinc-700 dark:text-zinc-400"
                 >
                   <Tag size={11} />
                   <span>{t('topbar.tag')}</span>
@@ -469,7 +489,7 @@ export function TopBar({
           className="flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-2 text-xs font-medium text-zinc-600 hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-300 dark:hover:bg-zinc-800"
         >
           <SquaresFour size={15} />
-          <span className="hidden xl:inline">{t('topbar.pages')}</span>
+          <span className="hidden 2xl:inline">{t('topbar.pages')}</span>
         </button>
 
         {hasPdfPages && (
@@ -496,7 +516,7 @@ export function TopBar({
           className="flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 text-xs font-medium text-zinc-600 hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-300 dark:hover:bg-zinc-800"
         >
           <MagicWand size={15} />
-          <span className="hidden xl:inline">{t('ocr.button')}</span>
+          <span className="hidden 2xl:inline">{t('ocr.button')}</span>
         </button>
 
         <button
@@ -507,7 +527,7 @@ export function TopBar({
         >
           <MagnifyingGlass size={15} />
           <span className="hidden lg:inline">{t('topbar.search')}</span>
-          <kbd className="hidden xl:inline rounded bg-zinc-200/80 px-1 py-0.5 text-[10px] font-mono text-zinc-600 dark:bg-zinc-700 dark:text-zinc-300">
+          <kbd className="hidden 2xl:inline rounded bg-zinc-200/80 px-1 py-0.5 text-[10px] font-mono text-zinc-600 dark:bg-zinc-700 dark:text-zinc-300">
             Ctrl+K
           </kbd>
         </button>
@@ -924,7 +944,7 @@ export function TopBar({
           className="flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800 transition-colors"
         >
           <CloudArrowUp size={16} />
-          <span className="hidden xl:inline">{t('webdav.button')}</span>
+          <span className="hidden 2xl:inline">{t('webdav.button')}</span>
         </button>
 
         <button

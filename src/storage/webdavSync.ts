@@ -204,11 +204,11 @@ export function buildBasicAuthHeader(username: string, password: string): string
 
 function decodeXmlEntities(input: string): string {
   return input
-    .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'");
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&amp;/g, '&');
 }
 
 function extractTagContent(block: string, localTagName: string): string | null {
@@ -369,7 +369,9 @@ export async function listWebDavFiles(
   }
 
   const xml = await res.text();
-  return parsePropfindResponse(xml).filter((f) => !f.isCollection && f.name.endsWith('.inkfolio.json'));
+  return parsePropfindResponse(xml).filter(
+    (f) => !f.isCollection && f.name.toLowerCase().endsWith('.inkfolio.json')
+  );
 }
 
 async function ensureWebDavAssetsDirectory(
@@ -562,7 +564,7 @@ async function syncAllWithWebDavImpl(
     throw new Error(`WebDAV PROPFIND thất bại (HTTP ${propRes.status})`);
   }
   const allRemoteItems = parsePropfindResponse(await propRes.text()).filter((f) => !f.isCollection);
-  const remoteFiles = allRemoteItems.filter((f) => f.name.endsWith('.inkfolio.json'));
+  const remoteFiles = allRemoteItems.filter((f) => f.name.toLowerCase().endsWith('.inkfolio.json'));
   const remoteTombstoneItem = allRemoteItems.find((f) => f.name.toLowerCase() === TOMBSTONES_FILE_NAME);
 
   // Reconcile deletion tombstones

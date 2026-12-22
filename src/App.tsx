@@ -143,6 +143,16 @@ export function App() {
   );
 
   const workspaceRowRef = useRef<HTMLDivElement>(null);
+  const cleanupSplitDragRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    if (!splitNotebookId || focusMode) {
+      cleanupSplitDragRef.current?.();
+    }
+    return () => {
+      cleanupSplitDragRef.current?.();
+    };
+  }, [splitNotebookId, focusMode]);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const previousToolRef = useRef(useAppStore.getState().activeTool);
@@ -814,20 +824,33 @@ export function App() {
               aria-orientation="vertical"
               onPointerDown={(e) => {
                 e.preventDefault();
+                cleanupSplitDragRef.current?.();
                 const rowEl = workspaceRowRef.current;
                 if (!rowEl) return;
+                const pointerId = e.pointerId;
                 const onMove = (ev: PointerEvent) => {
+                  if (ev.pointerId !== pointerId) return;
                   const rect = rowEl.getBoundingClientRect();
                   if (rect.width <= 0) return;
                   const rightWidth = rect.right - ev.clientX;
                   setSplitRatio(rightWidth / rect.width);
                 };
-                const onUp = () => {
+                const cleanup = () => {
                   window.removeEventListener('pointermove', onMove);
                   window.removeEventListener('pointerup', onUp);
+                  window.removeEventListener('pointercancel', onUp);
+                  if (cleanupSplitDragRef.current === cleanup) {
+                    cleanupSplitDragRef.current = null;
+                  }
                 };
+                const onUp = (up: PointerEvent) => {
+                  if (up.pointerId !== pointerId) return;
+                  cleanup();
+                };
+                cleanupSplitDragRef.current = cleanup;
                 window.addEventListener('pointermove', onMove);
                 window.addEventListener('pointerup', onUp);
+                window.addEventListener('pointercancel', onUp);
               }}
               className="w-1.5 shrink-0 cursor-col-resize bg-zinc-200 hover:bg-blue-500 active:bg-blue-600 dark:bg-zinc-800 transition-colors"
             />

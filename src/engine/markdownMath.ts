@@ -89,7 +89,7 @@ export function renderMarkdownWithMath(
 
     const tokenPattern = new RegExp(`INKFOLIOMATH(?:BLOCK|INLINE)${nonce}N\\d+ENDTOKEN`, 'g');
     // Split on HTML tags so tokens inside tag attributes (e.g. <a title="...">) stay plain text
-    const parts = html.split(/(<[^>]*>)/g);
+    const parts = html.split(/(<(?:[^>"']|"[^"]*"|'[^']*')*>)/g);
     for (let i = 0; i < parts.length; i++) {
       if (i % 2 === 1) {
         // Inside an HTML tag: restore raw math expression escaped as text, never inject HTML

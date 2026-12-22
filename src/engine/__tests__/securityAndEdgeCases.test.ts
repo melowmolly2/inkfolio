@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import DOMPurify from 'dompurify';
+import { zipSync } from 'fflate';
 import { buildConflictCopy, notebookBaseName, notebookToObsidianMarkdown } from '../../storage/localSync';
 import { buildPageSvgString } from '../export';
 import { exportNotebookToExcalidrawJson, importExcalidrawJson } from '../formats/excalidraw';
+import { importGoodNotesBuffer } from '../formats/goodnotes';
 import { importInkMLString } from '../formats/inkml';
 import { importMarkdownString } from '../formats/markdownImport';
 import { parseMsJournalInkBlob } from '../formats/msJournalInk';
@@ -390,5 +392,95 @@ describe('Security & Malformed Inputs / Edge Cases', () => {
     const svg = `<svg viewBox="0 0 200 200"><g transform="matrix(2, 0, 0, 2, 10, 20)"><text x="5" y="10">A &amp; B &lt; C</text></g></svg>`;
     const nbSvg = importSvgString(svg, 'mat.svg');
     expect(nbSvg.pages[0].textBlocks[0].content).toBe('A & B < C');
+  });
+
+  it('renderMarkdownWithMath splits HTML tags quote-aware so ">" in attributes cannot break out', () => {
+    const payload = '[click](https://example.com "a>b $x$ <img src=x onerror=alert(1)>")';
+    const html = renderMarkdownWithMath(payload);
+    expect(html).not.toContain('title="a>b <span');
+    expect(html).not.toMatch(/<img\b[^>]*onerror=/i);
+    expect(html).toContain('href="https://example.com"');
+  });
+
+  it('importSvgString preserves rotated and skewed matrix()/rotate() transforms', () => {
+    const svg = `<svg viewBox="0 0 200 200">
+      <g transform="matrix(0, 1, -1, 0, 100, 100)">
+        <line x1="0" y1="0" x2="50" y2="0" stroke="#000" />
+        <rect x="0" y="0" width="40" height="20" stroke="#2563eb" />
+        <circle cx="20" cy="10" r="10" stroke="#dc2626" />
+      </g>
+    </svg>`;
+    const nb = importSvgString(svg, 'rotated.svg');
+    const strokes = nb.pages[0].strokes;
+    expect(strokes).toHaveLength(3);
+
+    // Line (0,0)->(50,0) rotated 90° becomes vertical (100,100)->(100,150)
+    const lineBBox = strokes[0].bbox;
+    expect(lineBBox.maxY - lineBBox.minY).toBeGreaterThan(20);
+    expect(lineBBox.maxX - lineBBox.minX).toBeLessThan(lineBBox.maxY - lineBBox.minY);
+
+    // Rotated rect emits closed polygon points with non-degenerate width & height
+    const rectBBox = strokes[1].bbox;
+    expect(strokes[1].points.length).toBe(5);
+    expect(rectBBox.maxX - rectBBox.minX).toBeGreaterThan(10);
+    expect(rectBBox.maxY - rectBBox.minY).toBeGreaterThan(10);
+
+    // Circle stays non-degenerate after rotation
+    const circleBBox = strokes[2].bbox;
+    expect(circleBBox.maxX - circleBBox.minX).toBeGreaterThan(10);
+    expect(circleBBox.maxY - circleBBox.minY).toBeGreaterThan(10);
+  });
+
+  it('importGoodNotesBuffer enforces cumulative notebook-wide LZ4 decompression budget', () => {
+    const encodeVarint = (n: number): number[] => {
+      const out: number[] = [];
+      let v = n >>> 0;
+      while (v >= 0x80) {
+        out.push((v & 0x7f) | 0x80);
+        v >>>= 7;
+      }
+      out.push(v);
+      return out;
+    };
+    const fieldBytes = (fieldNum: number, payload: Uint8Array): Uint8Array => {
+      const tag = encodeVarint((fieldNum << 3) | 2);
+      const len = encodeVarint(payload.length);
+      const out = new Uint8Array(tag.length + len.length + payload.length);
+      out.set(tag, 0);
+      out.set(len, tag.length);
+      out.set(payload, tag.length + len.length);
+      return out;
+    };
+    const makeBv4Raw = (size: number): Uint8Array => {
+      const out = new Uint8Array(8 + size + 4);
+      out.set([0x62, 0x76, 0x34, 0x2d], 0); // 'bv4-'
+      new DataView(out.buffer).setUint32(4, size, true);
+      out.set([0x62, 0x76, 0x34, 0x24], 8 + size); // 'bv4$'
+      return out;
+    };
+    const makeDelimitedStrokeRecord = (rawSize: number): Uint8Array => {
+      const strokeInner = fieldBytes(2, makeBv4Raw(rawSize));
+      const top = fieldBytes(7, strokeInner);
+      const len = encodeVarint(top.length);
+      const out = new Uint8Array(len.length + top.length);
+      out.set(len, 0);
+      out.set(top, len.length);
+      return out;
+    };
+
+    const rec1 = makeDelimitedStrokeRecord(600);
+    const rec2 = makeDelimitedStrokeRecord(600);
+    const pageBytes = new Uint8Array(rec1.length + rec2.length);
+    pageBytes.set(rec1, 0);
+    pageBytes.set(rec2, rec1.length);
+
+    const zipBytes = zipSync({
+      'notes/page-1': pageBytes,
+    });
+
+    // Each individual record (600 bytes) fits within maxLz4Bytes=1000, but 600+600=1200 exceeds it
+    expect(() =>
+      importGoodNotesBuffer(zipBytes, 'bomb.goodnotes', { maxLz4Bytes: 1000 })
+    ).toThrow(/giới hạn giải nén LZ4/i);
   });
 });

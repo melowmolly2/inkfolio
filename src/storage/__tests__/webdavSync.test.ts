@@ -89,6 +89,81 @@ describe('parsePropfindResponse', () => {
     expect(files[1].etag).toBe('"etag-abc-123"');
     expect(files[1].lastModified).toBe(Date.parse('Sun, 20 Dec 2026 12:30:00 GMT'));
   });
+
+  it('does not double-unescape XML entities and decodes numeric apostrophe', () => {
+    const xml = `<?xml version="1.0" encoding="utf-8"?>
+<d:multistatus xmlns:d="DAV:">
+  <d:response>
+    <d:href>/dav/InkFolio/note&amp;lt;1&amp;gt;&amp;quot;a&#39;b&apos;.inkfolio.json</d:href>
+    <d:propstat>
+      <d:prop>
+        <d:resourcetype/>
+        <d:getetag>"tag&amp;quot;1"</d:getetag>
+      </d:prop>
+    </d:propstat>
+  </d:response>
+</d:multistatus>`;
+    const files = parsePropfindResponse(xml);
+    expect(files).toHaveLength(1);
+    expect(files[0].href).toBe("/dav/InkFolio/note&lt;1&gt;&quot;a'b'.inkfolio.json");
+    expect(files[0].etag).toBe('"tag&quot;1"');
+  });
+});
+
+describe('syncAllWithWebDav case-insensitive filename matching', () => {
+  it('recognizes uppercase .INKFOLIO.JSON remote filenames', async () => {
+    lsMap.clear();
+    const nb: Notebook = {
+      id: 'nb-upper-ext',
+      title: 'Upper Ext',
+      folderId: null,
+      tags: [],
+      coverColor: '#2563eb',
+      defaultTemplate: 'blank',
+      defaultPageSize: 'a4',
+      starred: false,
+      createdAt: 1000,
+      updatedAt: 2000,
+      pages: [
+        {
+          id: 'p1',
+          width: 794,
+          height: 1123,
+          template: 'blank',
+          lineSpacing: 28,
+          strokes: [],
+          textBlocks: [],
+          imageBlocks: [],
+        },
+      ],
+    };
+    const cfg: WebDavConfig = {
+      serverUrl: 'https://cloud.example.com/dav',
+      remotePath: '/InkFolio-upper',
+      username: 'u',
+      password: 'p',
+      rememberPassword: false,
+      autoSync: false,
+    };
+    const mockFetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      if (method === 'MKCOL') return new Response(null, { status: 405 });
+      if (method === 'PROPFIND') {
+        return new Response(
+          `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"><d:response><d:href>/dav/InkFolio-upper/NOTE.INKFOLIO.JSON</d:href><d:propstat><d:prop><d:resourcetype/><d:getlastmodified>Sun, 20 Dec 2026 12:00:00 GMT</d:getlastmodified><d:getcontentlength>300</d:getcontentlength><d:getetag>"e1"</d:getetag></d:prop></d:propstat></d:response></d:multistatus>`,
+          { status: 207 }
+        );
+      }
+      return new Response(
+        JSON.stringify({ format: 'inkfolio-v1', exportedAt: 2000, notebook: nb, assets: [] }),
+        { status: 200, headers: { ETag: '"e1"' } }
+      );
+    }) as unknown as typeof fetch;
+
+    const res = await syncAllWithWebDav(cfg, [], { fetchImpl: mockFetch });
+    expect(res.downloaded).toBe(1);
+    expect(res.importedNotebooks[0].id).toBe('nb-upper-ext');
+  });
 });
 
 describe('testWebDavConnection', () => {

@@ -14,6 +14,7 @@ export function RulerOverlay({ zoom, pageWidth, pageHeight }: Props) {
   const { t } = useT();
   const { ruler, updateRuler, toggleRuler, darkMode } = useAppStore();
   const rulerRef = useRef<HTMLDivElement>(null);
+  const cleanupRotateRef = useRef<(() => void) | null>(null);
   const dragRef = useRef<{
     type: 'move' | 'rotate';
     startX: number;
@@ -39,6 +40,15 @@ export function RulerOverlay({ zoom, pageWidth, pageHeight }: Props) {
     el.addEventListener('wheel', handleWheel, { passive: false });
     return () => el.removeEventListener('wheel', handleWheel);
   }, [ruler.visible, updateRuler]);
+
+  useEffect(() => {
+    if (!ruler.visible) {
+      cleanupRotateRef.current?.();
+    }
+    return () => {
+      cleanupRotateRef.current?.();
+    };
+  }, [ruler.visible]);
 
   if (!ruler.visible) return null;
 
@@ -66,6 +76,8 @@ export function RulerOverlay({ zoom, pageWidth, pageHeight }: Props) {
   const onRotatePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
     e.stopPropagation();
     e.preventDefault();
+    cleanupRotateRef.current?.();
+    const pointerId = e.pointerId;
     const parentRect = e.currentTarget.closest('.ruler-body')?.getBoundingClientRect();
     const cx = parentRect ? parentRect.left + parentRect.width / 2 : e.clientX;
     const cy = parentRect ? parentRect.top + parentRect.height / 2 : e.clientY;
@@ -81,18 +93,29 @@ export function RulerOverlay({ zoom, pageWidth, pageHeight }: Props) {
     };
 
     const onWinMove = (mv: PointerEvent) => {
+      if (mv.pointerId !== pointerId) return;
       const d = dragRef.current;
       if (!d || d.type !== 'rotate') return;
       const curPtrAngle = (Math.atan2(mv.clientY - d.startY, mv.clientX - d.startX) * 180) / Math.PI;
       const { angle } = snapRulerAngle(d.origAngle + (curPtrAngle - d.startPtrAngle), 3);
       updateRuler({ angle });
     };
-    const onWinUp = () => {
-      dragRef.current = null;
+    const cleanup = () => {
       window.removeEventListener('pointermove', onWinMove);
       window.removeEventListener('pointerup', onWinUp);
       window.removeEventListener('pointercancel', onWinUp);
+      if (cleanupRotateRef.current === cleanup) {
+        cleanupRotateRef.current = null;
+      }
+      if (dragRef.current?.type === 'rotate') {
+        dragRef.current = null;
+      }
     };
+    const onWinUp = (up: PointerEvent) => {
+      if (up.pointerId !== pointerId) return;
+      cleanup();
+    };
+    cleanupRotateRef.current = cleanup;
     window.addEventListener('pointermove', onWinMove);
     window.addEventListener('pointerup', onWinUp);
     window.addEventListener('pointercancel', onWinUp);

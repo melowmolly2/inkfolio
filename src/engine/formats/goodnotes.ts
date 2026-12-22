@@ -147,8 +147,21 @@ function lz4BlockDecompress(src: Uint8Array, expectedSize: number): Uint8Array {
 
 const MAX_LZ4_BLOCK_BYTES = 32 * 1024 * 1024;
 const MAX_LZ4_TOTAL_BYTES = 64 * 1024 * 1024;
+const MAX_GOODNOTES_LZ4_NOTEBOOK_BYTES = 128 * 1024 * 1024;
 
-function appleLz4Decompress(buf: Uint8Array): Uint8Array {
+class GoodNotesBudgetError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'GoodNotesBudgetError';
+  }
+}
+
+interface Lz4Budget {
+  used: number;
+  limit: number;
+}
+
+function appleLz4Decompress(buf: Uint8Array, budget?: Lz4Budget): Uint8Array {
   const chunks: Uint8Array[] = [];
   const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
   let pos = 0;
@@ -179,8 +192,17 @@ function appleLz4Decompress(buf: Uint8Array): Uint8Array {
       ) {
         throw new Error('Khối dữ liệu LZ4 Apple bị lỗi hoặc vượt giới hạn kích thước.');
       }
+      if (budget && budget.used + decSize > budget.limit) {
+        throw new GoodNotesBudgetError('Dữ liệu nét vẽ GoodNotes vượt giới hạn giải nén LZ4 an toàn.');
+      }
       const src = buf.subarray(pos + 12, pos + 12 + compSize);
       const decoded = lz4BlockDecompress(src, decSize);
+      if (budget) {
+        budget.used += decoded.length;
+        if (budget.used > budget.limit) {
+          throw new GoodNotesBudgetError('Dữ liệu nét vẽ GoodNotes vượt giới hạn giải nén LZ4 an toàn.');
+        }
+      }
       chunks.push(decoded);
       totalDecoded += decoded.length;
       pos += 12 + compSize;
@@ -191,6 +213,10 @@ function appleLz4Decompress(buf: Uint8Array): Uint8Array {
       if (totalDecoded + size > MAX_LZ4_TOTAL_BYTES || pos + 8 + size > buf.length) {
         throw new Error('Khối dữ liệu LZ4 thô bị lỗi hoặc vượt giới hạn kích thước.');
       }
+      if (budget && budget.used + size > budget.limit) {
+        throw new GoodNotesBudgetError('Dữ liệu nét vẽ GoodNotes vượt giới hạn giải nén LZ4 an toàn.');
+      }
+      if (budget) budget.used += size;
       chunks.push(buf.subarray(pos + 8, pos + 8 + size));
       totalDecoded += size;
       pos += 8 + size;
@@ -613,7 +639,7 @@ function toHexColor(r01: number, g01: number, b01: number): string {
   return `#${hex(r01)}${hex(g01)}${hex(b01)}`;
 }
 
-function parseGoodNotesPageStrokes(raw: Uint8Array, scale: number): Stroke[] {
+function parseGoodNotesPageStrokes(raw: Uint8Array, scale: number, lz4Budget?: Lz4Budget): Stroke[] {
   if (raw.length === 0) return [];
   let records: Uint8Array[];
   try {
@@ -633,7 +659,7 @@ function parseGoodNotesPageStrokes(raw: Uint8Array, scale: number): Stroke[] {
       const geomCompressed = fields.get(2)?.[0]?.value;
       if (!(geomCompressed instanceof Uint8Array)) continue;
 
-      const blob = appleLz4Decompress(geomCompressed);
+      const blob = appleLz4Decompress(geomCompressed, lz4Budget);
       const { path, constantWidth } = extractPath(blob);
       if (path.length === 0) continue;
 
@@ -696,7 +722,8 @@ function parseGoodNotesPageStrokes(raw: Uint8Array, scale: number): Stroke[] {
           usePressure: !constantWidth && !isHighlighter,
         });
       }
-    } catch {
+    } catch (err) {
+      if (err instanceof GoodNotesBudgetError) throw err;
       // Skip unreadable stroke record
     }
   }
@@ -709,7 +736,11 @@ const MAX_GOODNOTES_ZIP_ENTRIES = 5000;
 /**
  * Import a GoodNotes 5 / 6 `.goodnotes` package (ZIP + protobuf records + bv41/bv4- LZ4 + tpl blobs).
  */
-export function importGoodNotesBuffer(buffer: Uint8Array, fileName = 'goodnotes.goodnotes'): Notebook {
+export function importGoodNotesBuffer(
+  buffer: Uint8Array,
+  fileName = 'goodnotes.goodnotes',
+  options?: { maxLz4Bytes?: number }
+): Notebook {
   let totalUncompressed = 0;
   let entryCount = 0;
   const files = unzipSync(buffer, {
@@ -749,11 +780,15 @@ export function importGoodNotesBuffer(buffer: Uint8Array, fileName = 'goodnotes.
   }
 
   const pages: Page[] = [];
+  const lz4Budget: Lz4Budget = {
+    used: 0,
+    limit: options?.maxLz4Bytes ?? MAX_GOODNOTES_LZ4_NOTEBOOK_BYTES,
+  };
   for (const entry of pageList) {
     const [rawW, rawH] = entry.size ?? [A4_PT_W, A4_PT_H];
     const scale = TARGET_WIDTH / Math.max(1, rawW);
     const pageRaw = files[`notes/${entry.pageUuid}`] ?? new Uint8Array(0);
-    const strokes = parseGoodNotesPageStrokes(pageRaw, scale);
+    const strokes = parseGoodNotesPageStrokes(pageRaw, scale, lz4Budget);
 
     let maxBottom = Math.round(rawH * scale);
     for (const s of strokes) {

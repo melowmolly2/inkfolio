@@ -46,39 +46,63 @@ function parseAttributes(attrText: string): Record<string, string> {
 }
 
 interface TransformState {
-  tx: number;
-  ty: number;
-  sx: number;
-  sy: number;
+  a: number;
+  b: number;
+  c: number;
+  d: number;
+  e: number;
+  f: number;
+}
+
+function multiplyTransform(p: TransformState, l: TransformState): TransformState {
+  return {
+    a: p.a * l.a + p.c * l.b,
+    b: p.b * l.a + p.d * l.b,
+    c: p.a * l.c + p.c * l.d,
+    d: p.b * l.c + p.d * l.d,
+    e: p.a * l.e + p.c * l.f + p.e,
+    f: p.b * l.e + p.d * l.f + p.f,
+  };
 }
 
 function parseTransform(raw: string | undefined, parent: TransformState): TransformState {
   if (!raw) return parent;
-  let { tx, ty, sx, sy } = parent;
+  let current = parent;
 
-  const opRe = /(translate|scale|matrix)\(\s*([^)]+)\)/gi;
+  const opRe = /(translate|scale|rotate|matrix)\(\s*([^)]+)\)/gi;
   let m: RegExpExecArray | null;
   while ((m = opRe.exec(raw)) !== null) {
     const op = m[1].toLowerCase();
     const nums = m[2].trim().split(/[\s,]+/).map(Number);
     if (op === 'translate') {
-      if (Number.isFinite(nums[0])) tx += nums[0] * sx;
-      if (Number.isFinite(nums[1])) ty += nums[1] * sy;
+      const tx = Number.isFinite(nums[0]) ? nums[0] : 0;
+      const ty = Number.isFinite(nums[1]) ? nums[1] : 0;
+      current = multiplyTransform(current, { a: 1, b: 0, c: 0, d: 1, e: tx, f: ty });
     } else if (op === 'scale') {
-      if (Number.isFinite(nums[0])) sx *= nums[0];
-      if (Number.isFinite(nums[1])) sy *= nums[1];
-      else if (Number.isFinite(nums[0])) sy *= nums[0];
+      const sx = Number.isFinite(nums[0]) ? nums[0] : 1;
+      const sy = Number.isFinite(nums[1]) ? nums[1] : sx;
+      current = multiplyTransform(current, { a: sx, b: 0, c: 0, d: sy, e: 0, f: 0 });
+    } else if (op === 'rotate' && Number.isFinite(nums[0])) {
+      const rad = (nums[0] * Math.PI) / 180;
+      const cos = Math.cos(rad);
+      const sin = Math.sin(rad);
+      const rot: TransformState = { a: cos, b: sin, c: -sin, d: cos, e: 0, f: 0 };
+      if (Number.isFinite(nums[1]) && Number.isFinite(nums[2])) {
+        const cx = nums[1];
+        const cy = nums[2];
+        current = multiplyTransform(current, { a: 1, b: 0, c: 0, d: 1, e: cx, f: cy });
+        current = multiplyTransform(current, rot);
+        current = multiplyTransform(current, { a: 1, b: 0, c: 0, d: 1, e: -cx, f: -cy });
+      } else {
+        current = multiplyTransform(current, rot);
+      }
     } else if (op === 'matrix' && nums.length >= 6 && nums.every(Number.isFinite)) {
-      // Axis-aligned affine matrix(a, b, c, d, e, f)
-      const [a, , , d, e, f] = nums;
-      tx += e * sx;
-      ty += f * sy;
-      sx *= a;
-      sy *= d;
+      const [a, b, c, d, e, f] = nums;
+      current = multiplyTransform(current, { a, b, c, d, e, f });
     }
   }
 
-  return { tx, ty, sx, sy };
+  return current;
 }
 
 function decodeXmlEntities(text: string): string {
@@ -305,7 +329,7 @@ export function importSvgString(svgText: string, fileName = 'vector.svg'): Noteb
   const stack: StyleFrame[] = [
     {
       tag: 'svg',
-      transform: { tx: 0, ty: 0, sx: 1, sy: 1 },
+      transform: { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 },
       stroke: rootAttrs.stroke ?? '',
       fill: rootAttrs.fill ?? '#18181b',
       strokeWidth: parseFiniteFloat(rootAttrs['stroke-width'], 2.5),
@@ -343,8 +367,12 @@ export function importSvgString(svgText: string, fileName = 'vector.svg'): Noteb
     };
 
     const t = frame.transform;
-    const applyX = (x: number) => t.tx + x * t.sx;
-    const applyY = (y: number) => t.ty + y * t.sy;
+    const applyPt = (x: number, y: number) => ({
+      x: t.a * x + t.c * y + t.e,
+      y: t.b * x + t.d * y + t.f,
+    });
+    const scaleX = Math.hypot(t.a, t.b);
+    const scaleY = Math.hypot(t.c, t.d);
 
     const strokeHex = normalizeSvgColor(frame.stroke, '');
     const fillHex = normalizeSvgColor(frame.fill, '');
@@ -355,7 +383,7 @@ export function importSvgString(svgText: string, fileName = 'vector.svg'): Noteb
         for (const sub of sampleSvgPath(attrs.d)) {
           if (sub.length === 0) continue;
           rawStrokes.push({
-            points: sub.map((p) => ({ x: applyX(p.x), y: applyY(p.y) })),
+            points: sub.map((p) => applyPt(p.x, p.y)),
             color: resolvedColor,
             size: Math.max(1.2, frame.strokeWidth),
             opacity: Math.max(0.1, Math.min(1, frame.opacity)),
@@ -365,7 +393,7 @@ export function importSvgString(svgText: string, fileName = 'vector.svg'): Noteb
         const nums = attrs.points.trim().split(/[\s,]+/).map(Number).filter(Number.isFinite);
         const pts: { x: number; y: number }[] = [];
         for (let k = 0; k + 1 < nums.length; k += 2) {
-          pts.push({ x: applyX(nums[k]), y: applyY(nums[k + 1]) });
+          pts.push(applyPt(nums[k], nums[k + 1]));
         }
         if (tag === 'polygon' && pts.length >= 2) {
           pts.push({ x: pts[0].x, y: pts[0].y });
@@ -381,8 +409,8 @@ export function importSvgString(svgText: string, fileName = 'vector.svg'): Noteb
       } else if (tag === 'line') {
         rawStrokes.push({
           points: [
-            { x: applyX(Number.parseFloat(attrs.x1 ?? '0') || 0), y: applyY(Number.parseFloat(attrs.y1 ?? '0') || 0) },
-            { x: applyX(Number.parseFloat(attrs.x2 ?? '0') || 0), y: applyY(Number.parseFloat(attrs.y2 ?? '0') || 0) },
+            applyPt(Number.parseFloat(attrs.x1 ?? '0') || 0, Number.parseFloat(attrs.y1 ?? '0') || 0),
+            applyPt(Number.parseFloat(attrs.x2 ?? '0') || 0, Number.parseFloat(attrs.y2 ?? '0') || 0),
           ],
           color: resolvedColor,
           size: Math.max(1.2, frame.strokeWidth),
@@ -390,24 +418,26 @@ export function importSvgString(svgText: string, fileName = 'vector.svg'): Noteb
         });
       } else if (tag === 'circle') {
         const rawR = parseFiniteFloat(attrs.r, 10);
+        const center = applyPt(parseFiniteFloat(attrs.cx, 0), parseFiniteFloat(attrs.cy, 0));
         rawStrokes.push({
           ellipse: {
-            cx: applyX(parseFiniteFloat(attrs.cx, 0)),
-            cy: applyY(parseFiniteFloat(attrs.cy, 0)),
-            rx: Math.abs(rawR * t.sx),
-            ry: Math.abs(rawR * t.sy),
+            cx: center.x,
+            cy: center.y,
+            rx: Math.abs(rawR * scaleX),
+            ry: Math.abs(rawR * scaleY),
           },
           color: resolvedColor,
           size: Math.max(1.2, frame.strokeWidth),
           opacity: Math.max(0.1, Math.min(1, frame.opacity)),
         });
       } else if (tag === 'ellipse') {
+        const center = applyPt(parseFiniteFloat(attrs.cx, 0), parseFiniteFloat(attrs.cy, 0));
         rawStrokes.push({
           ellipse: {
-            cx: applyX(parseFiniteFloat(attrs.cx, 0)),
-            cy: applyY(parseFiniteFloat(attrs.cy, 0)),
-            rx: Math.abs(parseFiniteFloat(attrs.rx, 10) * t.sx),
-            ry: Math.abs(parseFiniteFloat(attrs.ry, 10) * t.sy),
+            cx: center.x,
+            cy: center.y,
+            rx: Math.abs(parseFiniteFloat(attrs.rx, 10) * scaleX),
+            ry: Math.abs(parseFiniteFloat(attrs.ry, 10) * scaleY),
           },
           color: resolvedColor,
           size: Math.max(1.2, frame.strokeWidth),
@@ -418,24 +448,37 @@ export function importSvgString(svgText: string, fileName = 'vector.svg'): Noteb
         const rawY = parseFiniteFloat(attrs.y, 0);
         const rawW = parseFiniteFloat(attrs.width, 0);
         const rawH = parseFiniteFloat(attrs.height, 0);
-        const x1 = applyX(rawX);
-        const x2 = applyX(rawX + rawW);
-        const y1 = applyY(rawY);
-        const y2 = applyY(rawY + rawH);
-        const rw = Math.abs(x2 - x1);
-        const rh = Math.abs(y2 - y1);
-        if (rw > 0 && rh > 0) {
-          rawStrokes.push({
-            rect: {
-              x: Math.min(x1, x2),
-              y: Math.min(y1, y2),
-              w: rw,
-              h: rh,
-            },
-            color: resolvedColor,
-            size: Math.max(1.2, frame.strokeWidth),
-            opacity: Math.max(0.1, Math.min(1, frame.opacity)),
-          });
+        if (Math.abs(t.b) > 1e-6 || Math.abs(t.c) > 1e-6) {
+          if (rawW > 0 && rawH > 0) {
+            const p0 = applyPt(rawX, rawY);
+            const p1 = applyPt(rawX + rawW, rawY);
+            const p2 = applyPt(rawX + rawW, rawY + rawH);
+            const p3 = applyPt(rawX, rawY + rawH);
+            rawStrokes.push({
+              points: [p0, p1, p2, p3, { x: p0.x, y: p0.y }],
+              color: resolvedColor,
+              size: Math.max(1.2, frame.strokeWidth),
+              opacity: Math.max(0.1, Math.min(1, frame.opacity)),
+            });
+          }
+        } else {
+          const p0 = applyPt(rawX, rawY);
+          const p2 = applyPt(rawX + rawW, rawY + rawH);
+          const rw = Math.abs(p2.x - p0.x);
+          const rh = Math.abs(p2.y - p0.y);
+          if (rw > 0 && rh > 0) {
+            rawStrokes.push({
+              rect: {
+                x: Math.min(p0.x, p2.x),
+                y: Math.min(p0.y, p2.y),
+                w: rw,
+                h: rh,
+              },
+              color: resolvedColor,
+              size: Math.max(1.2, frame.strokeWidth),
+              opacity: Math.max(0.1, Math.min(1, frame.opacity)),
+            });
+          }
         }
       }
     }
@@ -448,9 +491,13 @@ export function importSvgString(svgText: string, fileName = 'vector.svg'): Noteb
           rest.slice(0, closeMatch.index).replace(/<[^>]+>/g, '')
         ).trim();
         if (textBody) {
+          const pt = applyPt(
+            Number.parseFloat(attrs.x ?? '20') || 20,
+            Number.parseFloat(attrs.y ?? '40') || 40
+          );
           rawTexts.push({
-            x: applyX(Number.parseFloat(attrs.x ?? '20') || 20),
-            y: applyY(Number.parseFloat(attrs.y ?? '40') || 40),
+            x: pt.x,
+            y: pt.y,
             text: textBody,
             fontSize: Number.parseFloat(attrs['font-size'] ?? '15') || 15,
             color: normalizeSvgColor(attrs.fill ?? frame.fill, '#18181b') || '#18181b',

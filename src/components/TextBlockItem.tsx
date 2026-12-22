@@ -49,6 +49,9 @@ export function TextBlockItem({
     }
   }, [editing]);
 
+  const cleanupPointerRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => cleanupPointerRef.current?.(), []);
+
   const renderedHtml = useMemo(() => renderMarkdownWithMath(block.content), [block.content]);
   const textColor = adaptInkColor(block.color, darkMode);
   const canInteract = editing || interactive;
@@ -67,6 +70,8 @@ export function TextBlockItem({
 
   const handleDragPointerDown = (e: React.PointerEvent) => {
     e.stopPropagation();
+    cleanupPointerRef.current?.();
+    const pointerId = e.pointerId;
     const startX = e.clientX;
     const startY = e.clientY;
     const origX = block.x;
@@ -74,6 +79,7 @@ export function TextBlockItem({
     let snapshotted = false;
 
     const onMove = (mv: PointerEvent) => {
+      if (mv.pointerId !== pointerId) return;
       const dx = (mv.clientX - startX) / zoom;
       const dy = (mv.clientY - startY) / zoom;
       if (!snapshotted && (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5)) {
@@ -82,16 +88,24 @@ export function TextBlockItem({
       }
       updateTextBlock(pageId, block.id, { x: Math.max(8, origX + dx), y: Math.max(8, origY + dy) }, false);
     };
-    const onUp = (up: PointerEvent) => {
+    const cleanup = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      if (cleanupPointerRef.current === cleanup) {
+        cleanupPointerRef.current = null;
+      }
+    };
+    const onUp = (up: PointerEvent) => {
+      if (up.pointerId !== pointerId) return;
+      cleanup();
       if (snapshotted) {
         const dx = (up.clientX - startX) / zoom;
         const dy = (up.clientY - startY) / zoom;
         updateTextBlock(pageId, block.id, { x: Math.max(8, origX + dx), y: Math.max(8, origY + dy) }, false);
       }
     };
+    cleanupPointerRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
@@ -99,6 +113,8 @@ export function TextBlockItem({
 
   const handleResizePointerDown = (e: React.PointerEvent) => {
     e.stopPropagation();
+    cleanupPointerRef.current?.();
+    const pointerId = e.pointerId;
     const startX = e.clientX;
     const startY = e.clientY;
     const origW = block.width;
@@ -106,6 +122,7 @@ export function TextBlockItem({
     let snapshotted = false;
 
     const onMove = (mv: PointerEvent) => {
+      if (mv.pointerId !== pointerId) return;
       const dw = (mv.clientX - startX) / zoom;
       const dh = (mv.clientY - startY) / zoom;
       if (!snapshotted && (Math.abs(dw) > 0.5 || Math.abs(dh) > 0.5)) {
@@ -122,10 +139,17 @@ export function TextBlockItem({
         false
       );
     };
-    const onUp = (up: PointerEvent) => {
+    const cleanup = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      if (cleanupPointerRef.current === cleanup) {
+        cleanupPointerRef.current = null;
+      }
+    };
+    const onUp = (up: PointerEvent) => {
+      if (up.pointerId !== pointerId) return;
+      cleanup();
       if (snapshotted) {
         const dw = (up.clientX - startX) / zoom;
         const dh = (up.clientY - startY) / zoom;
@@ -140,6 +164,7 @@ export function TextBlockItem({
         );
       }
     };
+    cleanupPointerRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
