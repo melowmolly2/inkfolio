@@ -31,3 +31,6 @@ launch/*.exe
 *.njsproj
 *.sln
 *.sw?
+
+# Local raw screenshots (framed banners live in docs/screenshots/)
+marketing-screenshots/

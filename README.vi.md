@@ -17,7 +17,8 @@ Lấy cảm hứng từ **Microsoft Journal**, kết hợp sức mạnh của **
 [![CI](https://github.com/melowmolly2/inkfolio/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/melowmolly2/inkfolio/actions/workflows/ci.yml)
 [![Release Desktop App](https://github.com/melowmolly2/inkfolio/actions/workflows/release.yml/badge.svg)](https://github.com/melowmolly2/inkfolio/actions/workflows/release.yml)
 [![Deploy Website](https://github.com/melowmolly2/inkfolio/actions/workflows/pages.yml/badge.svg?branch=main)](https://github.com/melowmolly2/inkfolio/actions/workflows/pages.yml)
-[![Version](https://img.shields.io/badge/Version-v1.0.0-2563eb?style=flat-square)](https://github.com/melowmolly2/inkfolio/releases/latest)
+[![Version](https://img.shields.io/badge/Version-v1.1.0-2563eb?style=flat-square)](https://github.com/melowmolly2/inkfolio/releases/latest)
+[![Microsoft Store](https://img.shields.io/badge/Microsoft%20Store-9NSXBKWG69RB-0078D4?style=flat-square&logo=microsoft&logoColor=white)](https://apps.microsoft.com/detail/9NSXBKWG69RB)
 [![Platforms](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20Web-0f172a?style=flat-square)](#-t%E1%BA%A3i-v%E1%BB%81--c%C3%A0i-%C4%91%E1%BA%B7t)
 [![Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8DB?style=flat-square&logo=tauri&logoColor=white)](https://v2.tauri.app/)
 [![React 19](https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black)](https://react.dev/)
@@ -27,6 +28,8 @@ Lấy cảm hứng từ **Microsoft Journal**, kết hợp sức mạnh của **
   <a href="https://melowmolly2.github.io/inkfolio/app/"><b>Mở bản Web</b></a>
   &nbsp;·&nbsp;
   <a href="https://melowmolly2.github.io/inkfolio/">Trang giới thiệu</a>
+  &nbsp;·&nbsp;
+  <a href="https://apps.microsoft.com/detail/9NSXBKWG69RB"><b>Microsoft Store</b></a>
   &nbsp;·&nbsp;
   <a href="https://github.com/melowmolly2/inkfolio/releases/latest"><b>Tải bản Desktop</b></a>
   &nbsp;·&nbsp;
@@ -52,6 +55,25 @@ Lấy cảm hứng từ **Microsoft Journal**, kết hợp sức mạnh của **
 | **Cử chỉ không chạm nút** | **Gạch xóa (Scratch-out)**, **Giữ tay nắn hình (Hold-to-Shape)**, **Chống tỳ tay (Palm Rejection)** |
 | **Học tập & Giảng dạy** | **Thước kẻ thẳng (`R`)**, **Bút Laser (`K`)**, **Tem trục `Oxy` / `Oxyz` / Lượng giác**, **Khung Toán KaTeX & Code Monospace** |
 | **Dữ liệu là của bạn** | 100% Offline-first qua IndexedDB + tự động đồng bộ thư mục local (OneDrive, Obsidian vault) |
+
+---
+
+## Ảnh chụp giao diện
+
+<table>
+  <tr>
+    <td width="50%"><img src="./docs/screenshots/01-banner-handwriting-math.png" alt="Không gian viết tay Stylus, Markdown và Toán LaTeX" width="100%" /></td>
+    <td width="50%"><img src="./docs/screenshots/02-banner-dark-mode.png" alt="Chế độ tối với Smart Color tự thích ứng màu mực" width="100%" /></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="./docs/screenshots/03-banner-split-view-pdf.png" alt="Chia đôi màn hình và ghi chú trực tiếp lên PDF" width="100%" /></td>
+    <td width="50%"><img src="./docs/screenshots/04-banner-library-organization.png" alt="Quản lý thư viện sổ tay, thư mục và thẻ" width="100%" /></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="./docs/screenshots/05-banner-cloud-auto-sync.png" alt="Tự động đồng bộ qua GitHub, WebDAV hoặc thư mục cục bộ" width="100%" /></td>
+    <td width="50%"><img src="./docs/screenshots/06-banner-import-export.png" alt="Hệ sinh thái nhập và xuất đa định dạng mở" width="100%" /></td>
+  </tr>
+</table>
 
 ---
 

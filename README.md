@@ -17,7 +17,8 @@ Inspired by **Microsoft Journal**, enriched with modern workflows from **GoodNot
 [![CI](https://github.com/melowmolly2/inkfolio/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/melowmolly2/inkfolio/actions/workflows/ci.yml)
 [![Release Desktop App](https://github.com/melowmolly2/inkfolio/actions/workflows/release.yml/badge.svg)](https://github.com/melowmolly2/inkfolio/actions/workflows/release.yml)
 [![Deploy Website](https://github.com/melowmolly2/inkfolio/actions/workflows/pages.yml/badge.svg?branch=main)](https://github.com/melowmolly2/inkfolio/actions/workflows/pages.yml)
-[![Version](https://img.shields.io/badge/Version-v1.0.0-2563eb?style=flat-square)](https://github.com/melowmolly2/inkfolio/releases/latest)
+[![Version](https://img.shields.io/badge/Version-v1.1.0-2563eb?style=flat-square)](https://github.com/melowmolly2/inkfolio/releases/latest)
+[![Microsoft Store](https://img.shields.io/badge/Microsoft%20Store-9NSXBKWG69RB-0078D4?style=flat-square&logo=microsoft&logoColor=white)](https://apps.microsoft.com/detail/9NSXBKWG69RB)
 [![Platforms](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20Web-0f172a?style=flat-square)](#-download--installation)
 [![Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8DB?style=flat-square&logo=tauri&logoColor=white)](https://v2.tauri.app/)
 [![React 19](https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black)](https://react.dev/)
@@ -27,6 +28,8 @@ Inspired by **Microsoft Journal**, enriched with modern workflows from **GoodNot
   <a href="https://melowmolly2.github.io/inkfolio/app/"><b>Launch Web App</b></a>
   &nbsp;·&nbsp;
   <a href="https://melowmolly2.github.io/inkfolio/">Product Website</a>
+  &nbsp;·&nbsp;
+  <a href="https://apps.microsoft.com/detail/9NSXBKWG69RB"><b>Microsoft Store</b></a>
   &nbsp;·&nbsp;
   <a href="https://github.com/melowmolly2/inkfolio/releases/latest"><b>Download Desktop</b></a>
   &nbsp;·&nbsp;
@@ -52,6 +55,25 @@ Inspired by **Microsoft Journal**, enriched with modern workflows from **GoodNot
 | **Zero-Friction Gestures** | **Scratch-out** to erase, **Hold-to-Shape** geometry snapping, and **Smart Palm Rejection** (pen draws, touch scrolls &amp; pinches) |
 | **Study &amp; Presentation** | **Interactive Ruler (`R`)** with edge-locking, **Laser Pointer (`K`)**, **1-click Math/Geometry Stamps**, **KaTeX Math &amp; Monospace Code blocks** |
 | **Local-First Ownership** | Offline IndexedDB persistence + automatic dual sync (`.inkfolio.json` + `.md`) to any local folder (OneDrive, Obsidian vault) |
+
+---
+
+## Screenshots
+
+<table>
+  <tr>
+    <td width="50%"><img src="./docs/screenshots/01-banner-handwriting-math.png" alt="Natural Stylus, Markdown & LaTeX Math Workspace" width="100%" /></td>
+    <td width="50%"><img src="./docs/screenshots/02-banner-dark-mode.png" alt="Smart Color Dark Mode" width="100%" /></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="./docs/screenshots/03-banner-split-view-pdf.png" alt="PDF Annotation & Split View" width="100%" /></td>
+    <td width="50%"><img src="./docs/screenshots/04-banner-library-organization.png" alt="Organized Study Workspace & Library" width="100%" /></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="./docs/screenshots/05-banner-cloud-auto-sync.png" alt="Automatic Cloud Sync with GitHub & WebDAV" width="100%" /></td>
+    <td width="50%"><img src="./docs/screenshots/06-banner-import-export.png" alt="Open Import & Export Ecosystem" width="100%" /></td>
+  </tr>
+</table>
 
 ---
 
