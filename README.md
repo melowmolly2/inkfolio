@@ -38,7 +38,7 @@ Inspired by **Microsoft Journal**, enriched with modern workflows from **GoodNot
 
 <br />
 
-<img src="./public/images/hero-stylus.png" alt="InkFolio handwriting workspace with a stylus on tablet" width="100%" />
+<img src="./docs/screenshots/01-banner-handwriting-math.png" alt="InkFolio natural stylus handwriting, Markdown, and LaTeX workspace" width="100%" />
 
 </div>
 
@@ -62,16 +62,12 @@ Inspired by **Microsoft Journal**, enriched with modern workflows from **GoodNot
 
 <table>
   <tr>
-    <td width="50%"><img src="./docs/screenshots/01-banner-handwriting-math.png" alt="Natural Stylus, Markdown & LaTeX Math Workspace" width="100%" /></td>
     <td width="50%"><img src="./docs/screenshots/02-banner-dark-mode.png" alt="Smart Color Dark Mode" width="100%" /></td>
-  </tr>
-  <tr>
     <td width="50%"><img src="./docs/screenshots/03-banner-split-view-pdf.png" alt="PDF Annotation & Split View" width="100%" /></td>
-    <td width="50%"><img src="./docs/screenshots/04-banner-library-organization.png" alt="Organized Study Workspace & Library" width="100%" /></td>
   </tr>
   <tr>
+    <td width="50%"><img src="./docs/screenshots/04-banner-library-organization.png" alt="Organized Study Workspace & Library" width="100%" /></td>
     <td width="50%"><img src="./docs/screenshots/05-banner-cloud-auto-sync.png" alt="Automatic Cloud Sync with GitHub & WebDAV" width="100%" /></td>
-    <td width="50%"><img src="./docs/screenshots/06-banner-import-export.png" alt="Open Import & Export Ecosystem" width="100%" /></td>
   </tr>
 </table>
 
@@ -121,7 +117,7 @@ Inspired by **Microsoft Journal**, enriched with modern workflows from **GoodNot
 </table>
 
 <div align="center">
-  <img src="./public/images/pdf-math-showcase.png" alt="InkFolio PDF annotation, KaTeX math formulas, and diagrams" width="100%" />
+  <img src="./docs/screenshots/06-banner-import-export.png" alt="InkFolio open import and export ecosystem" width="100%" />
 </div>
 
 ---

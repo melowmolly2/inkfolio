@@ -38,7 +38,7 @@ Lấy cảm hứng từ **Microsoft Journal**, kết hợp sức mạnh của **
 
 <br />
 
-<img src="./public/images/hero-stylus.png" alt="Không gian viết tay trên máy tính bảng với bút stylus của InkFolio" width="100%" />
+<img src="./docs/screenshots/01-banner-handwriting-math.png" alt="Không gian viết tay Stylus, Markdown và Toán LaTeX trên InkFolio" width="100%" />
 
 </div>
 
@@ -62,16 +62,12 @@ Lấy cảm hứng từ **Microsoft Journal**, kết hợp sức mạnh của **
 
 <table>
   <tr>
-    <td width="50%"><img src="./docs/screenshots/01-banner-handwriting-math.png" alt="Không gian viết tay Stylus, Markdown và Toán LaTeX" width="100%" /></td>
     <td width="50%"><img src="./docs/screenshots/02-banner-dark-mode.png" alt="Chế độ tối với Smart Color tự thích ứng màu mực" width="100%" /></td>
-  </tr>
-  <tr>
     <td width="50%"><img src="./docs/screenshots/03-banner-split-view-pdf.png" alt="Chia đôi màn hình và ghi chú trực tiếp lên PDF" width="100%" /></td>
-    <td width="50%"><img src="./docs/screenshots/04-banner-library-organization.png" alt="Quản lý thư viện sổ tay, thư mục và thẻ" width="100%" /></td>
   </tr>
   <tr>
+    <td width="50%"><img src="./docs/screenshots/04-banner-library-organization.png" alt="Quản lý thư viện sổ tay, thư mục và thẻ" width="100%" /></td>
     <td width="50%"><img src="./docs/screenshots/05-banner-cloud-auto-sync.png" alt="Tự động đồng bộ qua GitHub, WebDAV hoặc thư mục cục bộ" width="100%" /></td>
-    <td width="50%"><img src="./docs/screenshots/06-banner-import-export.png" alt="Hệ sinh thái nhập và xuất đa định dạng mở" width="100%" /></td>
   </tr>
 </table>
 
@@ -121,7 +117,7 @@ Lấy cảm hứng từ **Microsoft Journal**, kết hợp sức mạnh của **
 </table>
 
 <div align="center">
-  <img src="./public/images/pdf-math-showcase.png" alt="InkFolio chú thích PDF, công thức toán học và sơ đồ" width="100%" />
+  <img src="./docs/screenshots/06-banner-import-export.png" alt="Hệ sinh thái nhập và xuất đa định dạng mở của InkFolio" width="100%" />
 </div>
 
 ---
