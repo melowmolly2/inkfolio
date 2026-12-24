@@ -8,6 +8,7 @@ import {
   CloudArrowUp,
   CloudCheck,
   CornersOut,
+  DotsThree,
   Export,
   Eye,
   FolderSimple,
@@ -79,6 +80,7 @@ export function TopBar({
     addAudioRecording,
     deleteAudioRecording,
     setAudioPlaybackTime,
+    audioSeekRequest,
     showToast,
     stylusDetected,
     renameNotebook,
@@ -127,6 +129,7 @@ export function TopBar({
         addAudioRecording: s.addAudioRecording,
         deleteAudioRecording: s.deleteAudioRecording,
         setAudioPlaybackTime: s.setAudioPlaybackTime,
+        audioSeekRequest: s.audioSeekRequest,
         showToast: s.showToast,
         stylusDetected: s.stylusDetected,
         renameNotebook: s.renameNotebook,
@@ -148,6 +151,8 @@ export function TopBar({
   const langMenuRef = useRef<HTMLDivElement>(null);
   const [audioMenuOpen, setAudioMenuOpen] = useState(false);
   const audioMenuRef = useRef<HTMLDivElement>(null);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
   const [isRecording, setIsRecording] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [playingRecId, setPlayingRecId] = useState<string | null>(null);
@@ -334,6 +339,90 @@ export function TopBar({
     });
   };
 
+  const lastSeekSeqRef = useRef<number>(0);
+  const playingRecIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    playingRecIdRef.current = playingRecId;
+  }, [playingRecId]);
+
+  useEffect(() => {
+    if (!audioSeekRequest || audioSeekRequest.seq === lastSeekSeqRef.current) return;
+    lastSeekSeqRef.current = audioSeekRequest.seq;
+
+    const st = useAppStore.getState();
+    const nb = st.notebooks.find((n) => n.id === st.activeNotebookId);
+    const targetPage = nb?.pages.find((p) => p.id === audioSeekRequest.pageId);
+    const recordings = targetPage?.audioRecordings ?? [];
+    const ts = audioSeekRequest.timestamp;
+    const match = recordings.find(
+      (r) => ts >= r.startedAt - 2000 && ts <= r.startedAt + r.durationMs + 2000
+    );
+    if (!match) return;
+
+    const targetSec = Math.max(0, Math.min(match.durationMs / 1000, (ts - match.startedAt) / 1000));
+    if (playingRecIdRef.current === match.id && audioElRef.current) {
+      audioElRef.current.currentTime = targetSec;
+      setAudioPlaybackTime(match.startedAt + targetSec * 1000);
+      if (audioElRef.current.paused) {
+        void audioElRef.current.play().catch(() => {});
+      }
+      return;
+    }
+
+    const reqId = ++playReqIdRef.current;
+    if (audioElRef.current) {
+      audioElRef.current.pause();
+      audioElRef.current = null;
+    }
+    if (audioUrlRef.current) {
+      URL.revokeObjectURL(audioUrlRef.current);
+      audioUrlRef.current = null;
+    }
+
+    void getAsset(match.assetId).then((asset) => {
+      if (!mountedRef.current || reqId !== playReqIdRef.current) return;
+      if (!asset) {
+        showToast(t('topbar.audioNotFound'));
+        return;
+      }
+      const url = URL.createObjectURL(asset.blob);
+      audioUrlRef.current = url;
+      const audio = new Audio(url);
+      audioElRef.current = audio;
+      audio.ontimeupdate = () => {
+        setAudioPlaybackTime(match.startedAt + audio.currentTime * 1000);
+      };
+      audio.onended = () => {
+        setPlayingRecId(null);
+        setAudioPlaybackTime(null);
+      };
+      audio.addEventListener(
+        'loadedmetadata',
+        () => {
+          if (audioElRef.current === audio) {
+            audio.currentTime = Math.min(targetSec, Number.isFinite(audio.duration) ? audio.duration : targetSec);
+          }
+        },
+        { once: true }
+      );
+      setPlayingRecId(match.id);
+      setAudioPlaybackTime(match.startedAt + targetSec * 1000);
+      void audio.play().catch(() => {
+        if (audioUrlRef.current === url) {
+          URL.revokeObjectURL(url);
+          audioUrlRef.current = null;
+        }
+        if (audioElRef.current === audio) {
+          audioElRef.current = null;
+        }
+        if (mountedRef.current) {
+          setPlayingRecId(null);
+          setAudioPlaybackTime(null);
+        }
+      });
+    });
+  }, [audioSeekRequest, setAudioPlaybackTime, showToast, t]);
+
   useEffect(() => {
     if (!themeMenuOpen) return;
     const onDocDown = (e: MouseEvent) => {
@@ -355,6 +444,17 @@ export function TopBar({
     document.addEventListener('mousedown', onDocDown);
     return () => document.removeEventListener('mousedown', onDocDown);
   }, [langMenuOpen]);
+
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocDown);
+    return () => document.removeEventListener('mousedown', onDocDown);
+  }, [moreMenuOpen]);
 
   const currentTheme = getTheme(themeId);
   const currentLangOption = LANGUAGE_OPTIONS.find((o) => o.id === lang) ?? LANGUAGE_OPTIONS[0];
@@ -513,7 +613,7 @@ export function TopBar({
           disabled={!activeNbId}
           onClick={() => setOcrModalOpen(true)}
           title={t('ocr.buttonTitle')}
-          className="flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 text-xs font-medium text-zinc-600 hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-300 dark:hover:bg-zinc-800"
+          className="hidden lg:flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 text-xs font-medium text-zinc-600 hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-300 dark:hover:bg-zinc-800"
         >
           <MagicWand size={15} />
           <span className="hidden 2xl:inline">{t('ocr.button')}</span>
@@ -599,7 +699,7 @@ export function TopBar({
         )}
 
         {/* Audio Recording & Ink-Synced Playback */}
-        <div ref={audioMenuRef} className="relative">
+        <div ref={audioMenuRef} className={`relative ${isRecording ? 'block' : 'hidden lg:block'}`}>
           <button
             type="button"
             disabled={!activePageId}
@@ -710,7 +810,7 @@ export function TopBar({
           type="button"
           onClick={() => void toggleAlwaysOnTop()}
           title={alwaysOnTop ? t('topbar.unpinWindow') : t('topbar.pinWindow')}
-          className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
+          className={`hidden lg:flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
             alwaysOnTop
               ? 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
               : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800'
@@ -723,7 +823,7 @@ export function TopBar({
           type="button"
           onClick={onToggleFocusMode}
           title={t('topbar.focusMode')}
-          className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          className="hidden lg:flex h-8 w-8 items-center justify-center rounded-lg text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
         >
           <CornersOut size={17} />
         </button>
@@ -921,7 +1021,7 @@ export function TopBar({
                 ? t('topbar.syncConnectedHandle', { status: syncStatus })
                 : t('topbar.syncConnectPrompt')
           }
-          className={`flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors ${
+          className={`hidden lg:flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors ${
             syncDirHandle || syncDirPath
               ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800'
               : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800'
@@ -941,11 +1041,125 @@ export function TopBar({
           type="button"
           onClick={() => setWebdavModalOpen(true)}
           title={t('webdav.buttonTitle')}
-          className="flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800 transition-colors"
+          className="hidden lg:flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800 transition-colors"
         >
           <CloudArrowUp size={16} />
           <span className="hidden 2xl:inline">{t('webdav.button')}</span>
         </button>
+
+        {/* Overflow menu for narrow / tablet split-screen widths (< lg) */}
+        <div ref={moreMenuRef} className="relative lg:hidden">
+          <button
+            type="button"
+            onClick={() => setMoreMenuOpen((v) => !v)}
+            title={t('topbar.more')}
+            aria-label={t('topbar.more')}
+            aria-expanded={moreMenuOpen}
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          >
+            <DotsThree size={20} weight="bold" />
+          </button>
+
+          {moreMenuOpen && (
+            <div className="absolute right-0 top-10 z-50 w-56 rounded-xl border border-zinc-200 bg-white/95 p-1.5 shadow-xl backdrop-blur-md dark:border-zinc-700 dark:bg-zinc-900/95 space-y-0.5">
+              <button
+                type="button"
+                disabled={!activeNbId}
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  setOcrModalOpen(true);
+                }}
+                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              >
+                <MagicWand size={15} />
+                <span>{t('ocr.button')}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={!activePageId}
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  if (isRecording) {
+                    stopRecording();
+                  } else {
+                    void startRecording();
+                  }
+                }}
+                className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium transition-colors disabled:opacity-40 ${
+                  isRecording
+                    ? 'bg-red-50 text-red-700 dark:bg-red-950/60 dark:text-red-300'
+                    : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800'
+                }`}
+              >
+                {isRecording ? <StopCircle size={15} weight="fill" /> : <Microphone size={15} />}
+                <span>{isRecording ? t('topbar.stopRecording') : t('topbar.startRecording')}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  void toggleAlwaysOnTop();
+                }}
+                className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium transition-colors ${
+                  alwaysOnTop
+                    ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
+                    : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800'
+                }`}
+              >
+                <PushPin size={15} weight={alwaysOnTop ? 'fill' : 'regular'} />
+                <span>{alwaysOnTop ? t('topbar.unpinWindow') : t('topbar.pinWindow')}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  onToggleFocusMode();
+                }}
+                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              >
+                <CornersOut size={15} />
+                <span>{t('topbar.focusMode')}</span>
+              </button>
+
+              <div className="my-1 h-px bg-zinc-200 dark:bg-zinc-700/80" />
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  void connectLocalSyncFolder();
+                }}
+                className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium transition-colors ${
+                  syncDirHandle || syncDirPath
+                    ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
+                    : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800'
+                }`}
+              >
+                {syncDirHandle || syncDirPath ? (
+                  <CloudCheck size={15} weight="fill" />
+                ) : (
+                  <FolderSimple size={15} />
+                )}
+                <span>{syncDirHandle || syncDirPath ? t('topbar.synced') : t('topbar.folder')}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  setWebdavModalOpen(true);
+                }}
+                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              >
+                <CloudArrowUp size={15} />
+                <span>{t('webdav.button')}</span>
+              </button>
+            </div>
+          )}
+        </div>
 
         <button
           type="button"

@@ -1,12 +1,22 @@
-import * as pdfjsLib from 'pdfjs-dist';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
-import type { Page } from '../types/note';
+import type { Page, Stroke } from '../types/note';
 import { getAsset, saveAsset } from '../storage/db';
+import { computeBBox } from './strokeRenderer';
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
-  'pdfjs-dist/build/pdf.worker.min.mjs',
-  import.meta.url
-).toString();
+let pdfjsLibPromise: Promise<typeof import('pdfjs-dist')> | null = null;
+
+async function loadPdfJs() {
+  if (!pdfjsLibPromise) {
+    pdfjsLibPromise = import('pdfjs-dist').then((mod) => {
+      mod.GlobalWorkerOptions.workerSrc = new URL(
+        'pdfjs-dist/build/pdf.worker.min.mjs',
+        import.meta.url
+      ).toString();
+      return mod;
+    });
+  }
+  return pdfjsLibPromise;
+}
 
 export interface PdfOutlineNode {
   title: string;
@@ -20,10 +30,110 @@ export interface PdfTextMatch {
   matchIndex: number;
 }
 
+export interface PdfTextRun {
+  str: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  fontSize: number;
+  angle: number;
+}
+
+export interface PdfLinkAnnotation {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  destPageIndex: number | null; // 1-based PDF page index
+  url: string | null;
+}
+
+export interface PdfPageLayerData {
+  textRuns: PdfTextRun[];
+  links: PdfLinkAnnotation[];
+}
+
+export interface PdfLogicalRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export function sanitizePdfLinkUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  return /^(https?:\/\/|mailto:)/i.test(trimmed) ? trimmed : null;
+}
+
+export function buildPdfHighlightStrokes(
+  rects: PdfLogicalRect[],
+  color = '#fde047'
+): Stroke[] {
+  const valid = rects
+    .filter(
+      (r) =>
+        Number.isFinite(r.x) &&
+        Number.isFinite(r.y) &&
+        Number.isFinite(r.width) &&
+        Number.isFinite(r.height) &&
+        r.width >= 2 &&
+        r.height >= 2
+    )
+    .map((r) => ({ ...r, cy: r.y + r.height / 2 }))
+    .sort((a, b) => (Math.abs(a.cy - b.cy) > 4 ? a.cy - b.cy : a.x - b.x));
+
+  if (valid.length === 0) return [];
+
+  const merged: Array<{ x: number; y: number; width: number; height: number; cy: number }> = [];
+  for (const r of valid) {
+    const prev = merged[merged.length - 1];
+    if (
+      prev &&
+      Math.abs(prev.cy - r.cy) <= Math.max(prev.height, r.height) * 0.55 &&
+      r.x <= prev.x + prev.width + 14
+    ) {
+      const minX = Math.min(prev.x, r.x);
+      const maxX = Math.max(prev.x + prev.width, r.x + r.width);
+      const minY = Math.min(prev.y, r.y);
+      const maxY = Math.max(prev.y + prev.height, r.y + r.height);
+      prev.x = minX;
+      prev.y = minY;
+      prev.width = maxX - minX;
+      prev.height = maxY - minY;
+      prev.cy = minY + prev.height / 2;
+    } else {
+      merged.push({ ...r });
+    }
+  }
+
+  const now = Date.now();
+  return merged.map((rect, idx) => {
+    const size = Math.max(8, Math.min(28, Math.round(rect.height * 0.85)));
+    const pts = [
+      { x: rect.x, y: rect.cy, pressure: 0.5, tiltX: 0, tiltY: 0, t: now + idx * 2 },
+      { x: rect.x + rect.width, y: rect.cy, pressure: 0.5, tiltX: 0, tiltY: 0, t: now + idx * 2 + 1 },
+    ];
+    return {
+      id: `pdf-hl-${crypto.randomUUID()}`,
+      tool: 'highlighter' as const,
+      color,
+      size,
+      opacity: 0.42,
+      points: pts,
+      bbox: computeBBox(pts, Math.max(8, size * 1.6)),
+      usePressure: false,
+    };
+  });
+}
+
 const MAX_CACHED_PDF_DOCS = 5;
 const pdfDocCache = new Map<string, Promise<PDFDocumentProxy>>();
 const pdfOutlineCache = new Map<string, Promise<PdfOutlineNode[]>>();
 const pdfTextCache = new Map<string, Promise<Map<number, string>>>();
+const pdfLayerCache = new Map<string, Promise<PdfPageLayerData>>();
 
 function evictOldestPdfDocsIfNeeded(): void {
   while (pdfDocCache.size > MAX_CACHED_PDF_DOCS) {
@@ -33,6 +143,11 @@ function evictOldestPdfDocsIfNeeded(): void {
     pdfDocCache.delete(oldestKey);
     pdfOutlineCache.delete(oldestKey);
     pdfTextCache.delete(oldestKey);
+    for (const key of Array.from(pdfLayerCache.keys())) {
+      if (key.startsWith(`${oldestKey}:`)) {
+        pdfLayerCache.delete(key);
+      }
+    }
     evictedPromise
       ?.then(async (doc) => {
         await doc.cleanup?.();
@@ -58,6 +173,7 @@ export async function getPdfDocument(assetId: string): Promise<PDFDocumentProxy>
       const asset = await getAsset(assetId);
       if (!asset) throw new Error(`Không tìm thấy dữ liệu PDF (${assetId})`);
       const buffer = await asset.blob.arrayBuffer();
+      const pdfjsLib = await loadPdfJs();
       const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(buffer) });
       return await loadingTask.promise;
     } catch (err) {
@@ -212,6 +328,98 @@ export function searchPdfText(
   }
 
   return matches;
+}
+
+export async function getPdfPageLayerData(
+  assetId: string,
+  pageIndex: number,
+  logicalWidth: number
+): Promise<PdfPageLayerData> {
+  const cacheKey = `${assetId}:${pageIndex}:${Math.round(logicalWidth)}`;
+  const cached = pdfLayerCache.get(cacheKey);
+  if (cached) return cached;
+
+  const promise = (async (): Promise<PdfPageLayerData> => {
+    try {
+      const [pdfjsLib, doc] = await Promise.all([loadPdfJs(), getPdfDocument(assetId)]);
+      if (pageIndex < 1 || pageIndex > doc.numPages) {
+        return { textRuns: [], links: [] };
+      }
+      const pdfPage = await doc.getPage(pageIndex);
+      const baseVp = pdfPage.getViewport({ scale: 1 });
+      const scale = logicalWidth / Math.max(1, baseVp.width);
+      const vp = pdfPage.getViewport({ scale });
+
+      const [textContent, annotations] = await Promise.all([
+        pdfPage.getTextContent(),
+        pdfPage.getAnnotations().catch(() => []),
+      ]);
+
+      const textRuns: PdfTextRun[] = [];
+      for (const item of textContent.items) {
+        if (!('str' in item) || typeof item.str !== 'string' || !item.str.trim()) continue;
+        const tx = pdfjsLib.Util.transform(vp.transform, item.transform);
+        const fontHeight = Math.hypot(tx[2], tx[3]);
+        const fontSize = Math.max(6, fontHeight || 12);
+        const angle = Math.atan2(tx[1], tx[0]);
+        const width = Math.max(2, (item.width || 0) * scale);
+        const height = Math.max(fontSize * 1.08, (item.height || 0) * scale);
+        textRuns.push({
+          str: item.str,
+          x: tx[4],
+          y: tx[5] - fontSize * 0.88,
+          width,
+          height,
+          fontSize,
+          angle: Math.abs(angle) < 0.01 ? 0 : angle,
+        });
+      }
+
+      const links: PdfLinkAnnotation[] = [];
+      for (const rawAnn of annotations as Array<Record<string, unknown>>) {
+        if (rawAnn?.subtype !== 'Link') continue;
+        const rect = rawAnn.rect;
+        if (
+          !Array.isArray(rect) ||
+          rect.length < 4 ||
+          !rect.slice(0, 4).every((v) => typeof v === 'number' && Number.isFinite(v))
+        ) {
+          continue;
+        }
+        const [ta, tb, tc, td, te, tf] = vp.transform;
+        const rx1 = rect[0] as number;
+        const ry1 = rect[1] as number;
+        const rx2 = rect[2] as number;
+        const ry2 = rect[3] as number;
+        const vx1 = ta * rx1 + tc * ry1 + te;
+        const vy1 = tb * rx1 + td * ry1 + tf;
+        const vx2 = ta * rx2 + tc * ry2 + te;
+        const vy2 = tb * rx2 + td * ry2 + tf;
+        const x = Math.min(vx1, vx2);
+        const y = Math.min(vy1, vy2);
+        const width = Math.abs(vx2 - vx1);
+        const height = Math.abs(vy2 - vy1);
+        if (width < 2 || height < 2) continue;
+
+        const url = sanitizePdfLinkUrl(rawAnn.url ?? rawAnn.unsafeUrl);
+        const destPageIndex =
+          !url && rawAnn.dest
+            ? await resolveOutlineDestToPageIndex(doc, rawAnn.dest as string | unknown[])
+            : null;
+
+        if (!url && destPageIndex === null) continue;
+        links.push({ x, y, width, height, destPageIndex, url });
+      }
+
+      return { textRuns, links };
+    } catch {
+      pdfLayerCache.delete(cacheKey);
+      return { textRuns: [], links: [] };
+    }
+  })();
+
+  pdfLayerCache.set(cacheKey, promise);
+  return promise;
 }
 
 export async function importPdfFile(file: File): Promise<{ assetId: string; pages: Page[]; title: string }> {

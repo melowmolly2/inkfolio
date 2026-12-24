@@ -1,8 +1,9 @@
-import { buildPageSvgString } from '../engine/export';
+import { buildPageSvgString } from '../engine/svgSerializer';
 import { getFolderPathLabel, getFolderPathSegments } from '../engine/folders';
 import { saveExportedBlob, type SaveFileResult } from '../engine/saveFile';
 import type { AssetRecord, Folder, Notebook } from '../types/note';
 import { getAsset, saveAsset, saveNotebook } from './db';
+import { computeNotebookPageHashes, computePageContentHash } from './pageDelta';
 
 export interface SerializedAsset {
   id: string;
@@ -44,6 +45,7 @@ export interface SerializedNotebookPackageV2 {
   exportedAt: number;
   notebook: Notebook;
   assetRefs: ExternalAssetRef[];
+  pageHashes?: Record<string, string>;
 }
 
 export type AnySerializedNotebookPackage = SerializedNotebookPackage | SerializedNotebookPackageV2;
@@ -393,6 +395,7 @@ export async function serializeNotebookPackageV2(
       exportedAt: Date.now(),
       notebook,
       assetRefs,
+      pageHashes: computeNotebookPageHashes(notebook),
     },
     blobs,
     missingLocalAssetIds,
@@ -575,7 +578,7 @@ function fnv1aUpdate(hash: number, str: string): number {
   return h >>> 0;
 }
 
-/** Deterministic content fingerprint covering additions, deletions, stroke moves/edits, and text/image changes. */
+/** Deterministic content fingerprint reusing WeakMap per-page hashes for O(changed pages) speed. */
 export function computeNotebookContentHash(notebook: Notebook): string {
   let h1 = 0x811c9dc5;
   let h2 = 0x9e3779b9;
@@ -588,34 +591,7 @@ export function computeNotebookContentHash(notebook: Notebook): string {
     `t:${notebook.title}|f:${notebook.folderId ?? ''}|st:${notebook.starred ? 1 : 0}|cc:${notebook.coverColor}|g:${notebook.tags.join(',')}|pc:${notebook.pages.length}`
   );
   for (const p of notebook.pages) {
-    feed(
-      `|p:${p.id}:${p.template}:${p.lineSpacing}:${Math.round(p.width)}x${Math.round(p.height)}:${p.bookmarked ? 1 : 0}:${p.pdfAssetId ?? ''}:${p.pdfPageIndex ?? ''}:${p.bookmarkTitle ?? ''}:${p.strokes.length}:${p.textBlocks.length}:${p.imageBlocks.length}:${p.audioRecordings?.length ?? 0}`
-    );
-    for (const s of p.strokes) {
-      const pts = s.points;
-      const first = pts[0];
-      const mid = pts[pts.length >> 1];
-      const last = pts[pts.length - 1];
-      const shapeKey = s.shape ? JSON.stringify(s.shape) : '';
-      feed(
-        `|s:${s.id}:${s.tool}:${s.color}:${s.size}:${s.opacity}:${s.usePressure === false ? 0 : 1}:${pts.length}:${Math.round(s.bbox.minX * 10)},${Math.round(s.bbox.minY * 10)},${Math.round(s.bbox.maxX * 10)},${Math.round(s.bbox.maxY * 10)}:${first ? `${Math.round(first.x * 10)},${Math.round(first.y * 10)}` : ''}:${mid ? `${Math.round(mid.x * 10)},${Math.round(mid.y * 10)}` : ''}:${last ? `${Math.round(last.x * 10)},${Math.round(last.y * 10)}` : ''}:${shapeKey}`
-      );
-    }
-    for (const t of p.textBlocks) {
-      feed(
-        `|tb:${t.id}:${Math.round(t.x)},${Math.round(t.y)},${Math.round(t.width)},${Math.round(t.height)}:${t.fontSize}:${t.fontFamily ?? ''}:${t.color}:${t.bgColor}:${t.content}`
-      );
-    }
-    for (const img of p.imageBlocks) {
-      feed(
-        `|ib:${img.id}:${img.assetId}:${Math.round(img.x)},${Math.round(img.y)},${Math.round(img.width)},${Math.round(img.height)}:${img.rotation ?? 0}:${img.opacity ?? 1}:${img.locked ? 1 : 0}`
-      );
-    }
-    if (p.audioRecordings) {
-      for (const rec of p.audioRecordings) {
-        feed(`|ar:${rec.id}:${rec.assetId}:${rec.durationMs}`);
-      }
-    }
+    feed(`|${p.id}:${computePageContentHash(p)}`);
   }
   return `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
 }
@@ -632,6 +608,7 @@ export function buildConflictCopy(local: Notebook, label?: string): Notebook {
     id: `nb-conflict-${crypto.randomUUID()}`,
     title: `${local.title} (${suffix})`,
     updatedAt: Date.now(),
+    conflictOfNotebookId: local.id,
   };
 }
 

@@ -34,3 +34,9 @@ launch/*.exe
 
 # Local raw screenshots (framed banners live in docs/screenshots/)
 marketing-screenshots/
+
+# Playwright E2E reports
+test-results/
+playwright-report/
+blob-report/
+playwright/.cache/

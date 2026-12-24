@@ -1,3 +1,4 @@
+import type { Language } from '../i18n/translations';
 import type { BBox, Folder, Notebook, StrokePoint } from '../types/note';
 
 function makePoints(coords: [number, number, number?][]): StrokePoint[] {
@@ -26,14 +27,15 @@ function bboxOf(pts: { x: number; y: number }[], pad = 10): BBox {
   return { minX: minX - pad, minY: minY - pad, maxX: maxX + pad, maxY: maxY + pad };
 }
 
-export function createSeedData(): { folders: Folder[]; notebooks: Notebook[] } {
+export function createSeedData(lang: Language = 'vi'): { folders: Folder[]; notebooks: Notebook[] } {
   const now = Date.now();
+  const isVi = lang === 'vi';
   const folderId = 'folder-study';
 
   const folders: Folder[] = [
     {
       id: folderId,
-      name: 'Ghi chú nhanh',
+      name: isVi ? 'Ghi chú nhanh' : 'Quick Notes',
       color: '#2563eb',
       createdAt: now,
     },
@@ -73,9 +75,9 @@ export function createSeedData(): { folders: Folder[]; notebooks: Notebook[] } {
 
   const notebook: Notebook = {
     id: 'nb-welcome',
-    title: 'Sổ tay mẫu — InkFolio',
+    title: isVi ? 'Sổ tay mẫu — InkFolio' : 'Welcome Notebook — InkFolio',
     folderId,
-    tags: ['huong-dan', 'viet-tay'],
+    tags: isVi ? ['huong-dan', 'viet-tay'] : ['guide', 'handwriting'],
     coverColor: '#2563eb',
     defaultTemplate: 'dot',
     defaultPageSize: 'a4',
@@ -167,7 +169,9 @@ export function createSeedData(): { folders: Folder[]; notebooks: Notebook[] } {
             y: 52,
             width: 660,
             height: 76,
-            content: '# Chào mừng đến với **InkFolio**\nViết tay siêu nhẹ như *Microsoft Journal*, nâng cấp Markdown, LaTeX & PDF.',
+            content: isVi
+              ? '# Chào mừng đến với **InkFolio**\nViết tay siêu nhẹ như *Microsoft Journal*, nâng cấp Markdown, LaTeX & PDF.'
+              : '# Welcome to **InkFolio**\nLightweight handwriting inspired by *Microsoft Journal*, powered by Markdown, LaTeX & PDF.',
             fontSize: 16,
             color: '#18181b',
             bgColor: 'transparent',
@@ -178,15 +182,25 @@ export function createSeedData(): { folders: Folder[]; notebooks: Notebook[] } {
             y: 330,
             width: 660,
             height: 290,
-            content: [
-              '### Mẹo dùng nhanh',
-              '- **Gạch xóa (Scratch-out):** Quệt qua lại 3 nhịp lên nét chữ để xóa tức thì như MS Journal.',
-              '- **Giữ tay nắn hình (Hold-to-Shape):** Vẽ đường thẳng, mũi tên, tròn, vuông, tam giác rồi giữ bút ~0.4s.',
-              '- **Khoanh vùng Lasso:** Khoanh quanh nét vẽ / chữ để di chuyển, phóng to thu nhỏ hoặc đổi màu.',
-              '- **Chống tỳ tay (Palm Rejection):** Bút stylus vẽ ngay, ngón tay dùng để cuộn và zoom mượt mà.',
-              '- **Dark Mode thông minh:** Bấm biểu tượng Mặt trăng ở thanh trên — mực đen tự đổi sang sáng rõ!',
-              '- **Đồng bộ thư mục:** Xuất `.inkfolio.json` + `.md` tương thích trực tiếp với Obsidian / OneDrive.',
-            ].join('\n'),
+            content: isVi
+              ? [
+                  '### Mẹo dùng nhanh',
+                  '- **Gạch xóa (Scratch-out):** Quệt qua lại 3 nhịp lên nét chữ để xóa tức thì như MS Journal.',
+                  '- **Giữ tay nắn hình (Hold-to-Shape):** Vẽ đường thẳng, mũi tên, tròn, vuông, tam giác rồi giữ bút ~0.4s.',
+                  '- **Khoanh vùng Lasso:** Khoanh quanh nét vẽ / chữ để di chuyển, phóng to thu nhỏ hoặc đổi màu.',
+                  '- **Chống tỳ tay (Palm Rejection):** Bút stylus vẽ ngay, ngón tay dùng để cuộn và zoom mượt mà.',
+                  '- **Dark Mode thông minh:** Bấm biểu tượng Mặt trăng ở thanh trên — mực đen tự đổi sang sáng rõ!',
+                  '- **Đồng bộ thư mục:** Xuất `.inkfolio.json` + `.md` tương thích trực tiếp với Obsidian / OneDrive.',
+                ].join('\n')
+              : [
+                  '### Quick Tips',
+                  '- **Scratch-out:** Scribble back and forth over any stroke to erase it instantly.',
+                  '- **Hold-to-Shape:** Draw a line, arrow, circle, box, or triangle and hold ~0.4s to snap.',
+                  '- **Lasso Selection:** Circle strokes or text to move, resize, duplicate, or recolor.',
+                  '- **Palm Rejection:** Draw with your stylus while fingers scroll and zoom smoothly.',
+                  '- **Smart Dark Mode:** Dark ink automatically adapts to light strokes on dark paper.',
+                  '- **Local-First Sync:** Sync `.inkfolio.json` + `.md` directly with Obsidian, WebDAV, or GitHub.',
+                ].join('\n'),
             fontSize: 14,
             color: '#18181b',
             bgColor: 'rgba(37, 99, 235, 0.05)',
@@ -197,12 +211,19 @@ export function createSeedData(): { folders: Folder[]; notebooks: Notebook[] } {
             y: 650,
             width: 660,
             height: 155,
-            content: [
-              '### Ghi chú kết hợp Toán học (KaTeX)',
-              'Nhấp đúp vào khung này để sửa trực tiếp Markdown & LaTeX, ví dụ $E = mc^2$:',
-              '',
-              '$$\\int_0^\\infty e^{-x^2}\\,dx = \\frac{\\sqrt{\\pi}}{2}$$',
-            ].join('\n'),
+            content: isVi
+              ? [
+                  '### Ghi chú kết hợp Toán học (KaTeX)',
+                  'Nhấp đúp vào khung này để sửa trực tiếp Markdown & LaTeX, ví dụ $E = mc^2$:',
+                  '',
+                  '$$\\int_0^\\infty e^{-x^2}\\,dx = \\frac{\\sqrt{\\pi}}{2}$$',
+                ].join('\n')
+              : [
+                  '### Mixed Notes with Math (KaTeX)',
+                  'Double-click this block to edit Markdown & LaTeX live, e.g. $E = mc^2$:',
+                  '',
+                  '$$\\int_0^\\infty e^{-x^2}\\,dx = \\frac{\\sqrt{\\pi}}{2}$$',
+                ].join('\n'),
             fontSize: 14,
             color: '#18181b',
             bgColor: 'rgba(250, 204, 21, 0.14)',

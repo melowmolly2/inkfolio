@@ -4,6 +4,7 @@ import {
   CheckCircle,
   CloudArrowUp,
   GithubLogo,
+  Lock,
   WarningCircle,
   X,
 } from '@phosphor-icons/react';
@@ -148,7 +149,9 @@ function CloudSyncModalContent() {
         });
       }
       showToast(
-        result.warnings.length > 0 ? `${summary} (${result.warnings.length} cảnh báo)` : summary
+        result.warnings.length > 0
+          ? `${summary} (${t('cloud.warningsCount', { count: result.warnings.length })})`
+          : summary
       );
     } catch (err) {
       if (mountedRef.current) {
@@ -335,6 +338,32 @@ function CloudSyncModalContent() {
                   </p>
                 )}
               </div>
+
+              <div className="space-y-1.5 rounded-xl border border-emerald-200/80 bg-emerald-50/50 px-3 py-2.5 dark:border-emerald-900/60 dark:bg-emerald-950/25">
+                <div className="flex items-center gap-1.5 text-xs font-medium text-emerald-800 dark:text-emerald-300">
+                  <Lock size={13} />
+                  <span>{t('e2ee.title')}</span>
+                </div>
+                <input
+                  type="password"
+                  value={githubConfig.e2eePassphrase ?? ''}
+                  onChange={(e) => updateGitHub({ e2eePassphrase: e.target.value })}
+                  placeholder={t('e2ee.passphrasePlaceholder')}
+                  className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-xs text-zinc-900 outline-none focus:border-emerald-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
+                />
+                <label className="flex cursor-pointer items-center gap-2 text-[11px] text-zinc-600 dark:text-zinc-300">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(githubConfig.rememberE2eePassphrase)}
+                    onChange={(e) => updateGitHub({ rememberE2eePassphrase: e.target.checked })}
+                    className="rounded border-zinc-300 text-emerald-600"
+                  />
+                  <span>{t('e2ee.remember')}</span>
+                </label>
+                <p className="text-[10px] leading-snug text-zinc-500 dark:text-zinc-400">
+                  {t('e2ee.hint')}
+                </p>
+              </div>
             </>
           ) : (
             <>
@@ -443,6 +472,32 @@ function CloudSyncModalContent() {
                     {t('cloud.autoSyncHint')}
                   </p>
                 )}
+              </div>
+
+              <div className="space-y-1.5 rounded-xl border border-emerald-200/80 bg-emerald-50/50 px-3 py-2.5 dark:border-emerald-900/60 dark:bg-emerald-950/25">
+                <div className="flex items-center gap-1.5 text-xs font-medium text-emerald-800 dark:text-emerald-300">
+                  <Lock size={13} />
+                  <span>{t('e2ee.title')}</span>
+                </div>
+                <input
+                  type="password"
+                  value={webdavConfig.e2eePassphrase ?? ''}
+                  onChange={(e) => updateWebDav({ e2eePassphrase: e.target.value })}
+                  placeholder={t('e2ee.passphrasePlaceholder')}
+                  className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-xs text-zinc-900 outline-none focus:border-emerald-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
+                />
+                <label className="flex cursor-pointer items-center gap-2 text-[11px] text-zinc-600 dark:text-zinc-300">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(webdavConfig.rememberE2eePassphrase)}
+                    onChange={(e) => updateWebDav({ rememberE2eePassphrase: e.target.checked })}
+                    className="rounded border-zinc-300 text-emerald-600"
+                  />
+                  <span>{t('e2ee.remember')}</span>
+                </label>
+                <p className="text-[10px] leading-snug text-zinc-500 dark:text-zinc-400">
+                  {t('e2ee.hint')}
+                </p>
               </div>
             </>
           )}

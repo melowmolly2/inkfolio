@@ -1,11 +1,19 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   computeStrokesBounds,
+  computeStrokesFingerprint,
+  isOcrConfigReady,
+  loadOcrConfig,
   normalizeOcrOutput,
   runHandwritingOcr,
+  saveOcrConfig,
   type OcrConfig,
 } from '../handwritingOcr';
-import { searchPdfText } from '../pdfImport';
+import {
+  buildPdfHighlightStrokes,
+  sanitizePdfLinkUrl,
+  searchPdfText,
+} from '../pdfImport';
 import type { Stroke } from '../../types/note';
 
 describe('searchPdfText', () => {
@@ -106,5 +114,95 @@ describe('handwritingOcr helpers', () => {
     };
     const ollamaOut = await runHandwritingOcr('AAAA', ollamaCfg, 'text', 'vi', mockOllamaFetch);
     expect(ollamaOut).toBe('Xin chào InkFolio');
+  });
+
+  it('validates OCR config readiness, ignores highlighters in fingerprints, and persists autoIndex', () => {
+    const basePts = [
+      { x: 10, y: 20, pressure: 0.5, tiltX: 0, tiltY: 0, t: 1 },
+      { x: 40, y: 20, pressure: 0.5, tiltX: 0, tiltY: 0, t: 2 },
+    ];
+    const hwStroke: Stroke = {
+      id: 'hw-1',
+      tool: 'ballpoint',
+      color: '#000',
+      size: 3,
+      opacity: 1,
+      points: basePts,
+      bbox: { minX: 10, minY: 20, maxX: 40, maxY: 20 },
+    };
+    const hlStroke: Stroke = {
+      id: 'hl-1',
+      tool: 'highlighter',
+      color: '#fde047',
+      size: 12,
+      opacity: 0.4,
+      points: basePts,
+      bbox: { minX: 10, minY: 20, maxX: 40, maxY: 20 },
+    };
+    expect(computeStrokesFingerprint([])).toBe('');
+    expect(computeStrokesFingerprint([hlStroke])).toBe('');
+    const fp1 = computeStrokesFingerprint([hwStroke]);
+    const fp2 = computeStrokesFingerprint([hwStroke, hlStroke]);
+    expect(fp1).not.toBe('');
+    expect(fp1).toBe(fp2);
+
+    expect(
+      isOcrConfigReady({ provider: 'ollama', endpoint: 'http://localhost:11434/v1', model: 'qwen2.5vl', apiKey: '' })
+    ).toBe(true);
+    expect(
+      isOcrConfigReady({ provider: 'gemini', endpoint: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-2.5-flash', apiKey: '' })
+    ).toBe(false);
+    expect(
+      isOcrConfigReady({ provider: 'openai', endpoint: 'https://api.openai.com/v1', model: 'gpt-4o-mini', apiKey: 'sk-test' })
+    ).toBe(true);
+
+    const ls = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => ls.get(k) ?? null,
+      setItem: (k: string, v: string) => ls.set(k, v),
+      removeItem: (k: string) => ls.delete(k),
+    });
+    saveOcrConfig({
+      provider: 'openai',
+      endpoint: 'https://api.openai.com/v1',
+      model: 'gpt-4o-mini',
+      apiKey: 'sk-123',
+      autoIndex: true,
+      autoIndexMode: 'math',
+    });
+    const reloaded = loadOcrConfig();
+    expect(reloaded.autoIndex).toBe(true);
+    expect(reloaded.autoIndexMode).toBe('math');
+    vi.unstubAllGlobals();
+  });
+});
+
+describe('PDF text layer helpers', () => {
+  it('sanitizes PDF link URLs to http/https/mailto only', () => {
+    expect(sanitizePdfLinkUrl('https://example.com/doc')).toBe('https://example.com/doc');
+    expect(sanitizePdfLinkUrl('http://localhost:3000')).toBe('http://localhost:3000');
+    expect(sanitizePdfLinkUrl('mailto:hi@example.com')).toBe('mailto:hi@example.com');
+    expect(sanitizePdfLinkUrl('javascript:alert(1)')).toBeNull();
+    expect(sanitizePdfLinkUrl('data:text/html,<script>x</script>')).toBeNull();
+    expect(sanitizePdfLinkUrl('file:///etc/passwd')).toBeNull();
+  });
+
+  it('merges same-line PDF selection rects into highlighter strokes and separates lines', () => {
+    const strokes = buildPdfHighlightStrokes(
+      [
+        { x: 100, y: 120, width: 80, height: 14 },
+        { x: 185, y: 121, width: 60, height: 14 },
+        { x: 100, y: 160, width: 120, height: 16 },
+        { x: 10, y: 10, width: 1, height: 1 }, // too tiny -> filtered out
+      ],
+      '#fde047'
+    );
+    expect(strokes).toHaveLength(2);
+    expect(strokes[0].tool).toBe('highlighter');
+    expect(strokes[0].color).toBe('#fde047');
+    expect(strokes[0].points[0].x).toBe(100);
+    expect(strokes[0].points[1].x).toBe(245);
+    expect(strokes[1].points[0].x).toBe(100);
+    expect(strokes[1].points[1].x).toBe(220);
   });
 });

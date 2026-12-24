@@ -8,10 +8,6 @@ import {
   PenNib,
   X,
 } from '@phosphor-icons/react';
-import { exportNotebookToPDF, exportPageToPNG, exportPageToSVG } from '../engine/export';
-import { exportNotebookToExcalidraw } from '../engine/formats/excalidraw';
-import { exportNotebookToInkML } from '../engine/formats/inkml';
-import { exportNotebookToXopp } from '../engine/formats/xournalpp';
 import { useT } from '../i18n';
 import { exportNotebookBackupJSON } from '../storage/localSync';
 import { useAppStore } from '../store/useAppStore';
@@ -62,24 +58,30 @@ function ExportModalContent() {
       let res: { saved: boolean; path?: string } | null = null;
       let fallbackToast = t('export.toastDefault');
       if (kind === 'pdf') {
+        const { exportNotebookToPDF } = await import('../engine/export');
         res = await exportNotebookToPDF(activeNb, exportTheme);
         fallbackToast = t('export.toastPdf');
       } else if (kind === 'png' && activePage) {
+        const { exportPageToPNG } = await import('../engine/export');
         res = await exportPageToPNG(activePage, `${activeNb.title}-page`, exportTheme);
         fallbackToast = t('export.toastPng');
       } else if (kind === 'svg' && activePage) {
+        const { exportPageToSVG } = await import('../engine/export');
         res = await exportPageToSVG(activePage, `${activeNb.title}-page`, exportTheme);
         fallbackToast = t('export.toastSvg');
       } else if (kind === 'json') {
         res = await exportNotebookBackupJSON(activeNb);
         fallbackToast = t('export.toastJson');
       } else if (kind === 'xopp') {
+        const { exportNotebookToXopp } = await import('../engine/formats/xournalpp');
         res = await exportNotebookToXopp(activeNb);
         fallbackToast = t('export.toastXopp');
       } else if (kind === 'excalidraw') {
+        const { exportNotebookToExcalidraw } = await import('../engine/formats/excalidraw');
         res = await exportNotebookToExcalidraw(activeNb);
         fallbackToast = t('export.toastExcalidraw');
       } else if (kind === 'inkml') {
+        const { exportNotebookToInkML } = await import('../engine/formats/inkml');
         res = await exportNotebookToInkML(activeNb);
         fallbackToast = t('export.toastInkml');
       }

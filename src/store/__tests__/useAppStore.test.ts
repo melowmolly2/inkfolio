@@ -876,4 +876,111 @@ describe('useAppStore', () => {
     store.undo();
     expect(getPage().lineSpacing).toBe(35);
   });
+
+  it('addStrokes batches into one undo step and setPageOcrIndex preserves redo history', () => {
+    const store = useAppStore.getState();
+    store.createNotebook({
+      title: 'Wave 2 OCR & Highlights',
+      folderId: null,
+      coverColor: '#2563eb',
+      template: 'blank',
+      pageSize: 'a4',
+    });
+    const nbId = useAppStore.getState().activeNotebookId!;
+    const pageId = useAppStore.getState().activePageId!;
+
+    store.addStrokes(pageId, [
+      makeStroke('hl-1', 10, 20, 100, 20),
+      makeStroke('hl-2', 10, 50, 100, 50),
+    ]);
+    expect(useAppStore.getState().notebooks.find((n) => n.id === nbId)?.pages[0].strokes).toHaveLength(2);
+
+    // One undo removes both batched highlight strokes
+    store.undo();
+    expect(useAppStore.getState().notebooks.find((n) => n.id === nbId)?.pages[0].strokes).toHaveLength(0);
+    expect(useAppStore.getState().historyByNotebook[nbId].future).toHaveLength(1);
+
+    // Background OCR index updates ocrText & ocrFingerprint without clearing redo stack
+    store.setPageOcrIndex(nbId, pageId, 'Indexed handwriting', '2:abc123');
+    const pageAfter = useAppStore.getState().notebooks.find((n) => n.id === nbId)?.pages[0];
+    expect(pageAfter?.ocrText).toBe('Indexed handwriting');
+    expect(pageAfter?.ocrFingerprint).toBe('2:abc123');
+    expect(useAppStore.getState().historyByNotebook[nbId].future).toHaveLength(1);
+
+    // Redo still restores both strokes cleanly
+    store.redo();
+    expect(useAppStore.getState().notebooks.find((n) => n.id === nbId)?.pages[0].strokes).toHaveLength(2);
+  });
+
+  it('resolveConflictNotebook handles merge, use-conflict, keep-original, and keep-both', () => {
+    const store = useAppStore.getState();
+    store.createNotebook({
+      title: 'Original NB',
+      folderId: null,
+      coverColor: '#2563eb',
+      template: 'ruled',
+      pageSize: 'a4',
+    });
+    const orig = useAppStore.getState().notebooks[0];
+    const origPage = orig.pages[0];
+    store.addStroke(origPage.id, makeStroke('orig-s1'));
+
+    const conflictCopy = {
+      ...orig,
+      id: 'nb-conflict-test-1',
+      title: 'Original NB (WebDAV conflict 2026-12-22 10:00)',
+      conflictOfNotebookId: orig.id,
+      pages: [
+        { ...origPage, strokes: [makeStroke('conf-s1')] },
+        { ...origPage, id: 'page-extra-2', strokes: [makeStroke('conf-s2')] },
+      ],
+    };
+
+    useAppStore.setState((s) => ({ notebooks: [...s.notebooks, conflictCopy] }));
+
+    // 1. Keep-both turns conflict copy into a clean standalone notebook
+    store.resolveConflictNotebook(conflictCopy.id, { mode: 'keep-both' });
+    const afterKeepBoth = useAppStore.getState().notebooks;
+    expect(afterKeepBoth.some((n) => n.id === conflictCopy.id)).toBe(false);
+    const standalone = afterKeepBoth.find((n) => n.title === 'Original NB (Copy)');
+    expect(standalone).toBeDefined();
+    expect(standalone?.conflictOfNotebookId).toBeUndefined();
+
+    // 2. Merge replaces original pages with merged result and removes conflict copy
+    const conflict2 = { ...conflictCopy, id: 'nb-conflict-test-2' };
+    useAppStore.setState((s) => ({ notebooks: [...s.notebooks, conflict2] }));
+    store.resolveConflictNotebook(conflict2.id, {
+      mode: 'merge',
+      targetNotebookId: orig.id,
+      mergedPages: [
+        { ...origPage, strokes: [makeStroke('orig-s1'), makeStroke('conf-s1')] },
+        { ...origPage, id: 'page-extra-2', strokes: [makeStroke('conf-s2')] },
+      ],
+    });
+    const updatedOrig = useAppStore.getState().notebooks.find((n) => n.id === orig.id)!;
+    expect(updatedOrig.pages).toHaveLength(2);
+    expect(updatedOrig.pages[0].strokes.map((s) => s.id)).toEqual(['orig-s1', 'conf-s1']);
+    expect(useAppStore.getState().notebooks.some((n) => n.id === conflict2.id)).toBe(false);
+
+    // 3. Use-conflict replaces original pages with conflict copy pages
+    const conflict3 = { ...conflictCopy, id: 'nb-conflict-test-3' };
+    useAppStore.setState((s) => ({ notebooks: [...s.notebooks, conflict3] }));
+    store.resolveConflictNotebook(conflict3.id, {
+      mode: 'use-conflict',
+      targetNotebookId: orig.id,
+    });
+    expect(
+      useAppStore.getState().notebooks.find((n) => n.id === orig.id)!.pages[0].strokes.map((s) => s.id)
+    ).toEqual(['conf-s1']);
+
+    // 4. Keep-original discards conflict copy without changing original
+    const conflict4 = { ...conflictCopy, id: 'nb-conflict-test-4' };
+    useAppStore.setState((s) => ({ notebooks: [...s.notebooks, conflict4] }));
+    store.resolveConflictNotebook(conflict4.id, {
+      mode: 'keep-original',
+      targetNotebookId: orig.id,
+    });
+    expect(useAppStore.getState().notebooks.some((n) => n.id === conflict4.id)).toBe(false);
+    expect(useAppStore.getState().notebooks.find((n) => n.id === orig.id)).toBeDefined();
+  });
 });

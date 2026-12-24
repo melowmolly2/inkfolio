@@ -956,4 +956,129 @@ describe('githubSync', () => {
     expect(uploadedPayload?.assetRefs?.[0]?.id).toBe('pdf-big-1');
     expect(uploadedPayload?.assetRefs?.[0]?.skippedRemote).toBe(true);
   });
+
+  it('auto-merges disjoint page edits across local and remote without creating conflict copies', async () => {
+    lsMap.clear();
+    const cfg: GitHubSyncConfig = { ...baseConfig, basePath: 'delta-merge' };
+    const makePage = (id: string, strokeId?: string) => ({
+      id,
+      width: 794,
+      height: 1123,
+      template: 'ruled' as const,
+      lineSpacing: 32,
+      strokes: strokeId
+        ? [
+            {
+              id: strokeId,
+              tool: 'ballpoint' as const,
+              color: '#18181b',
+              size: 3,
+              opacity: 1,
+              points: [
+                { x: 10, y: 20, pressure: 0.5, tiltX: 0, tiltY: 0, t: 1 },
+                { x: 40, y: 20, pressure: 0.5, tiltX: 0, tiltY: 0, t: 2 },
+              ],
+              bbox: { minX: 10, minY: 20, maxX: 40, maxY: 20 },
+            },
+          ]
+        : [],
+      textBlocks: [],
+      imageBlocks: [],
+    });
+
+    const baseNb = makeNotebook('nb-gh-delta', 'GH Delta Book', 2000);
+    baseNb.pages = [makePage('p1'), makePage('p2')];
+
+    // Seed baseline (records per-page hashes)
+    const seedFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (method === 'GET' && url.includes('/contents/delta-merge?ref=main')) {
+        return new Response(
+          JSON.stringify([
+            {
+              type: 'file',
+              name: 'nb-gh-delta.inkfolio.json',
+              path: 'delta-merge/nb-gh-delta.inkfolio.json',
+              sha: 'sha-1',
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (method === 'GET' && url.includes('nb-gh-delta.inkfolio.json')) {
+        return new Response(
+          JSON.stringify({
+            type: 'file',
+            name: 'nb-gh-delta.inkfolio.json',
+            path: 'delta-merge/nb-gh-delta.inkfolio.json',
+            sha: 'sha-1',
+            content: encodeUtf8ToBase64(
+              JSON.stringify({ format: 'inkfolio-v1', exportedAt: 2000, notebook: baseNb, assets: [] })
+            ),
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as unknown as typeof fetch;
+    await syncAllWithGitHub(cfg, [baseNb], seedFetch);
+
+    // Local edits p1; remote edits p2
+    const localNb = { ...baseNb, updatedAt: 3000, pages: [makePage('p1', 'local-s1'), makePage('p2')] };
+    const remoteNb = { ...baseNb, updatedAt: 3500, pages: [makePage('p1'), makePage('p2', 'remote-s2')] };
+    let uploadedNb: typeof baseNb | null = null;
+
+    const mergeFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (method === 'GET' && url.includes('/contents/delta-merge?ref=main')) {
+        return new Response(
+          JSON.stringify([
+            {
+              type: 'file',
+              name: 'nb-gh-delta.inkfolio.json',
+              path: 'delta-merge/nb-gh-delta.inkfolio.json',
+              sha: 'sha-2',
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (method === 'GET' && url.includes('nb-gh-delta.inkfolio.json')) {
+        return new Response(
+          JSON.stringify({
+            type: 'file',
+            name: 'nb-gh-delta.inkfolio.json',
+            path: 'delta-merge/nb-gh-delta.inkfolio.json',
+            sha: 'sha-2',
+            content: encodeUtf8ToBase64(
+              JSON.stringify({ format: 'inkfolio-v1', exportedAt: 3500, notebook: remoteNb, assets: [] })
+            ),
+          }),
+          { status: 200 }
+        );
+      }
+      if (method === 'PUT' && url.includes('nb-gh-delta.inkfolio.json')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { content?: string };
+        if (body.content) {
+          const bin = atob(body.content);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          uploadedNb = (JSON.parse(new TextDecoder().decode(bytes)) as { notebook: typeof baseNb }).notebook;
+        }
+        return new Response(JSON.stringify({ content: { sha: 'sha-3' } }), { status: 200 });
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const r = await syncAllWithGitHub(cfg, [localNb], mergeFetch);
+    expect(r.uploaded).toBe(1);
+    expect(r.importedNotebooks.some((n) => n.id.startsWith('nb-conflict-'))).toBe(false);
+    const merged = r.importedNotebooks.find((n) => n.id === 'nb-gh-delta')!;
+    expect(merged.pages[0].strokes.map((s) => s.id)).toEqual(['local-s1']);
+    expect(merged.pages[1].strokes.map((s) => s.id)).toEqual(['remote-s2']);
+    expect(uploadedNb!.pages[0].strokes.map((s) => s.id)).toEqual(['local-s1']);
+    expect(uploadedNb!.pages[1].strokes.map((s) => s.id)).toEqual(['remote-s2']);
+  });
 });

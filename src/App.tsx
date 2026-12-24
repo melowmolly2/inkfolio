@@ -12,15 +12,32 @@ import { Sidebar } from './components/Sidebar';
 import { TabBar } from './components/TabBar';
 import { ToastHost } from './components/ToastHost';
 import { TopBar } from './components/TopBar';
-import { printPages } from './engine/export';
+import {
+  OCR_CONFIG_CHANGED_EVENT,
+  OCR_CONFIG_STORAGE_KEY,
+  computeStrokesFingerprint,
+  getHandwritingStrokesForOcr,
+  isOcrConfigReady,
+  loadOcrConfig,
+  renderStrokesToPngDataUrl,
+  runHandwritingOcr,
+} from './engine/handwritingOcr';
 import { getTheme } from './engine/themes';
 import { clampZoom, computeWheelZoom } from './engine/zoom';
 import { computeNotebookContentHash, isTauriRuntime } from './storage/localSync';
 import { loadGitHubConfig, syncAllWithGitHub } from './storage/githubSync';
 import { loadWebDavConfig, syncAllWithWebDav } from './storage/webdavSync';
-import { flushPendingNotebookSaves, useAppStore } from './store/useAppStore';
+import {
+  flushPendingNotebookSaves,
+  isPointerDrawingActive,
+  useAppStore,
+} from './store/useAppStore';
 import { useT } from './i18n';
 
+const ConflictDiffModal = lazy(() =>
+  import('./components/ConflictDiffModal').then((m) => ({ default: m.ConflictDiffModal }))
+);
+const InfiniteCanvasHud = lazy(() => import('./components/InfiniteCanvasHud'));
 const ExportModal = lazy(() =>
   import('./components/ExportModal').then((m) => ({ default: m.ExportModal }))
 );
@@ -93,6 +110,7 @@ export function App() {
     exportOpen,
     webdavModalOpen,
     ocrModalOpen,
+    conflictModalNotebookId,
     pdfOutlineOpen,
   } = useAppStore(
     useShallow((s) => {
@@ -137,6 +155,7 @@ export function App() {
         exportOpen: s.exportOpen,
         webdavModalOpen: s.webdavModalOpen,
         ocrModalOpen: s.ocrModalOpen,
+        conflictModalNotebookId: s.conflictModalNotebookId,
         pdfOutlineOpen: s.pdfOutlineOpen,
       };
     })
@@ -303,6 +322,112 @@ export function App() {
     };
   }, [initialized]);
 
+  // Background handwriting OCR indexer (runs when idle ~6s after stroke edits)
+  const activeNbUpdatedAt = activeNb?.updatedAt ?? 0;
+  useEffect(() => {
+    if (!initialized || typeof window === 'undefined') return;
+    let cancelled = false;
+    let timerId: number | null = null;
+    let inFlight = false;
+    let backoffUntil = 0;
+
+    const scheduleIdleScan = (delayMs = 6000) => {
+      if (cancelled) return;
+      if (timerId !== null) window.clearTimeout(timerId);
+      const cfg = loadOcrConfig();
+      if (!cfg.autoIndex || !isOcrConfigReady(cfg)) return;
+      timerId = window.setTimeout(() => {
+        timerId = null;
+        void runOnePage();
+      }, delayMs);
+    };
+
+    const runOnePage = async () => {
+      if (cancelled || inFlight) return;
+      if (Date.now() < backoffUntil) return;
+      if (isPointerDrawingActive()) {
+        scheduleIdleScan(4000);
+        return;
+      }
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
+      const cfg = loadOcrConfig();
+      if (!cfg.autoIndex || !isOcrConfigReady(cfg)) return;
+
+      const state = useAppStore.getState();
+      const nb = state.notebooks.find((n) => n.id === state.activeNotebookId);
+      if (!nb) return;
+
+      const orderedPages = [
+        ...nb.pages.filter((p) => p.id === state.activePageId),
+        ...nb.pages.filter((p) => p.id !== state.activePageId),
+      ];
+      let targetPage: (typeof nb.pages)[number] | null = null;
+      let targetFp = '';
+      for (const p of orderedPages) {
+        const fp = computeStrokesFingerprint(p.strokes);
+        if (!fp) continue;
+        if (p.ocrFingerprint === fp && Boolean(p.ocrText?.trim())) continue;
+        targetPage = p;
+        targetFp = fp;
+        break;
+      }
+      if (!targetPage) return;
+
+      const hwStrokes = getHandwritingStrokesForOcr(targetPage.strokes);
+      const rendered = renderStrokesToPngDataUrl(hwStrokes);
+      if (!rendered) return;
+
+      inFlight = true;
+      try {
+        const text = await runHandwritingOcr(
+          rendered.base64,
+          cfg,
+          cfg.autoIndexMode ?? 'text',
+          state.language
+        );
+        if (cancelled) return;
+        const latestNb = useAppStore.getState().notebooks.find((n) => n.id === nb.id);
+        const latestPage = latestNb?.pages.find((p) => p.id === targetPage.id);
+        if (!latestPage) return;
+        // Skip stale result if user edited strokes while OCR was running
+        if (computeStrokesFingerprint(latestPage.strokes) !== targetFp) {
+          scheduleIdleScan(4000);
+          return;
+        }
+        if (text.trim()) {
+          useAppStore.getState().setPageOcrIndex(nb.id, targetPage.id, text.trim(), targetFp);
+        } else {
+          // Record fingerprint even if empty so we don't spin on non-text drawings
+          useAppStore.getState().setPageOcrIndex(nb.id, targetPage.id, latestPage.ocrText ?? '', targetFp);
+        }
+        scheduleIdleScan(2000);
+      } catch (err) {
+        backoffUntil = Date.now() + 60_000;
+        console.warn('[InkFolio auto-ocr]', err);
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    const onCfgChanged = () => scheduleIdleScan(2500);
+    const onStorage = (ev: StorageEvent) => {
+      if (ev.key === OCR_CONFIG_STORAGE_KEY) scheduleIdleScan(2500);
+    };
+
+    scheduleIdleScan(6000);
+    window.addEventListener(OCR_CONFIG_CHANGED_EVENT, onCfgChanged);
+    window.addEventListener('storage', onStorage);
+
+    return () => {
+      cancelled = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+      window.removeEventListener(OCR_CONFIG_CHANGED_EVENT, onCfgChanged);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [initialized, activeNbUpdatedAt, activePageId]);
+
   useEffect(() => {
     if (!followSystemTheme || typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
       return;
@@ -403,7 +528,7 @@ export function App() {
           .notebooks.find((n) => n.id === useAppStore.getState().activeNotebookId);
         if (nb) {
           e.preventDefault();
-          void printPages(nb.pages, nb.title);
+          void import('./engine/export').then(({ printPages }) => printPages(nb.pages, nb.title));
         }
         return;
       }
@@ -442,6 +567,45 @@ export function App() {
         e.preventDefault();
         setZoom(1);
         return;
+      }
+
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        const st = useAppStore.getState();
+        if (st.conflictModalNotebookId) {
+          e.preventDefault();
+          st.setConflictModalNotebookId(null);
+          return;
+        }
+        if (st.ocrModalOpen) {
+          e.preventDefault();
+          st.setOcrModalOpen(false);
+          return;
+        }
+        if (st.webdavModalOpen) {
+          e.preventDefault();
+          st.setWebdavModalOpen(false);
+          return;
+        }
+        if (st.exportOpen) {
+          e.preventDefault();
+          st.setExportOpen(false);
+          return;
+        }
+        if (st.newNotebookOpen) {
+          e.preventDefault();
+          st.setNewNotebookOpen(false);
+          return;
+        }
+        if (st.pageOverviewOpen) {
+          e.preventDefault();
+          st.setPageOverviewOpen(false);
+          return;
+        }
+        if (st.searchOpen) {
+          e.preventDefault();
+          st.setSearchOpen(false);
+          return;
+        }
       }
 
       if (isEditingText(e.target)) return;
@@ -774,48 +938,60 @@ export function App() {
           </Suspense>
         )}
 
-        <main
-          ref={scrollRef}
-          style={{ backgroundColor: activeTheme.deskBg }}
-          className="relative flex-1 min-w-0 overflow-auto inkfolio-scroll"
-        >
-          {activeNb ? (
-            <div className="mx-auto flex min-w-fit flex-col items-center gap-7 px-6 pt-6 pb-28">
-              {activeNb.pages.map((page, idx) => (
-                <div key={page.id} id={`page-${page.id}`}>
-                  <PageCanvas
-                    page={page}
-                    pageIndex={idx}
-                    isLastPage={idx === activeNb.pages.length - 1}
-                    totalPages={activeNb.pages.length}
-                    scrollContainerRef={scrollRef}
-                  />
-                </div>
-              ))}
+        <div className="relative flex flex-1 min-w-0 overflow-hidden">
+          <main
+            ref={scrollRef}
+            style={{ backgroundColor: activeTheme.deskBg }}
+            className="relative h-full flex-1 min-w-0 overflow-auto inkfolio-scroll"
+          >
+            {activeNb ? (
+              <div className="mx-auto flex min-w-fit flex-col items-center gap-7 px-6 pt-6 pb-28">
+                {activeNb.pages.map((page, idx) => (
+                  <div key={page.id} id={`page-${page.id}`}>
+                    <PageCanvas
+                      page={page}
+                      pageIndex={idx}
+                      isLastPage={idx === activeNb.pages.length - 1}
+                      totalPages={activeNb.pages.length}
+                      scrollContainerRef={scrollRef}
+                    />
+                  </div>
+                ))}
 
-              <button
-                type="button"
-                onClick={() => addPage(activeNb.pages[activeNb.pages.length - 1]?.id)}
-                className="flex items-center gap-2 rounded-xl border border-dashed border-zinc-400/80 bg-white/60 px-5 py-2.5 text-xs font-medium text-zinc-600 hover:border-blue-500 hover:text-blue-600 dark:border-zinc-700 dark:bg-zinc-900/60 dark:text-zinc-300 transition-colors"
-                style={{ width: (activeNb.pages[0]?.width ?? 794) * zoom, justifyContent: 'center' }}
-              >
-                <Plus size={15} />
-                <span>{t('app.addPage')}</span>
-              </button>
-            </div>
-          ) : (
-            <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
-              <p className="text-sm text-zinc-500">{t('app.noNotebook')}</p>
-              <button
-                type="button"
-                onClick={() => setNewNotebookOpen(true)}
-                className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
-              >
-                {t('app.createNotebook')}
-              </button>
-            </div>
-          )}
-        </main>
+                <button
+                  type="button"
+                  onClick={() => addPage(activeNb.pages[activeNb.pages.length - 1]?.id)}
+                  className="flex items-center gap-2 rounded-xl border border-dashed border-zinc-400/80 bg-white/60 px-5 py-2.5 text-xs font-medium text-zinc-600 hover:border-blue-500 hover:text-blue-600 dark:border-zinc-700 dark:bg-zinc-900/60 dark:text-zinc-300 transition-colors"
+                  style={{ width: (activeNb.pages[0]?.width ?? 794) * zoom, justifyContent: 'center' }}
+                >
+                  <Plus size={15} />
+                  <span>{t('app.addPage')}</span>
+                </button>
+              </div>
+            ) : (
+              <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
+                <p className="text-sm text-zinc-500">{t('app.noNotebook')}</p>
+                <button
+                  type="button"
+                  onClick={() => setNewNotebookOpen(true)}
+                  className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+                >
+                  {t('app.createNotebook')}
+                </button>
+              </div>
+            )}
+          </main>
+
+          {activeNb?.defaultPageSize === 'infinite' && !focusMode && (() => {
+            const activeInfinitePage =
+              activeNb.pages.find((p) => p.id === activePageId) ?? activeNb.pages[0];
+            return activeInfinitePage ? (
+              <Suspense fallback={null}>
+                <InfiniteCanvasHud page={activeInfinitePage} scrollContainerRef={scrollRef} />
+              </Suspense>
+            ) : null;
+          })()}
+        </div>
 
         {splitNotebookId && !focusMode && (
           <>
@@ -874,6 +1050,7 @@ export function App() {
         {exportOpen && <ExportModal />}
         {webdavModalOpen && <WebDavSyncModal />}
         {ocrModalOpen && <OcrModal />}
+        {conflictModalNotebookId && <ConflictDiffModal />}
       </Suspense>
       <ToastHost />
     </div>

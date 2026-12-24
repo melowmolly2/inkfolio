@@ -27,11 +27,11 @@ function getFileFilterForName(filename: string): { name: string; extensions: str
   const ext = dot >= 0 ? lower.slice(dot + 1) : '';
   switch (ext) {
     case 'pdf':
-      return { name: 'Tài liệu PDF (.pdf)', extensions: ['pdf'] };
+      return { name: 'PDF Document (.pdf)', extensions: ['pdf'] };
     case 'png':
-      return { name: 'Hình ảnh PNG (.png)', extensions: ['png'] };
+      return { name: 'PNG Image (.png)', extensions: ['png'] };
     case 'svg':
-      return { name: 'Đồ họa vector SVG (.svg)', extensions: ['svg'] };
+      return { name: 'SVG Vector (.svg)', extensions: ['svg'] };
     case 'xopp':
       return { name: 'Xournal++ (.xopp)', extensions: ['xopp'] };
     case 'excalidraw':
@@ -39,7 +39,7 @@ function getFileFilterForName(filename: string): { name: string; extensions: str
     case 'inkml':
       return { name: 'W3C InkML (.inkml)', extensions: ['inkml'] };
     default:
-      return { name: 'Tất cả tệp', extensions: ext ? [ext] : ['*'] };
+      return { name: 'All Files', extensions: ext ? [ext] : ['*'] };
   }
 }
 
@@ -51,7 +51,7 @@ function blobToBase64(blob: Blob): Promise<string> {
       const comma = res.indexOf(',');
       resolve(comma >= 0 ? res.slice(comma + 1) : res);
     };
-    reader.onerror = () => reject(reader.error ?? new Error('Không đọc được dữ liệu tệp'));
+    reader.onerror = () => reject(reader.error ?? new Error('Failed to read file data'));
     reader.readAsDataURL(blob);
   });
 }

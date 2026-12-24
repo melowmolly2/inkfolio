@@ -1,7 +1,10 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import {
+  CaretDown,
+  CaretUp,
   Eraser,
+  EyeSlash,
   FilePdf,
   Hand,
   Highlighter,
@@ -30,14 +33,36 @@ import {
 } from '../engine/paperRenderer';
 import { adaptInkColor, getHighlighterSwatches, getInkSwatches } from '../engine/smartColor';
 import type { StampKind } from '../engine/stamps';
-import { useT } from '../i18n';
+import { useT, type TranslationKey } from '../i18n';
 import { useAppStore } from '../store/useAppStore';
-import type { ActiveTool, PenTool } from '../types/note';
+import type { ActiveTool, PenPreset, PenTool } from '../types/note';
+
+const BUILTIN_PRESET_KEYS: Record<string, 'preset.black' | 'preset.blue' | 'preset.red' | 'preset.hl'> = {
+  'preset-black': 'preset.black',
+  'preset-blue': 'preset.blue',
+  'preset-red': 'preset.red',
+  'preset-hl': 'preset.hl',
+};
+
+function resolvePresetLabel(preset: PenPreset, t: ReturnType<typeof useT>['t']): string {
+  const key = BUILTIN_PRESET_KEYS[preset.id];
+  return key ? t(key) : preset.name;
+}
 
 const PEN_TOOLS: PenTool[] = ['ballpoint', 'fountain', 'pencil', 'highlighter'];
 
 function isPenTool(tool: ActiveTool): tool is PenTool {
   return PEN_TOOLS.includes(tool as PenTool);
+}
+
+const TOOLBAR_COLLAPSED_KEY = 'inkfolio-toolbar-collapsed';
+
+function readInitialCollapsed(): boolean {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(TOOLBAR_COLLAPSED_KEY) === '1';
+  } catch {
+    return false;
+  }
 }
 
 export function FloatingToolbar() {
@@ -56,6 +81,9 @@ export function FloatingToolbar() {
     insertStamp,
     eraserMode,
     setEraserMode,
+    tapeColor,
+    setTapeColor,
+    setAllTapesRevealed,
     palmRejection,
     togglePalmRejection,
     pressureEnabled,
@@ -95,6 +123,9 @@ export function FloatingToolbar() {
         insertStamp: s.insertStamp,
         eraserMode: s.eraserMode,
         setEraserMode: s.setEraserMode,
+        tapeColor: s.tapeColor,
+        setTapeColor: s.setTapeColor,
+        setAllTapesRevealed: s.setAllTapesRevealed,
         palmRejection: s.palmRejection,
         togglePalmRejection: s.togglePalmRejection,
         pressureEnabled: s.pressureEnabled,
@@ -122,9 +153,61 @@ export function FloatingToolbar() {
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [stampsOpen, setStampsOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState<boolean>(readInitialCollapsed);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const pdfInputRef = useRef<HTMLInputElement>(null);
   const sliderSnapshotTakenRef = useRef(false);
+
+  const persistCollapsed = (next: boolean) => {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        if (next) localStorage.setItem(TOOLBAR_COLLAPSED_KEY, '1');
+        else localStorage.removeItem(TOOLBAR_COLLAPSED_KEY);
+      }
+    } catch {
+      // Ignore storage restrictions
+    }
+  };
+
+  const toggleCollapsed = () => {
+    setCollapsed((prev) => {
+      const next = !prev;
+      if (next) {
+        setSettingsOpen(false);
+        setStampsOpen(false);
+      }
+      persistCollapsed(next);
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      if (e.key.toLowerCase() !== 't') return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      e.preventDefault();
+      setCollapsed((prev) => {
+        const next = !prev;
+        if (next) {
+          setSettingsOpen(false);
+          setStampsOpen(false);
+        }
+        persistCollapsed(next);
+        return next;
+      });
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const hasActivePage = activePageId !== null && activePageTemplate !== null;
 
@@ -144,6 +227,7 @@ export function FloatingToolbar() {
     { id: 'eraser', label: t('tool.eraser'), shortcut: 'E', icon: <Eraser size={17} /> },
     { id: 'lasso', label: t('tool.lasso'), shortcut: 'L', icon: <Lasso size={17} /> },
     { id: 'text', label: t('tool.text'), shortcut: 'T', icon: <TextT size={17} /> },
+    { id: 'tape', label: t('tool.tape'), shortcut: '', icon: <EyeSlash size={17} /> },
     { id: 'laser', label: t('tool.laser'), shortcut: 'K', icon: <Sparkle size={17} /> },
     { id: 'pan', label: t('tool.pan'), shortcut: 'Space', icon: <Hand size={17} /> },
   ];
@@ -159,6 +243,37 @@ export function FloatingToolbar() {
     { id: 'binary-tree', label: t('stamp.binary-tree') },
     { id: 'flowchart', label: t('stamp.flowchart') },
   ];
+
+  if (collapsed) {
+    const activeToolMeta = toolItems.find((item) => item.id === activeTool);
+    return (
+      <div
+        style={{ bottom: 'max(0.75rem, env(safe-area-inset-bottom))' }}
+        className="pointer-events-none fixed left-1/2 z-30 -translate-x-1/2"
+      >
+        <button
+          type="button"
+          data-testid="toolbar-expand-btn"
+          onClick={toggleCollapsed}
+          title={t('toolbar.showToolbar')}
+          aria-label={t('toolbar.showToolbar')}
+          className="pointer-events-auto flex items-center gap-1.5 rounded-full border border-zinc-200/90 bg-white/92 px-3 py-1.5 text-xs font-medium text-zinc-700 shadow-lg backdrop-blur-md transition-all hover:bg-white hover:text-zinc-950 active:scale-95 dark:border-zinc-700/80 dark:bg-zinc-900/92 dark:text-zinc-200 dark:hover:bg-zinc-900 dark:hover:text-white"
+        >
+          {isPenTool(activeTool) ? (
+            <span
+              className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-black/15 dark:ring-white/25"
+              style={{ backgroundColor: adaptInkColor(config.color, darkMode) }}
+            />
+          ) : (
+            <span className="flex items-center text-zinc-500 dark:text-zinc-400">
+              {activeToolMeta?.icon}
+            </span>
+          )}
+          <CaretUp size={14} weight="bold" />
+        </button>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -406,6 +521,7 @@ export function FloatingToolbar() {
       {/* Quick 1-tap Pen Presets Strip */}
       <div className="pointer-events-auto flex max-w-[96vw] overflow-x-auto items-center gap-1 rounded-full border border-zinc-200/85 bg-white/85 px-2.5 py-1 shadow-md backdrop-blur-md dark:border-zinc-700/80 dark:bg-zinc-900/85">
         {penPresets.map((preset) => {
+          const presetLabel = resolvePresetLabel(preset, t);
           const isMatched =
             activeTool === preset.tool &&
             toolConfigs[preset.tool].color.toLowerCase() === preset.color.toLowerCase() &&
@@ -415,7 +531,7 @@ export function FloatingToolbar() {
               <button
                 type="button"
                 onClick={() => applyPenPreset(preset.id)}
-                title={`${preset.name} (${preset.size}px)`}
+                title={`${presetLabel} (${preset.size}px)`}
                 className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition-all ${
                   isMatched
                     ? 'bg-blue-600/15 text-blue-700 ring-1 ring-blue-500/60 dark:text-blue-300'
@@ -431,7 +547,7 @@ export function FloatingToolbar() {
                         : adaptInkColor(preset.color, darkMode),
                   }}
                 />
-                <span className="max-w-[68px] truncate hidden md:inline">{preset.name}</span>
+                <span className="max-w-[68px] truncate hidden md:inline">{presetLabel}</span>
               </button>
               {penPresets.length > 1 && (
                 <button
@@ -469,6 +585,7 @@ export function FloatingToolbar() {
               <button
                 key={item.id}
                 type="button"
+                data-testid={item.id === 'tape' ? 'tool-tape-btn' : undefined}
                 onClick={() => setActiveTool(item.id)}
                 title={item.shortcut ? `${item.label} (${item.shortcut})` : item.label}
                 className={`flex h-9 w-9 items-center justify-center rounded-xl transition-all active:scale-95 ${
@@ -485,7 +602,7 @@ export function FloatingToolbar() {
 
         <div className="h-6 w-px bg-zinc-200 dark:bg-zinc-700 mx-1" />
 
-        {/* Contextual Eraser mode OR Pen Colors & Sizes */}
+        {/* Contextual Eraser / Study Tape mode OR Pen Colors & Sizes */}
         {activeTool === 'eraser' ? (
           <div className="flex items-center gap-1 px-1">
             <button
@@ -522,6 +639,40 @@ export function FloatingToolbar() {
               {t('eraser.highlighter')}
             </button>
           </div>
+        ) : activeTool === 'tape' ? (
+          <div className="flex items-center gap-1.5 px-1">
+            {['#f59e0b', '#3b82f6', '#10b981', '#ec4899'].map((hex) => (
+              <button
+                key={hex}
+                type="button"
+                onClick={() => setTapeColor(hex)}
+                style={{ backgroundColor: hex }}
+                className={`h-5 w-5 rounded-full border transition-transform ${
+                  tapeColor.toLowerCase() === hex
+                    ? 'scale-115 ring-2 ring-blue-500 ring-offset-1 dark:ring-offset-zinc-900 border-white'
+                    : 'border-zinc-300 dark:border-zinc-600 hover:scale-110'
+                }`}
+                aria-label={hex}
+              />
+            ))}
+            <div className="h-4 w-px bg-zinc-200 dark:bg-zinc-700 mx-0.5" />
+            <button
+              type="button"
+              disabled={!activePageId}
+              onClick={() => activePageId && setAllTapesRevealed(activePageId, false)}
+              className="rounded-lg bg-zinc-100 px-2 py-1 text-[11px] font-medium text-zinc-700 hover:bg-zinc-200 disabled:opacity-40 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+            >
+              {t('tape.hideAll')}
+            </button>
+            <button
+              type="button"
+              disabled={!activePageId}
+              onClick={() => activePageId && setAllTapesRevealed(activePageId, true)}
+              className="rounded-lg bg-zinc-100 px-2 py-1 text-[11px] font-medium text-zinc-700 hover:bg-zinc-200 disabled:opacity-40 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+            >
+              {t('tape.revealAll')}
+            </button>
+          </div>
         ) : (
           <div className="flex items-center gap-2 px-1">
             {/* Color swatches */}
@@ -534,7 +685,7 @@ export function FloatingToolbar() {
                   <button
                     key={sw.hex}
                     type="button"
-                    title={sw.name}
+                    title={sw.labelKey ? t(sw.labelKey as TranslationKey) : sw.name}
                     onClick={() => {
                       updateToolConfig(currentPen, { color: sw.hex });
                       if (!isPenTool(activeTool)) setActiveTool(currentPen);
@@ -666,6 +817,17 @@ export function FloatingToolbar() {
             }`}
           >
             <SlidersHorizontal size={17} />
+          </button>
+          <div className="mx-0.5 h-5 w-px bg-zinc-200 dark:bg-zinc-700" />
+          <button
+            type="button"
+            data-testid="toolbar-collapse-btn"
+            onClick={toggleCollapsed}
+            title={t('toolbar.hideToolbar')}
+            aria-label={t('toolbar.hideToolbar')}
+            className="flex h-9 w-8 items-center justify-center rounded-xl text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+          >
+            <CaretDown size={15} weight="bold" />
           </button>
         </div>
 

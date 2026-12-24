@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
 import { BookOpen, MagnifyingGlass, X } from '@phosphor-icons/react';
-import { extractPdfAllPagesText, searchPdfText } from '../engine/pdfImport';
 import { useT } from '../i18n';
 import { useAppStore } from '../store/useAppStore';
 
@@ -129,16 +128,22 @@ function SearchModalContent() {
     const timer = window.setTimeout(() => {
       void (async () => {
         const hits: SearchResult[] = [];
+        let pdfMod: typeof import('../engine/pdfImport') | null = null;
         for (const nb of notebooks) {
           const pdfAssets = new Set<string>();
           for (const page of nb.pages) {
             if (page.pdfAssetId) pdfAssets.add(page.pdfAssetId);
           }
+          if (pdfAssets.size === 0) continue;
+          if (!pdfMod) {
+            pdfMod = await import('../engine/pdfImport');
+            if (cancelled) return;
+          }
           for (const assetId of pdfAssets) {
             if (cancelled) return;
-            const textMap = await extractPdfAllPagesText(assetId);
+            const textMap = await pdfMod.extractPdfAllPagesText(assetId);
             if (cancelled) return;
-            const matches = searchPdfText(textMap, trimmed, 10);
+            const matches = pdfMod.searchPdfText(textMap, trimmed, 10);
             for (const m of matches) {
               const pageIdx = nb.pages.findIndex(
                 (p) => p.pdfAssetId === assetId && p.pdfPageIndex === m.pageIndex

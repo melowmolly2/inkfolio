@@ -7,6 +7,7 @@ import {
   FilePdf,
   FolderPlus,
   FolderSimple,
+  GitMerge,
   PencilSimple,
   Plus,
   Star,
@@ -53,6 +54,7 @@ export function Sidebar() {
     importPdfIntoNewNotebook,
     importExternalFiles,
     importExternalPaths,
+    setConflictModalNotebookId,
   } = useAppStore();
 
   const handleImportExternalClick = async () => {
@@ -634,6 +636,25 @@ export function Sidebar() {
         )}
 
         {/* Notebook List */}
+        {(() => {
+          const conflictNotebooks = notebooks.filter(
+            (n) => Boolean(n.conflictOfNotebookId) || n.id.startsWith('nb-conflict-')
+          );
+          if (conflictNotebooks.length === 0) return null;
+          return (
+            <button
+              type="button"
+              onClick={() => setConflictModalNotebookId(conflictNotebooks[0].id)}
+              className="flex w-full items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-2.5 py-2 text-left text-[11px] font-semibold text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200 dark:hover:bg-amber-950"
+            >
+              <GitMerge size={14} className="shrink-0 text-amber-600 dark:text-amber-400" />
+              <span className="min-w-0 flex-1 truncate">
+                {t('conflict.banner', { count: conflictNotebooks.length })}
+              </span>
+            </button>
+          );
+        })()}
+
         <div className="space-y-1.5">
           <span className="px-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
             {t('sidebar.notebooksCount', { count: filteredNotebooks.length })}
@@ -703,6 +724,20 @@ export function Sidebar() {
                           <span>{t('sidebar.pagesCount', { count: nb.pages.length })}</span>
                           <span>{formatRelativeTime(nb.updatedAt, lang, t)}</span>
                         </div>
+
+                        {(Boolean(nb.conflictOfNotebookId) || nb.id.startsWith('nb-conflict-')) && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setConflictModalNotebookId(nb.id);
+                            }}
+                            className="mt-1.5 flex w-full items-center justify-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2 py-1 text-[10px] font-semibold text-amber-800 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300 dark:hover:bg-amber-950"
+                          >
+                            <GitMerge size={12} />
+                            <span>{t('conflict.compareBtn')}</span>
+                          </button>
+                        )}
 
                         <div
                           className={`mt-1.5 ${isActive ? 'flex' : 'hidden group-hover:flex'} items-center justify-between gap-1 pt-1 border-t border-zinc-100 dark:border-zinc-700/60`}

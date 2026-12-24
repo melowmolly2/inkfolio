@@ -8,7 +8,7 @@ export interface StrokePoint {
 }
 
 export type PenTool = 'ballpoint' | 'fountain' | 'pencil' | 'highlighter';
-export type ActiveTool = PenTool | 'eraser' | 'lasso' | 'text' | 'pan' | 'laser';
+export type ActiveTool = PenTool | 'eraser' | 'lasso' | 'text' | 'pan' | 'laser' | 'tape';
 export type EraserMode = 'stroke' | 'partial' | 'highlighter';
 export type TextFontFamily = 'sans' | 'mono' | 'serif';
 
@@ -84,6 +84,16 @@ export interface AudioRecording {
   durationMs: number;
 }
 
+export interface TapeBlock {
+  id: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  color: string;
+  revealed?: boolean;
+}
+
 export interface Page {
   id: string;
   width: number;
@@ -97,8 +107,10 @@ export interface Page {
   strokes: Stroke[];
   textBlocks: TextBlock[];
   imageBlocks: ImageBlock[];
+  tapeBlocks?: TapeBlock[];
   audioRecordings?: AudioRecording[];
   ocrText?: string;
+  ocrFingerprint?: string;
 }
 
 export interface Notebook {
@@ -113,6 +125,7 @@ export interface Notebook {
   createdAt: number;
   updatedAt: number;
   pages: Page[];
+  conflictOfNotebookId?: string;
 }
 
 export interface Folder {

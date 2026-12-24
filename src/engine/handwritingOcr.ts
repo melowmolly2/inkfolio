@@ -9,9 +9,12 @@ export interface OcrConfig {
   endpoint: string;
   model: string;
   apiKey: string;
+  autoIndex?: boolean;
+  autoIndexMode?: OcrMode;
 }
 
 export const OCR_CONFIG_STORAGE_KEY = 'inkfolio:ocr:config';
+export const OCR_CONFIG_CHANGED_EVENT = 'inkfolio:ocr-config-changed';
 
 export const OCR_PROVIDER_PRESETS: Record<OcrProvider, { endpoint: string; model: string; requiresKey: boolean }> = {
   gemini: {
@@ -32,43 +35,41 @@ export const OCR_PROVIDER_PRESETS: Record<OcrProvider, { endpoint: string; model
 };
 
 export function loadOcrConfig(): OcrConfig {
+  const defaultCfg: OcrConfig = {
+    provider: 'ollama',
+    endpoint: OCR_PROVIDER_PRESETS.ollama.endpoint,
+    model: OCR_PROVIDER_PRESETS.ollama.model,
+    apiKey: '',
+    autoIndex: false,
+    autoIndexMode: 'text',
+  };
   try {
-    if (typeof localStorage === 'undefined') {
-      return {
-        provider: 'ollama',
-        endpoint: OCR_PROVIDER_PRESETS.ollama.endpoint,
-        model: OCR_PROVIDER_PRESETS.ollama.model,
-        apiKey: '',
-      };
-    }
+    if (typeof localStorage === 'undefined') return defaultCfg;
     const raw = localStorage.getItem(OCR_CONFIG_STORAGE_KEY);
-    if (!raw) {
-      return {
-        provider: 'ollama',
-        endpoint: OCR_PROVIDER_PRESETS.ollama.endpoint,
-        model: OCR_PROVIDER_PRESETS.ollama.model,
-        apiKey: '',
-      };
-    }
+    if (!raw) return defaultCfg;
     const parsed = JSON.parse(raw) as Partial<OcrConfig>;
     const provider: OcrProvider =
       parsed.provider === 'gemini' || parsed.provider === 'openai' || parsed.provider === 'ollama'
         ? parsed.provider
         : 'ollama';
     const preset = OCR_PROVIDER_PRESETS[provider];
+    const autoIndexMode: OcrMode = parsed.autoIndexMode === 'math' ? 'math' : 'text';
     return {
       provider,
-      endpoint: typeof parsed.endpoint === 'string' && parsed.endpoint.trim() ? parsed.endpoint.trim() : preset.endpoint,
-      model: typeof parsed.model === 'string' && parsed.model.trim() ? parsed.model.trim() : preset.model,
+      endpoint:
+        typeof parsed.endpoint === 'string' && parsed.endpoint.trim()
+          ? parsed.endpoint.trim()
+          : preset.endpoint,
+      model:
+        typeof parsed.model === 'string' && parsed.model.trim()
+          ? parsed.model.trim()
+          : preset.model,
       apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey : '',
+      autoIndex: Boolean(parsed.autoIndex),
+      autoIndexMode,
     };
   } catch {
-    return {
-      provider: 'ollama',
-      endpoint: OCR_PROVIDER_PRESETS.ollama.endpoint,
-      model: OCR_PROVIDER_PRESETS.ollama.model,
-      apiKey: '',
-    };
+    return defaultCfg;
   }
 }
 
@@ -76,9 +77,46 @@ export function saveOcrConfig(config: OcrConfig): void {
   try {
     if (typeof localStorage === 'undefined') return;
     localStorage.setItem(OCR_CONFIG_STORAGE_KEY, JSON.stringify(config));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(OCR_CONFIG_CHANGED_EVENT));
+    }
   } catch {
     // Ignore storage errors
   }
+}
+
+export function isOcrConfigReady(config: OcrConfig): boolean {
+  if (!config.endpoint.trim() || !config.model.trim()) return false;
+  if (OCR_PROVIDER_PRESETS[config.provider].requiresKey && !config.apiKey.trim()) {
+    return false;
+  }
+  return true;
+}
+
+export function getHandwritingStrokesForOcr(strokes: Stroke[]): Stroke[] {
+  return strokes.filter((s) => s.tool !== 'highlighter');
+}
+
+export function computeStrokesFingerprint(strokes: Stroke[]): string {
+  const hw = getHandwritingStrokesForOcr(strokes);
+  if (hw.length === 0) return '';
+  let hash = 2166136261 >>> 0;
+  const feed = (str: string) => {
+    for (let i = 0; i < str.length; i++) {
+      hash ^= str.charCodeAt(i);
+      hash = Math.imul(hash, 16777619) >>> 0;
+    }
+  };
+  for (const s of hw) {
+    const first = s.points[0];
+    const last = s.points[s.points.length - 1];
+    feed(
+      `${s.id}|${s.points.length}|${first ? `${Math.round(first.x)},${Math.round(first.y)}` : ''}|${
+        last ? `${Math.round(last.x)},${Math.round(last.y)}` : ''
+      }|${s.shape ? `${s.shape.kind}:${Math.round(s.bbox.minX)},${Math.round(s.bbox.maxX)}` : ''};`
+    );
+  }
+  return `${hw.length}:${hash.toString(16)}`;
 }
 
 export function computeStrokesBounds(strokes: Stroke[]): BBox | null {
@@ -199,7 +237,7 @@ export async function runHandwritingOcr(
 
   if (config.provider === 'gemini') {
     if (!config.apiKey.trim()) {
-      throw new Error('Cần nhập API Key cho Google Gemini');
+      throw new Error('Google Gemini API Key is required');
     }
     const url = `${endpoint}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(config.apiKey.trim())}`;
     const res = await fetchImpl(url, {
@@ -217,7 +255,7 @@ export async function runHandwritingOcr(
       }),
     });
     if (!res.ok) {
-      throw new Error(`Gemini OCR lỗi (HTTP ${res.status})`);
+      throw new Error(`Gemini OCR error (HTTP ${res.status})`);
     }
     const data = (await res.json()) as {
       candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
@@ -231,7 +269,7 @@ export async function runHandwritingOcr(
 
   // OpenAI or Ollama (OpenAI-compatible /chat/completions)
   if (config.provider === 'openai' && !config.apiKey.trim()) {
-    throw new Error('Cần nhập API Key cho OpenAI');
+    throw new Error('OpenAI API Key is required');
   }
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (config.apiKey.trim()) {
@@ -259,7 +297,7 @@ export async function runHandwritingOcr(
     }),
   });
   if (!res.ok) {
-    throw new Error(`OCR endpoint lỗi (HTTP ${res.status})`);
+    throw new Error(`OCR endpoint error (HTTP ${res.status})`);
   }
   const data = (await res.json()) as {
     choices?: Array<{ message?: { content?: string } }>;

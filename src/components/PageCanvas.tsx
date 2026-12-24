@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, memo, useCallback, useEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import {
   ArrowClockwise,
@@ -12,14 +12,19 @@ import {
   Lasso,
   Lock,
   LockOpen,
+  MagicWand,
   Palette,
   Plus,
   Printer,
   Scissors,
   TextT,
   Trash,
+  X,
 } from '@phosphor-icons/react';
-import { copyPageAsPNG, printPages } from '../engine/export';
+import {
+  computeCanvasTileRect,
+  type CanvasTileRect,
+} from '../engine/infiniteCanvas';
 import {
   detectInstantLassoGesture,
   isLeftMarginSwipe,
@@ -37,23 +42,38 @@ import {
   getSpacingForTemplate,
   renderPaperBackground,
 } from '../engine/paperRenderer';
-import { renderPdfPageToCanvas } from '../engine/pdfImport';
 import { detectRulerEdgeLock, projectPointOntoRulerEdge } from '../engine/ruler';
 import { recognizeShape } from '../engine/shapeRecognition';
 import { adaptInkColor, getHighlighterComposite, getInkSwatches } from '../engine/smartColor';
 import {
   computeBBox,
   computeShapeBBox,
+  hitTestStroke,
   renderShape,
   renderStroke,
 } from '../engine/strokeRenderer';
 import { getTheme } from '../engine/themes';
-import { useT } from '../i18n';
-import { getAsset } from '../storage/db';
+import { useT, type TranslationKey } from '../i18n';
 import { setPointerDrawingActive, useAppStore } from '../store/useAppStore';
 import type { ImageBlock, Page, PaperTemplate, PenTool, ShapeData, Stroke, StrokePoint } from '../types/note';
 import { RulerOverlay } from './RulerOverlay';
 import { TextBlockItem } from './TextBlockItem';
+import {
+  PEN_TOOLS,
+  clearActiveDirtyRect,
+  computeAdaptiveMinDist,
+  computePointsLogicalBounds,
+  decodedImageCache,
+  loadCachedAssetImage,
+  logicalBoxToCanvasDirtyRect,
+  shouldSkipPredictedTip,
+  toLogicalPoint,
+  type ActiveDirtyRect,
+} from './pageCanvasUtils';
+
+const PdfTextLayer = lazy(() =>
+  import('./PdfTextLayer').then((m) => ({ default: m.PdfTextLayer }))
+);
 
 interface Props {
   page: Page;
@@ -61,70 +81,6 @@ interface Props {
   isLastPage: boolean;
   totalPages: number;
   scrollContainerRef: React.RefObject<HTMLDivElement | null>;
-}
-
-const PEN_TOOLS = new Set<string>(['ballpoint', 'fountain', 'pencil', 'highlighter']);
-
-const MAX_DECODED_IMAGE_CACHE = 32;
-const decodedImageCache = new Map<string, HTMLImageElement>();
-
-async function loadCachedAssetImage(assetId: string): Promise<HTMLImageElement | null> {
-  const cached = decodedImageCache.get(assetId);
-  if (cached) {
-    decodedImageCache.delete(assetId);
-    decodedImageCache.set(assetId, cached);
-    return cached;
-  }
-
-  const asset = await getAsset(assetId);
-  if (!asset) return null;
-
-  return new Promise<HTMLImageElement | null>((resolve) => {
-    const url = URL.createObjectURL(asset.blob);
-    const img = new Image();
-    img.onload = () => {
-      URL.revokeObjectURL(url);
-      if (decodedImageCache.size >= MAX_DECODED_IMAGE_CACHE) {
-        const oldestKey = decodedImageCache.keys().next().value;
-        if (oldestKey) decodedImageCache.delete(oldestKey);
-      }
-      decodedImageCache.set(assetId, img);
-      resolve(img);
-    };
-    img.onerror = () => {
-      URL.revokeObjectURL(url);
-      resolve(null);
-    };
-    img.src = url;
-  });
-}
-
-function toLogicalPoint(
-  e: PointerEvent,
-  rect: DOMRect,
-  zoom: number,
-  pressureEnabled: boolean
-): StrokePoint {
-  const epochMs =
-    typeof e.timeStamp === 'number' && e.timeStamp > 0
-      ? e.timeStamp < 1e12 &&
-        typeof performance !== 'undefined' &&
-        typeof performance.timeOrigin === 'number'
-        ? Math.round(performance.timeOrigin + e.timeStamp)
-        : e.timeStamp
-      : Date.now();
-  return {
-    x: (e.clientX - rect.left) / zoom,
-    y: (e.clientY - rect.top) / zoom,
-    pressure: !pressureEnabled
-      ? 0.5
-      : e.pressure > 0
-        ? e.pressure
-        : 0.5,
-    tiltX: e.tiltX || 0,
-    tiltY: e.tiltY || 0,
-    t: epochMs,
-  };
 }
 
 function ImageBlockOverlay({
@@ -431,7 +387,7 @@ export const PageCanvas = memo(function PageCanvas({
     addTextBlock,
     addImageFromFile,
     autoAppendLastPage,
-    expandInfinitePage,
+    expandInfinitePageBounds,
     addPage,
     addPageBefore,
     duplicatePage,
@@ -440,6 +396,12 @@ export const PageCanvas = memo(function PageCanvas({
     setPageTemplate,
     setPageLineSpacing,
     setExportOpen,
+    setOcrModalOpen,
+    tapeColor,
+    addTapeBlock,
+    toggleTapeRevealed,
+    deleteTapeBlock,
+    requestAudioSeek,
     markStylusDetected,
     snapshotHistory,
     showToast,
@@ -488,7 +450,7 @@ export const PageCanvas = memo(function PageCanvas({
       addTextBlock: s.addTextBlock,
       addImageFromFile: s.addImageFromFile,
       autoAppendLastPage: s.autoAppendLastPage,
-      expandInfinitePage: s.expandInfinitePage,
+      expandInfinitePageBounds: s.expandInfinitePageBounds,
       addPage: s.addPage,
       addPageBefore: s.addPageBefore,
       duplicatePage: s.duplicatePage,
@@ -497,6 +459,12 @@ export const PageCanvas = memo(function PageCanvas({
       setPageTemplate: s.setPageTemplate,
       setPageLineSpacing: s.setPageLineSpacing,
       setExportOpen: s.setExportOpen,
+      setOcrModalOpen: s.setOcrModalOpen,
+      tapeColor: s.tapeColor,
+      addTapeBlock: s.addTapeBlock,
+      toggleTapeRevealed: s.toggleTapeRevealed,
+      deleteTapeBlock: s.deleteTapeBlock,
+      requestAudioSeek: s.requestAudioSeek,
       markStylusDetected: s.markStylusDetected,
       snapshotHistory: s.snapshotHistory,
       showToast: s.showToast,
@@ -521,6 +489,27 @@ export const PageCanvas = memo(function PageCanvas({
   const [isVisible, setIsVisible] = useState(pageIndex < 2);
   const [canvasEpoch, setCanvasEpoch] = useState(0);
   const [newlyCreatedTextId, setNewlyCreatedTextId] = useState<string | null>(null);
+  const [tileRect, setTileRect] = useState<CanvasTileRect>(() => ({
+    x: 0,
+    y: 0,
+    w: page.width,
+    h: page.height,
+    tiled: false,
+  }));
+  const isLargeCanvas = Math.max(page.width, page.height) > 2400;
+  const effectiveTile: CanvasTileRect = isLargeCanvas && tileRect.tiled
+    ? {
+        x: Math.max(0, Math.min(page.width - 1, tileRect.x)),
+        y: Math.max(0, Math.min(page.height - 1, tileRect.y)),
+        w: Math.max(1, Math.min(page.width - Math.max(0, Math.min(page.width - 1, tileRect.x)), tileRect.w)),
+        h: Math.max(1, Math.min(page.height - Math.max(0, Math.min(page.height - 1, tileRect.y)), tileRect.h)),
+        tiled: true,
+      }
+    : { x: 0, y: 0, w: page.width, h: page.height, tiled: false };
+  const tileRef = useRef<CanvasTileRect>(effectiveTile);
+  useEffect(() => {
+    tileRef.current = effectiveTile;
+  });
   const [renderZoom, setRenderZoom] = useState(zoom);
   const [contextMenu, setContextMenu] = useState<{
     clientX: number;
@@ -536,6 +525,8 @@ export const PageCanvas = memo(function PageCanvas({
   } | null>(null);
   const contextAnchorRef = useRef<{ x: number; y: number } | null>(null);
   const suppressNextContextMenuRef = useRef(false);
+  const activeDirtyRectRef = useRef<ActiveDirtyRect | null>(null);
+  const lastMovePerfRef = useRef<number>(0);
 
   useEffect(() => {
     if (!addSpaceBar) return;
@@ -573,6 +564,10 @@ export const PageCanvas = memo(function PageCanvas({
     scale: number;
     width: number;
     height: number;
+    tileX: number;
+    tileY: number;
+    tileW: number;
+    tileH: number;
     darkMode: boolean;
     imageBlocks: ImageBlock[];
     strokes: Stroke[];
@@ -593,7 +588,7 @@ export const PageCanvas = memo(function PageCanvas({
   const drawingRef = useRef<{
     active: boolean;
     pointerId: number | null;
-    mode: 'draw' | 'erase' | 'lasso' | 'pan' | 'laser' | null;
+    mode: 'draw' | 'erase' | 'lasso' | 'pan' | 'laser' | 'tape' | null;
     tool: PenTool;
     points: StrokePoint[];
     snappedShape: ShapeData | null;
@@ -663,15 +658,66 @@ export const PageCanvas = memo(function PageCanvas({
 
   const canvasRecoveryRetriesRef = useRef(0);
 
+  // Viewport-clipped tile tracking for large / infinite canvases (> 2400px)
+  useEffect(() => {
+    if (!isVisible || !isLargeCanvas) return;
+    const scrollEl = scrollContainerRef.current;
+    if (!scrollEl) return;
+
+    let rafId: number | null = null;
+    const updateTile = () => {
+      rafId = null;
+      if (drawingRef.current.active) return;
+      const pageEl = containerRef.current;
+      if (!pageEl) return;
+      const sRect = scrollEl.getBoundingClientRect();
+      const pRect = pageEl.getBoundingClientRect();
+      const vpLeft = sRect.left - pRect.left;
+      const vpTop = sRect.top - pRect.top;
+      const next = computeCanvasTileRect(
+        page.width,
+        page.height,
+        vpLeft,
+        vpTop,
+        scrollEl.clientWidth,
+        scrollEl.clientHeight,
+        zoom
+      );
+      setTileRect((prev) =>
+        prev.tiled === next.tiled &&
+        prev.x === next.x &&
+        prev.y === next.y &&
+        prev.w === next.w &&
+        prev.h === next.h
+          ? prev
+          : next
+      );
+    };
+
+    const schedule = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(updateTile);
+    };
+
+    schedule();
+    scrollEl.addEventListener('scroll', schedule, { passive: true });
+    window.addEventListener('resize', schedule, { passive: true });
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      scrollEl.removeEventListener('scroll', schedule);
+      window.removeEventListener('resize', schedule);
+    };
+  }, [isVisible, isLargeCanvas, page.width, page.height, zoom, scrollContainerRef]);
+
   const getPixelScale = useCallback(
     (maxDimension = 2560) => {
       const dpr = window.devicePixelRatio || 1;
       const rawScale = dpr * renderZoom;
-      const maxDim = Math.max(page.width, page.height);
+      const maxDim = Math.max(effectiveTile.w, effectiveTile.h);
       const maxAllowedScale = maxDimension / Math.max(1, maxDim);
       return Math.max(0.25, Math.min(rawScale, maxAllowedScale));
     },
-    [page.width, page.height, renderZoom]
+    [effectiveTile.w, effectiveTile.h, renderZoom]
   );
 
   const triggerCanvasRemount = useCallback(() => {
@@ -779,8 +825,8 @@ export const PageCanvas = memo(function PageCanvas({
     // Paper-only backgrounds do not need full 2560px VRAM backing stores;
     // capping non-PDF paper at 1600px cuts GPU memory ~60-73% per visible page.
     const scale = getPixelScale(hasPdf ? 2560 : 1600);
-    canvas.width = Math.max(1, Math.round(page.width * scale));
-    canvas.height = Math.max(1, Math.round(page.height * scale));
+    canvas.width = Math.max(1, Math.round(effectiveTile.w * scale));
+    canvas.height = Math.max(1, Math.round(effectiveTile.h * scale));
 
     const ctx = canvas.getContext('2d') as
       | (CanvasRenderingContext2D & { isContextLost?: () => boolean })
@@ -797,31 +843,43 @@ export const PageCanvas = memo(function PageCanvas({
 
     ctx.save();
     ctx.scale(scale, scale);
+    if (effectiveTile.tiled) {
+      ctx.translate(-effectiveTile.x, -effectiveTile.y);
+    }
     renderPaperBackground(ctx, page.width, page.height, page.template, page.lineSpacing, themeId);
     ctx.restore();
 
     let cancelled = false;
     const abortController = new AbortController();
     if (page.pdfAssetId && page.pdfPageIndex) {
+      const pdfAssetId = page.pdfAssetId;
+      const pdfPageIndex = page.pdfPageIndex;
       const pdfCanvas = document.createElement('canvas');
-      pdfCanvas.width = canvas.width;
-      pdfCanvas.height = canvas.height;
-      renderPdfPageToCanvas(
-        page.pdfAssetId,
-        page.pdfPageIndex,
-        pdfCanvas,
-        page.width,
-        scale,
-        () => cancelled,
-        abortController.signal
-      )
+      pdfCanvas.width = Math.max(1, Math.round(page.width * scale));
+      pdfCanvas.height = Math.max(1, Math.round(page.height * scale));
+      void import('../engine/pdfImport')
+        .then(({ renderPdfPageToCanvas }) =>
+          renderPdfPageToCanvas(
+            pdfAssetId,
+            pdfPageIndex,
+            pdfCanvas,
+            page.width,
+            scale,
+            () => cancelled,
+            abortController.signal
+          )
+        )
         .then(() => {
           if (cancelled) return;
           ctx.save();
           if (darkMode) {
             ctx.filter = 'invert(0.88) hue-rotate(180deg)';
           }
-          ctx.drawImage(pdfCanvas, 0, 0);
+          if (effectiveTile.tiled) {
+            ctx.drawImage(pdfCanvas, -effectiveTile.x * scale, -effectiveTile.y * scale);
+          } else {
+            ctx.drawImage(pdfCanvas, 0, 0);
+          }
           ctx.restore();
         })
         .catch(() => {
@@ -833,7 +891,7 @@ export const PageCanvas = memo(function PageCanvas({
       cancelled = true;
       abortController.abort();
     };
-  }, [isVisible, canvasEpoch, page.width, page.height, page.template, page.lineSpacing, page.pdfAssetId, page.pdfPageIndex, themeId, darkMode, getPixelScale, triggerCanvasRemount]);
+  }, [isVisible, canvasEpoch, page.width, page.height, page.template, page.lineSpacing, page.pdfAssetId, page.pdfPageIndex, themeId, darkMode, getPixelScale, triggerCanvasRemount, effectiveTile.tiled, effectiveTile.x, effectiveTile.y, effectiveTile.w, effectiveTile.h]);
 
   // 2. Render Committed Canvas (Cached Images + Incremental & Chunked Strokes)
   useEffect(() => {
@@ -841,9 +899,10 @@ export const PageCanvas = memo(function PageCanvas({
     const canvas = committedCanvasRef.current;
     if (!canvas) return;
 
+    const tile = tileRef.current;
     const scale = getPixelScale();
-    const targetW = Math.round(page.width * scale);
-    const targetH = Math.round(page.height * scale);
+    const targetW = Math.max(1, Math.round(tile.w * scale));
+    const targetH = Math.max(1, Math.round(tile.h * scale));
 
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
@@ -861,6 +920,10 @@ export const PageCanvas = memo(function PageCanvas({
       prev.scale === scale &&
       prev.width === page.width &&
       prev.height === page.height &&
+      prev.tileX === tile.x &&
+      prev.tileY === tile.y &&
+      prev.tileW === tile.w &&
+      prev.tileH === tile.h &&
       prev.darkMode === darkMode &&
       prev.imageBlocks === page.imageBlocks &&
       page.strokes.length > prev.strokes.length &&
@@ -872,9 +935,21 @@ export const PageCanvas = memo(function PageCanvas({
       prepaintedStrokeRef.current = null;
       ctx.save();
       ctx.scale(scale, scale);
+      if (tile.tiled) {
+        ctx.translate(-tile.x, -tile.y);
+      }
       for (let i = prev.strokes.length; i < page.strokes.length; i++) {
         const s = page.strokes[i];
         if (prepainted && s === prepainted) continue;
+        if (
+          tile.tiled &&
+          (s.bbox.maxX < tile.x - 16 ||
+            s.bbox.minX > tile.x + tile.w + 16 ||
+            s.bbox.maxY < tile.y - 16 ||
+            s.bbox.minY > tile.y + tile.h + 16)
+        ) {
+          continue;
+        }
         renderStroke(ctx, s, darkMode);
       }
       ctx.restore();
@@ -882,6 +957,10 @@ export const PageCanvas = memo(function PageCanvas({
         scale,
         width: page.width,
         height: page.height,
+        tileX: tile.x,
+        tileY: tile.y,
+        tileW: tile.w,
+        tileH: tile.h,
         darkMode,
         imageBlocks: page.imageBlocks,
         strokes: page.strokes,
@@ -905,6 +984,9 @@ export const PageCanvas = memo(function PageCanvas({
       if (imgs.length > 0) {
         ctx.save();
         ctx.scale(scale, scale);
+        if (tile.tiled) {
+          ctx.translate(-tile.x, -tile.y);
+        }
         page.imageBlocks.forEach((ib, idx) => {
           const img = imgs[idx];
           if (!img) return;
@@ -927,17 +1009,35 @@ export const PageCanvas = memo(function PageCanvas({
       }
 
       const strokes = page.strokes;
+      const shouldDrawStroke = (s: Stroke) =>
+        !tile.tiled ||
+        !(
+          s.bbox.maxX < tile.x - 16 ||
+          s.bbox.minX > tile.x + tile.w + 16 ||
+          s.bbox.maxY < tile.y - 16 ||
+          s.bbox.minY > tile.y + tile.h + 16
+        );
+
       if (strokes.length <= 150) {
         ctx.save();
         ctx.scale(scale, scale);
+        if (tile.tiled) {
+          ctx.translate(-tile.x, -tile.y);
+        }
         for (const stroke of strokes) {
-          renderStroke(ctx, stroke, darkMode);
+          if (shouldDrawStroke(stroke)) {
+            renderStroke(ctx, stroke, darkMode);
+          }
         }
         ctx.restore();
         committedStateRef.current = {
           scale,
           width: page.width,
           height: page.height,
+          tileX: tile.x,
+          tileY: tile.y,
+          tileW: tile.w,
+          tileH: tile.h,
           darkMode,
           imageBlocks: page.imageBlocks,
           strokes,
@@ -950,8 +1050,14 @@ export const PageCanvas = memo(function PageCanvas({
         const t0 = performance.now();
         ctx.save();
         ctx.scale(scale, scale);
+        if (tile.tiled) {
+          ctx.translate(-tile.x, -tile.y);
+        }
         while (idx < strokes.length) {
-          renderStroke(ctx, strokes[idx++], darkMode);
+          const s = strokes[idx++];
+          if (shouldDrawStroke(s)) {
+            renderStroke(ctx, s, darkMode);
+          }
           if (idx % 24 === 0 && performance.now() - t0 > budgetMs) {
             break;
           }
@@ -966,6 +1072,10 @@ export const PageCanvas = memo(function PageCanvas({
           scale,
           width: page.width,
           height: page.height,
+          tileX: tile.x,
+          tileY: tile.y,
+          tileW: tile.w,
+          tileH: tile.h,
           darkMode,
           imageBlocks: page.imageBlocks,
           strokes,
@@ -984,6 +1094,10 @@ export const PageCanvas = memo(function PageCanvas({
             scale,
             width: page.width,
             height: page.height,
+            tileX: tile.x,
+            tileY: tile.y,
+            tileW: tile.w,
+            tileH: tile.h,
             darkMode,
             imageBlocks: page.imageBlocks,
             strokes,
@@ -1014,7 +1128,7 @@ export const PageCanvas = memo(function PageCanvas({
         committedRafRef.current = null;
       }
     };
-  }, [isVisible, canvasEpoch, page.width, page.height, page.strokes, page.imageBlocks, darkMode, getPixelScale]);
+  }, [isVisible, canvasEpoch, page.width, page.height, page.strokes, page.imageBlocks, darkMode, getPixelScale, effectiveTile.tiled, effectiveTile.x, effectiveTile.y, effectiveTile.w, effectiveTile.h]);
 
   // 3. Size Active Canvas & initialize context upfront
   useEffect(() => {
@@ -1025,14 +1139,14 @@ export const PageCanvas = memo(function PageCanvas({
     const canvas = activeCanvasRef.current;
     if (!canvas) return;
     const scale = getPixelScale();
-    const targetW = Math.max(1, Math.round(page.width * scale));
-    const targetH = Math.max(1, Math.round(page.height * scale));
+    const targetW = Math.max(1, Math.round(effectiveTile.w * scale));
+    const targetH = Math.max(1, Math.round(effectiveTile.h * scale));
     if (canvas.width !== targetW || canvas.height !== targetH) {
       canvas.width = targetW;
       canvas.height = targetH;
     }
     getActiveCtx();
-  }, [isVisible, canvasEpoch, page.width, page.height, getPixelScale, getActiveCtx]);
+  }, [isVisible, canvasEpoch, effectiveTile.w, effectiveTile.h, getPixelScale, getActiveCtx]);
 
   const drawIncrementalPenPoints = useCallback(
     (initialDot = false) => {
@@ -1063,6 +1177,9 @@ export const PageCanvas = memo(function PageCanvas({
         const p0 = d.points[0];
         ctx.save();
         ctx.scale(scale, scale);
+        if (tileRef.current.tiled) {
+          ctx.translate(-tileRef.current.x, -tileRef.current.y);
+        }
         ctx.fillStyle = adapted;
         ctx.globalAlpha = alpha;
         ctx.beginPath();
@@ -1084,6 +1201,9 @@ export const PageCanvas = memo(function PageCanvas({
 
       ctx.save();
       ctx.scale(scale, scale);
+      if (tileRef.current.tiled) {
+        ctx.translate(-tileRef.current.x, -tileRef.current.y);
+      }
       ctx.strokeStyle = adapted;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
@@ -1132,19 +1252,67 @@ export const PageCanvas = memo(function PageCanvas({
     if (!canvas || !ctx) return;
 
     const scale = getPixelScale();
+    const tileOffX = tileRef.current.tiled ? tileRef.current.x : 0;
+    const tileOffY = tileRef.current.tiled ? tileRef.current.y : 0;
     const d = drawingRef.current;
     if (!d.active) {
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      clearActiveDirtyRect(ctx, canvas, activeDirtyRectRef.current);
+      activeDirtyRectRef.current = null;
       liveDrawnCountRef.current = 0;
       return;
     }
 
+    if (d.mode === 'tape') {
+      clearActiveDirtyRect(ctx, canvas, activeDirtyRectRef.current);
+      activeDirtyRectRef.current = null;
+      liveDrawnCountRef.current = 0;
+      if (d.points.length >= 2) {
+        const p0 = d.points[0];
+        const p1 = d.points[d.points.length - 1];
+        const rx = Math.min(p0.x, p1.x);
+        const ry = Math.min(p0.y, p1.y);
+        const rw = Math.abs(p1.x - p0.x);
+        const rh = Math.max(20, Math.abs(p1.y - p0.y));
+        ctx.save();
+        ctx.scale(scale, scale);
+        if (tileRef.current.tiled) {
+          ctx.translate(-tileOffX, -tileOffY);
+        }
+        ctx.fillStyle = tapeColor;
+        ctx.globalAlpha = 0.72;
+        ctx.fillRect(rx, ry, rw, rh);
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([5, 4]);
+        ctx.strokeRect(rx, ry, rw, rh);
+        ctx.restore();
+        activeDirtyRectRef.current = logicalBoxToCanvasDirtyRect(
+          rx,
+          ry,
+          rx + rw,
+          ry + rh,
+          6,
+          tileOffX,
+          tileOffY,
+          scale,
+          canvas.width,
+          canvas.height
+        );
+      }
+      return;
+    }
+
     if (d.mode === 'lasso') {
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      clearActiveDirtyRect(ctx, canvas, activeDirtyRectRef.current);
+      activeDirtyRectRef.current = null;
       liveDrawnCountRef.current = 0;
       if (d.points.length >= 2) {
         ctx.save();
         ctx.scale(scale, scale);
+        if (tileRef.current.tiled) {
+          ctx.translate(-tileOffX, -tileOffY);
+        }
         ctx.strokeStyle = '#2563eb';
         ctx.lineWidth = 1.6;
         ctx.setLineDash([6, 4]);
@@ -1158,6 +1326,21 @@ export const PageCanvas = memo(function PageCanvas({
         ctx.fill();
         ctx.stroke();
         ctx.restore();
+        const bounds = computePointsLogicalBounds(d.points);
+        if (bounds) {
+          activeDirtyRectRef.current = logicalBoxToCanvasDirtyRect(
+            bounds.minX,
+            bounds.minY,
+            bounds.maxX,
+            bounds.maxY,
+            8,
+            tileOffX,
+            tileOffY,
+            scale,
+            canvas.width,
+            canvas.height
+          );
+        }
       }
       return;
     }
@@ -1168,23 +1351,44 @@ export const PageCanvas = memo(function PageCanvas({
     if (d.snappedShape) {
       predictedPathRef.current?.setAttribute('d', '');
       if (predictedSvgRef.current) predictedSvgRef.current.style.display = 'none';
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      clearActiveDirtyRect(ctx, canvas, activeDirtyRectRef.current);
+      activeDirtyRectRef.current = null;
       liveDrawnCountRef.current = 0;
       ctx.save();
       ctx.scale(scale, scale);
+      if (tileRef.current.tiled) {
+        ctx.translate(-tileOffX, -tileOffY);
+      }
       renderShape(ctx, d.snappedShape, cfg.color, cfg.size, cfg.opacity, d.tool, darkMode);
       ctx.restore();
+      const sBox = computeShapeBBox(d.snappedShape);
+      activeDirtyRectRef.current = logicalBoxToCanvasDirtyRect(
+        sBox.minX,
+        sBox.minY,
+        sBox.maxX,
+        sBox.maxY,
+        cfg.size * 2 + 12,
+        tileOffX,
+        tileOffY,
+        scale,
+        canvas.width,
+        canvas.height
+      );
       return;
     }
 
     if (d.points.length === 0) return;
 
-    // Fast GPU polyline preview for highlighter so long continuous drags keep uniform alpha
+    // Fast GPU polyline preview for highlighter with dirty-rect clearing so long continuous drags keep uniform alpha
     if (d.tool === 'highlighter') {
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      clearActiveDirtyRect(ctx, canvas, activeDirtyRectRef.current);
+      activeDirtyRectRef.current = null;
       liveDrawnCountRef.current = d.points.length;
       ctx.save();
       ctx.scale(scale, scale);
+      if (tileRef.current.tiled) {
+        ctx.translate(-tileOffX, -tileOffY);
+      }
       ctx.strokeStyle = cfg.color;
       ctx.lineWidth = cfg.size * 3.1;
       ctx.lineCap = 'butt';
@@ -1206,8 +1410,23 @@ export const PageCanvas = memo(function PageCanvas({
       }
       ctx.stroke();
       ctx.restore();
+      const bounds = computePointsLogicalBounds(d.points);
+      if (bounds) {
+        activeDirtyRectRef.current = logicalBoxToCanvasDirtyRect(
+          bounds.minX,
+          bounds.minY,
+          bounds.maxX,
+          bounds.maxY,
+          cfg.size * 3.1 + 10,
+          tileOffX,
+          tileOffY,
+          scale,
+          canvas.width,
+          canvas.height
+        );
+      }
     }
-  }, [darkMode, getActiveCtx, getPixelScale, toolConfigs]);
+  }, [darkMode, getActiveCtx, getPixelScale, tapeColor, toolConfigs]);
 
   const scheduleLivePreview = useCallback(() => {
     if (liveRafRef.current !== null) return;
@@ -1264,12 +1483,12 @@ export const PageCanvas = memo(function PageCanvas({
           if (shape) {
             d.snappedShape = shape;
             drawLivePreview();
-            showToast('Đã nắn thành hình học');
+            showToast(t('toast.shapeSnapped'));
           }
         }, 420);
       }
     },
-    [clearDwellTimer, drawLivePreview, holdToShapeEnabled, showToast]
+    [clearDwellTimer, drawLivePreview, holdToShapeEnabled, showToast, t]
   );
 
   const renderLaserLoop = useCallback(
@@ -1354,6 +1573,12 @@ export const PageCanvas = memo(function PageCanvas({
       const coalesced = nativeEv.getCoalescedEvents ? nativeEv.getCoalescedEvents() : [nativeEv];
       const events = coalesced.length > 0 ? coalesced : [nativeEv];
       let addedPoint = false;
+      const nowPerf = performance.now();
+      const frameDeltaMs = lastMovePerfRef.current > 0 ? nowPerf - lastMovePerfRef.current : 0;
+      if (!fromRawUpdate) {
+        lastMovePerfRef.current = nowPerf;
+      }
+      const highCpuContention = shouldSkipPredictedTip(frameDeltaMs);
 
       for (const ev of events) {
         if (!fromRawUpdate && d.usedRawUpdate && ev.timeStamp > 0 && ev.timeStamp <= d.lastRawTime) {
@@ -1405,9 +1630,7 @@ export const PageCanvas = memo(function PageCanvas({
         }
 
         const last = d.points[d.points.length - 1];
-        const invZoom = 1 / Math.max(0.25, Math.min(8, zoom));
-        const baseMinDist = d.points.length > 400 ? 3.5 : d.points.length > 150 ? 2.5 : 1.5;
-        const scaledMinDist = Math.max(0.45, baseMinDist * invZoom);
+        const scaledMinDist = computeAdaptiveMinDist(d.points.length, zoom, highCpuContention);
         const minDistSq = scaledMinDist * scaledMinDist;
         const dx = last ? pt.x - last.x : 0;
         const dy = last ? pt.y - last.y : 0;
@@ -1434,12 +1657,13 @@ export const PageCanvas = memo(function PageCanvas({
         scheduleEraseFlush();
       } else if (d.mode === 'draw' && !d.snappedShape && d.tool !== 'highlighter') {
         drawIncrementalPenPoints(false);
-        // Transient 1-2 point predicted stroke tip updated only on pointermove (never pointerrawupdate) to avoid 120-240Hz flicker
+        // Transient 1-2 point predicted stroke tip updated only on pointermove (never pointerrawupdate)
+        // and skipped during brief CPU contention spikes (> 18ms frame delta) to keep main thread fluid
         const predEl = predictedPathRef.current;
         const predSvg = predictedSvgRef.current;
         if (!fromRawUpdate && predEl && predSvg) {
           const predictedRaw =
-            typeof nativeEv.getPredictedEvents === 'function'
+            !highCpuContention && typeof nativeEv.getPredictedEvents === 'function'
               ? nativeEv.getPredictedEvents().slice(0, 2)
               : [];
           if (predictedRaw.length > 0 && d.points.length > 0) {
@@ -1485,7 +1709,7 @@ export const PageCanvas = memo(function PageCanvas({
             predSvg.style.display = 'none';
           }
         }
-      } else if (d.mode === 'draw' || d.mode === 'lasso') {
+      } else if (d.mode === 'draw' || d.mode === 'lasso' || d.mode === 'tape') {
         predictedPathRef.current?.setAttribute('d', '');
         if (predictedSvgRef.current) predictedSvgRef.current.style.display = 'none';
         scheduleLivePreview();
@@ -1593,9 +1817,26 @@ export const PageCanvas = memo(function PageCanvas({
     if (e.button !== 0 && e.button !== 5 && e.pointerType !== 'pen') return;
 
     setActivePage(page.id);
+    activeDirtyRectRef.current = null;
+    lastMovePerfRef.current = performance.now();
 
-    const rect = canvas.getBoundingClientRect();
+    const rect = containerRef.current?.getBoundingClientRect() ?? canvas.getBoundingClientRect();
     const pt = toLogicalPoint(e.nativeEvent, rect, zoom, pressureEnabled);
+
+    // Alt+Click on any stroke with audio recordings seeks playback directly to that stroke's timestamp
+    if (e.altKey && (page.audioRecordings?.length ?? 0) > 0) {
+      for (let i = page.strokes.length - 1; i >= 0; i--) {
+        const s = page.strokes[i];
+        if (hitTestStroke(s, pt.x, pt.y, 12)) {
+          const t0 = s.points[0]?.t;
+          if (t0 && t0 > 0) {
+            e.preventDefault();
+            requestAudioSeek(page.id, t0);
+            return;
+          }
+        }
+      }
+    }
 
     // Handle Text tool click directly
     if (activeTool === 'text') {
@@ -1665,6 +1906,13 @@ export const PageCanvas = memo(function PageCanvas({
       setPointerDrawingActive(true);
       pendingErasePtsRef.current.push({ x: pt.x, y: pt.y });
       flushPendingErase();
+      return;
+    }
+
+    if (activeTool === 'tape') {
+      clearSelection();
+      d.mode = 'tape';
+      drawLivePreview();
       return;
     }
 
@@ -1820,6 +2068,46 @@ export const PageCanvas = memo(function PageCanvas({
     predictedPathRef.current?.setAttribute('d', '');
     if (predictedSvgRef.current) predictedSvgRef.current.style.display = 'none';
 
+    if (mode === 'pan') {
+      if (pathLen < 6 && (page.audioRecordings?.length ?? 0) > 0 && points[0]) {
+        const tap = points[0];
+        for (let i = page.strokes.length - 1; i >= 0; i--) {
+          const s = page.strokes[i];
+          if (hitTestStroke(s, tap.x, tap.y, 12)) {
+            const t0 = s.points[0]?.t;
+            if (t0 && t0 > 0) {
+              requestAudioSeek(page.id, t0);
+              break;
+            }
+          }
+        }
+      }
+      return;
+    }
+
+    if (mode === 'tape') {
+      clearActiveOverlay();
+      if (points.length >= 2) {
+        const p0 = points[0];
+        const p1 = points[points.length - 1];
+        const rx = Math.min(p0.x, p1.x);
+        const ry = Math.min(p0.y, p1.y);
+        const rw = Math.abs(p1.x - p0.x);
+        const rh = Math.abs(p1.y - p0.y);
+        if (rw >= 20 && rh >= 12) {
+          addTapeBlock(page.id, {
+            x: rx,
+            y: ry,
+            width: rw,
+            height: Math.max(20, rh),
+            color: tapeColor,
+            revealed: false,
+          });
+        }
+      }
+      return;
+    }
+
     if (mode === 'lasso') {
       clearActiveOverlay();
       if (points.length < 3 || pathLen < 14) {
@@ -1857,7 +2145,7 @@ export const PageCanvas = memo(function PageCanvas({
       if (sel) {
         setSelection(sel);
       } else {
-        showToast('Không có đối tượng nào trong vùng khoanh');
+        showToast(t('toast.lassoEmpty'));
       }
       return;
     }
@@ -1869,7 +2157,7 @@ export const PageCanvas = memo(function PageCanvas({
         if (marginSwipe.triggered) {
           clearActiveOverlay();
           setAddSpaceBar({ originY: marginSwipe.y, currentY: marginSwipe.y });
-          showToast('Kéo thanh lên/xuống để chèn trống hoặc bấm Tách trang');
+          showToast(t('toast.addSpaceHint'));
           return;
         }
       }
@@ -1881,7 +2169,7 @@ export const PageCanvas = memo(function PageCanvas({
           clearActiveOverlay();
           const targetNotebookId = useAppStore.getState().activeNotebookId;
           eraseStrokesByIds(page.id, scratch.erasedIds);
-          showToast(`Đã gạch xóa ${scratch.erasedIds.length} nét`, {
+          showToast(t('toast.scratchOutErased', { count: scratch.erasedIds.length }), {
             label: t('topbar.undo'),
             onClick: () => {
               const st = useAppStore.getState();
@@ -1901,7 +2189,7 @@ export const PageCanvas = memo(function PageCanvas({
         if (instantSel) {
           clearActiveOverlay();
           setSelection(instantSel);
-          showToast('Đã khoanh chọn nhanh (Instant Lasso)');
+          showToast(t('toast.instantLasso'));
           return;
         }
       }
@@ -1942,9 +2230,10 @@ export const PageCanvas = memo(function PageCanvas({
       // Pre-paint onto committedCanvas synchronously before clearing activeCanvas for 0-blink handoff
       const committedCanvas = committedCanvasRef.current;
       const prev = committedStateRef.current;
+      const tile = tileRef.current;
       const scale = getPixelScale();
-      const targetW = Math.round(page.width * scale);
-      const targetH = Math.round(page.height * scale);
+      const targetW = Math.max(1, Math.round(tile.w * scale));
+      const targetH = Math.max(1, Math.round(tile.h * scale));
       if (
         committedCanvas &&
         prev !== null &&
@@ -1953,6 +2242,10 @@ export const PageCanvas = memo(function PageCanvas({
         prev.scale === scale &&
         prev.width === page.width &&
         prev.height === page.height &&
+        prev.tileX === tile.x &&
+        prev.tileY === tile.y &&
+        prev.tileW === tile.w &&
+        prev.tileH === tile.h &&
         prev.darkMode === darkMode &&
         prev.imageBlocks === page.imageBlocks &&
         prev.strokes === page.strokes
@@ -1961,6 +2254,9 @@ export const PageCanvas = memo(function PageCanvas({
         if (committedCtx) {
           committedCtx.save();
           committedCtx.scale(scale, scale);
+          if (tile.tiled) {
+            committedCtx.translate(-tile.x, -tile.y);
+          }
           renderStroke(committedCtx, stroke, darkMode);
           committedCtx.restore();
           prepaintedStrokeRef.current = stroke;
@@ -1970,10 +2266,17 @@ export const PageCanvas = memo(function PageCanvas({
       clearActiveOverlay();
       addStroke(page.id, stroke);
 
-      // Infinite canvas auto-expand vs standard page auto-append
+      // Infinite canvas 4-directional auto-expand vs standard page auto-append
       if (isInfiniteNotebook) {
-        if (bbox.maxX >= page.width - 180 || bbox.maxY >= page.height - 220) {
-          expandInfinitePage(page.id, bbox.maxX + 400, bbox.maxY + 500);
+        const { padLeft, padTop } = expandInfinitePageBounds(page.id, bbox);
+        if ((padLeft > 0 || padTop > 0) && scrollContainerRef?.current) {
+          const el = scrollContainerRef.current;
+          const shiftX = padLeft * zoom;
+          const shiftY = padTop * zoom;
+          requestAnimationFrame(() => {
+            el.scrollLeft += shiftX;
+            el.scrollTop += shiftY;
+          });
         }
       } else if (isLastPage && bbox.maxY >= page.height * 0.85) {
         autoAppendLastPage();
@@ -2095,7 +2398,7 @@ export const PageCanvas = memo(function PageCanvas({
     if (internalClip) {
       pasteClipboard(page.id, { x: anchorX, y: anchorY });
     } else {
-      showToast('Clipboard trống — dùng Ctrl+C vùng chọn hoặc Ctrl+V ảnh');
+      showToast(t('toast.clipboardEmpty'));
     }
     setContextMenu(null);
   };
@@ -2455,29 +2758,75 @@ export const PageCanvas = memo(function PageCanvas({
         }}
         className="canvas-container paper-shadow relative overflow-hidden rounded-md"
       >
-        {isVisible && (
+        {(isVisible || totalPages <= 6) && (
           <>
-            <canvas
-              key={`bg-${canvasEpoch}`}
-              ref={bgCanvasRef}
-              className="pointer-events-none absolute inset-0 h-full w-full"
-            />
-            <canvas
-              key={`committed-${canvasEpoch}`}
-              ref={committedCanvasRef}
-              className="pointer-events-none absolute inset-0 h-full w-full"
-            />
-            <canvas
-              key={`active-${canvasEpoch}`}
-              ref={activeCanvasRef}
-              onPointerEnter={handlePointerEnter}
-              onPointerDown={handlePointerDown}
-              onPointerMove={handlePointerMove}
-              onPointerUp={finishStroke}
-              onPointerCancel={finishStroke}
-              style={{ touchAction: 'none' }}
-              className={`absolute inset-0 h-full w-full ${cursorClass}`}
-            />
+            {isVisible && (
+              <>
+                <canvas
+                  key={`bg-${canvasEpoch}`}
+                  ref={bgCanvasRef}
+                  style={
+                    effectiveTile.tiled
+                      ? {
+                          left: effectiveTile.x * zoom,
+                          top: effectiveTile.y * zoom,
+                          width: effectiveTile.w * zoom,
+                          height: effectiveTile.h * zoom,
+                        }
+                      : undefined
+                  }
+                  className={
+                    effectiveTile.tiled
+                      ? 'pointer-events-none absolute'
+                      : 'pointer-events-none absolute inset-0 h-full w-full'
+                  }
+                />
+                <canvas
+                  key={`committed-${canvasEpoch}`}
+                  ref={committedCanvasRef}
+                  style={
+                    effectiveTile.tiled
+                      ? {
+                          left: effectiveTile.x * zoom,
+                          top: effectiveTile.y * zoom,
+                          width: effectiveTile.w * zoom,
+                          height: effectiveTile.h * zoom,
+                        }
+                      : undefined
+                  }
+                  className={
+                    effectiveTile.tiled
+                      ? 'pointer-events-none absolute'
+                      : 'pointer-events-none absolute inset-0 h-full w-full'
+                  }
+                />
+                <canvas
+                  key={`active-${canvasEpoch}`}
+                  ref={activeCanvasRef}
+                  onPointerEnter={handlePointerEnter}
+                  onPointerDown={handlePointerDown}
+                  onPointerMove={handlePointerMove}
+                  onPointerUp={finishStroke}
+                  onPointerCancel={finishStroke}
+                  style={{
+                    touchAction: 'none',
+                    ...(effectiveTile.tiled
+                      ? {
+                          left: effectiveTile.x * zoom,
+                          top: effectiveTile.y * zoom,
+                          width: effectiveTile.w * zoom,
+                          height: effectiveTile.h * zoom,
+                        }
+                      : {}),
+                  }}
+                  className={
+                    effectiveTile.tiled
+                      ? `absolute ${cursorClass}`
+                      : `absolute inset-0 h-full w-full ${cursorClass}`
+                  }
+                />
+              </>
+            )}
             <svg
               ref={predictedSvgRef}
               viewBox={`0 0 ${page.width} ${page.height}`}
@@ -2521,6 +2870,35 @@ export const PageCanvas = memo(function PageCanvas({
               </svg>
             )}
 
+            {/* Interactive PDF Text Layer & Links (selectable/clickable in Pan or Text mode) */}
+            {isVisible && page.pdfAssetId && page.pdfPageIndex && (
+              <Suspense fallback={null}>
+                <PdfTextLayer
+                  assetId={page.pdfAssetId}
+                  pdfPageIndex={page.pdfPageIndex}
+                  pageId={page.id}
+                  pageWidth={page.width}
+                  pageHeight={page.height}
+                  zoom={zoom}
+                  interactive={activeTool === 'pan' || activeTool === 'text'}
+                  onNavigateToPdfPage={(targetPdfPageIndex) => {
+                    const st = useAppStore.getState();
+                    const activeNb = st.notebooks.find((n) => n.id === st.activeNotebookId);
+                    const targetPage = activeNb?.pages.find(
+                      (p) =>
+                        p.pdfAssetId === page.pdfAssetId &&
+                        p.pdfPageIndex === targetPdfPageIndex
+                    );
+                    if (!targetPage) return;
+                    setActivePage(targetPage.id);
+                    document
+                      .getElementById(`page-${targetPage.id}`)
+                      ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }}
+                />
+              </Suspense>
+            )}
+
             {/* Image interaction overlays */}
             {page.imageBlocks.map((ib) => (
               <ImageBlockOverlay
@@ -2551,6 +2929,66 @@ export const PageCanvas = memo(function PageCanvas({
               />
             ))}
 
+            {/* Study Tape / Flashcard revision masks */}
+            {page.tapeBlocks && page.tapeBlocks.length > 0 && (
+              <div className="pointer-events-none absolute inset-0 z-[15]">
+                {page.tapeBlocks.map((tb) => {
+                  const revealed = Boolean(tb.revealed);
+                  return (
+                    <div
+                      key={tb.id}
+                      data-testid="study-tape-item"
+                      role="button"
+                      tabIndex={0}
+                      title={revealed ? t('tape.tapToHide') : t('tape.tapToReveal')}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleTapeRevealed(page.id, tb.id);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          toggleTapeRevealed(page.id, tb.id);
+                        }
+                      }}
+                      style={{
+                        left: tb.x * zoom,
+                        top: tb.y * zoom,
+                        width: tb.width * zoom,
+                        height: tb.height * zoom,
+                        backgroundColor: tb.color,
+                        backgroundImage: revealed
+                          ? 'none'
+                          : 'repeating-linear-gradient(45deg, rgba(255,255,255,0.18) 0px, rgba(255,255,255,0.18) 6px, transparent 6px, transparent 12px)',
+                        opacity: revealed ? 0.2 : 0.95,
+                      }}
+                      className={`group/tape pointer-events-auto absolute flex cursor-pointer items-center justify-center rounded-md transition-opacity ${
+                        revealed
+                          ? 'border-2 border-dashed border-zinc-600/70'
+                          : 'shadow-sm ring-1 ring-black/15'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          deleteTapeBlock(page.id, tb.id);
+                        }}
+                        title={t('tape.delete')}
+                        aria-label={t('tape.delete')}
+                        className="absolute -top-2 -right-2 hidden h-5 w-5 items-center justify-center rounded-full bg-zinc-900 text-white shadow hover:bg-red-600 group-hover/tape:flex"
+                      >
+                        <X size={10} weight="bold" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
             {ruler && isActivePage && (
               <RulerOverlay zoom={zoom} pageWidth={page.width} pageHeight={page.height} />
             )}
@@ -2579,7 +3017,9 @@ export const PageCanvas = memo(function PageCanvas({
                         <button
                           key={sw.hex}
                           type="button"
-                          title={t('page.recolorTo', { color: sw.name })}
+                          title={t('page.recolorTo', {
+                            color: sw.labelKey ? t(sw.labelKey as TranslationKey) : sw.name,
+                          })}
                           onClick={() => recolorSelection(sw.hex)}
                           className="h-4 w-4 rounded-full border border-zinc-300 hover:scale-110 transition-transform"
                           style={{ backgroundColor: sw.hex }}
@@ -2601,6 +3041,16 @@ export const PageCanvas = memo(function PageCanvas({
                         className="rounded px-1.5 py-0.5 text-[11px] font-semibold text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
                       >
                         +
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="lasso-ocr-btn"
+                        onClick={() => setOcrModalOpen(true)}
+                        title={t('lasso.ocr')}
+                        aria-label={t('lasso.ocr')}
+                        className="rounded p-1 text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/60"
+                      >
+                        <MagicWand size={13} />
                       </button>
                     </>
                   )}
@@ -2722,7 +3172,7 @@ export const PageCanvas = memo(function PageCanvas({
                 {contextMenu.imageId ? (
                   <>
                     <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
-                      Tùy chọn hình ảnh
+                      {t('page.imageOptions')}
                     </div>
                     <button
                       type="button"
@@ -2733,7 +3183,7 @@ export const PageCanvas = memo(function PageCanvas({
                       className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-blue-950/60 dark:hover:text-blue-300"
                     >
                       <Lasso size={14} />
-                      <span>Chọn & Kéo ảnh</span>
+                      <span>{t('page.selectDragImage')}</span>
                     </button>
                     <button
                       type="button"
@@ -2744,7 +3194,7 @@ export const PageCanvas = memo(function PageCanvas({
                       className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
                     >
                       <Copy size={14} />
-                      <span>Sao chép ảnh</span>
+                      <span>{t('page.copyImage')}</span>
                     </button>
                     <button
                       type="button"
@@ -2940,11 +3390,13 @@ export const PageCanvas = memo(function PageCanvas({
                       type="button"
                       onClick={() => {
                         setContextMenu(null);
-                        void copyPageAsPNG(page, themeId).then((ok) => {
-                          showToast(
-                            ok ? t('page.copiedPngToast') : t('page.copyPngFallbackToast')
-                          );
-                        });
+                        void import('../engine/export')
+                          .then(({ copyPageAsPNG }) => copyPageAsPNG(page, themeId))
+                          .then((ok) => {
+                            showToast(
+                              ok ? t('page.copiedPngToast') : t('page.copyPngFallbackToast')
+                            );
+                          });
                       }}
                       className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
                     >
@@ -3037,7 +3489,9 @@ export const PageCanvas = memo(function PageCanvas({
                       type="button"
                       onClick={() => {
                         setContextMenu(null);
-                        void printPages([page], t('page.printTitle', { n: pageIndex + 1 }));
+                        void import('../engine/export').then(({ printPages }) =>
+                          printPages([page], t('page.printTitle', { n: pageIndex + 1 }))
+                        );
                       }}
                       className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
                     >

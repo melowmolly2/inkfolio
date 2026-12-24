@@ -789,4 +789,109 @@ describe('testWebDavConnection', () => {
     expect(r.importedNotebooks.some((n) => n.id === 'nb-good-1')).toBe(true);
     expect(r.warnings.some((w) => w.includes('nb-corrupt.inkfolio.json'))).toBe(true);
   });
+
+  it('auto-merges disjoint page edits across local and remote without creating conflict copies', async () => {
+    lsMap.clear();
+    const cfg: WebDavConfig = { ...baseCfg, remotePath: '/InkFolio-delta-merge' };
+    const makePage = (id: string, strokeId?: string) => ({
+      id,
+      width: 794,
+      height: 1123,
+      template: 'ruled' as const,
+      lineSpacing: 32,
+      strokes: strokeId
+        ? [
+            {
+              id: strokeId,
+              tool: 'ballpoint' as const,
+              color: '#18181b',
+              size: 3,
+              opacity: 1,
+              points: [
+                { x: 10, y: 20, pressure: 0.5, tiltX: 0, tiltY: 0, t: 1 },
+                { x: 40, y: 20, pressure: 0.5, tiltX: 0, tiltY: 0, t: 2 },
+              ],
+              bbox: { minX: 10, minY: 20, maxX: 40, maxY: 20 },
+            },
+          ]
+        : [],
+      textBlocks: [],
+      imageBlocks: [],
+    });
+
+    const baseNb: Notebook = {
+      id: 'nb-delta-1',
+      title: 'Delta Book',
+      folderId: null,
+      tags: [],
+      coverColor: '#2563eb',
+      defaultTemplate: 'ruled',
+      defaultPageSize: 'a4',
+      starred: false,
+      createdAt: 1000,
+      updatedAt: 2000,
+      pages: [makePage('p1'), makePage('p2')],
+    };
+
+    // Seed baseline (stores per-page hashes)
+    const seedFetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      if (method === 'MKCOL') return new Response(null, { status: 405 });
+      if (method === 'PROPFIND') {
+        return new Response(
+          `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"><d:response><d:href>/dav/InkFolio-delta-merge/nb-delta-1.inkfolio.json</d:href><d:propstat><d:prop><d:resourcetype/><d:getetag>"v1"</d:getetag></d:prop></d:propstat></d:response></d:multistatus>`,
+          { status: 207 }
+        );
+      }
+      return new Response(
+        JSON.stringify({ format: 'inkfolio-v1', exportedAt: 2000, notebook: baseNb, assets: [] }),
+        { status: 200, headers: { ETag: '"v1"' } }
+      );
+    }) as unknown as typeof fetch;
+    await syncAllWithWebDav(cfg, [baseNb], { fetchImpl: seedFetch });
+
+    // Local edits p1; remote edits p2
+    const localNb: Notebook = {
+      ...baseNb,
+      updatedAt: 3000,
+      pages: [makePage('p1', 'local-s1'), makePage('p2')],
+    };
+    const remoteNb: Notebook = {
+      ...baseNb,
+      updatedAt: 3500,
+      pages: [makePage('p1'), makePage('p2', 'remote-s2')],
+    };
+
+    let uploadedPayload: { notebook: Notebook } | null = null;
+    const mergeFetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      if (method === 'MKCOL') return new Response(null, { status: 405 });
+      if (method === 'PROPFIND') {
+        return new Response(
+          `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"><d:response><d:href>/dav/InkFolio-delta-merge/nb-delta-1.inkfolio.json</d:href><d:propstat><d:prop><d:resourcetype/><d:getetag>"v2"</d:getetag></d:prop></d:propstat></d:response></d:multistatus>`,
+          { status: 207 }
+        );
+      }
+      if (method === 'GET') {
+        return new Response(
+          JSON.stringify({ format: 'inkfolio-v1', exportedAt: 3500, notebook: remoteNb, assets: [] }),
+          { status: 200, headers: { ETag: '"v2"' } }
+        );
+      }
+      if (method === 'PUT') {
+        uploadedPayload = JSON.parse(String(init?.body)) as { notebook: Notebook };
+        return new Response(null, { status: 204, headers: { ETag: '"v3"' } });
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const r = await syncAllWithWebDav(cfg, [localNb], { fetchImpl: mergeFetch });
+    expect(r.uploaded).toBe(1);
+    expect(r.importedNotebooks.some((n) => n.id.startsWith('nb-conflict-'))).toBe(false);
+    const merged = r.importedNotebooks.find((n) => n.id === 'nb-delta-1')!;
+    expect(merged.pages[0].strokes.map((s) => s.id)).toEqual(['local-s1']);
+    expect(merged.pages[1].strokes.map((s) => s.id)).toEqual(['remote-s2']);
+    expect(uploadedPayload!.notebook.pages[0].strokes.map((s) => s.id)).toEqual(['local-s1']);
+    expect(uploadedPayload!.notebook.pages[1].strokes.map((s) => s.id)).toEqual(['remote-s2']);
+  });
 });

@@ -104,7 +104,7 @@ function NewNotebookModalContent() {
             >
               {(Object.keys(PAGE_DIMENSIONS) as PageSize[]).map((sz) => (
                 <option key={sz} value={sz}>
-                  {PAGE_DIMENSIONS[sz].label}
+                  {t(`pageSize.${sz}` as TranslationKey)}
                 </option>
               ))}
             </select>

@@ -1,5 +1,15 @@
 import type { Notebook } from '../types/note';
 import {
+  decryptJsonWithPassphrase,
+  encryptJsonWithPassphrase,
+  isEncryptedEnvelope,
+} from './e2ee';
+import {
+  computeNotebookMetadataHash,
+  computeNotebookPageHashes,
+  mergeNotebookPagesThreeWay,
+} from './pageDelta';
+import {
   areTombstoneMapsEqual,
   buildConflictCopy,
   cloudNotebookFileName,
@@ -22,6 +32,8 @@ export interface WebDavConfig {
   username: string;
   password: string;
   rememberPassword: boolean;
+  e2eePassphrase?: string;
+  rememberE2eePassphrase?: boolean;
   autoSync: boolean;
   autoSyncIntervalMin?: number;
 }
@@ -52,6 +64,8 @@ const TOMBSTONES_FILE_NAME = 'tombstones.json';
 interface WebDavNotebookSyncState {
   etag?: string;
   contentHash?: string;
+  pageHashes?: Record<string, string>;
+  metaHash?: string;
   fileName?: string;
 }
 
@@ -136,6 +150,11 @@ export function loadWebDavConfig(): WebDavConfig {
       username: typeof parsed.username === 'string' ? parsed.username : '',
       password: parsed.rememberPassword && typeof parsed.password === 'string' ? parsed.password : '',
       rememberPassword: Boolean(parsed.rememberPassword),
+      e2eePassphrase:
+        parsed.rememberE2eePassphrase && typeof parsed.e2eePassphrase === 'string'
+          ? parsed.e2eePassphrase
+          : '',
+      rememberE2eePassphrase: Boolean(parsed.rememberE2eePassphrase),
       autoSync: Boolean(parsed.autoSync),
       autoSyncIntervalMin: clampAutoSyncInterval(parsed.autoSyncIntervalMin),
     };
@@ -150,6 +169,7 @@ export function saveWebDavConfig(config: WebDavConfig): void {
     const toPersist: WebDavConfig = {
       ...config,
       password: config.rememberPassword ? config.password : '',
+      e2eePassphrase: config.rememberE2eePassphrase ? (config.e2eePassphrase ?? '') : '',
       autoSyncIntervalMin: clampAutoSyncInterval(config.autoSyncIntervalMin),
     };
     localStorage.setItem(WEBDAV_CONFIG_STORAGE_KEY, JSON.stringify(toPersist));
@@ -489,10 +509,14 @@ export async function uploadNotebookToWebDav(
   } else if (isStrongEtag(opts?.ifMatchEtag)) {
     extraHeaders['If-Match'] = opts!.ifMatchEtag!.trim();
   }
+  const rawBody = JSON.stringify(payloadToUpload);
+  const bodyToSend = config.e2eePassphrase?.trim()
+    ? JSON.stringify(await encryptJsonWithPassphrase(rawBody, config.e2eePassphrase))
+    : rawBody;
   const res = await fetchImpl(url, {
     method: 'PUT',
     headers: makeHeaders(config, extraHeaders),
-    body: JSON.stringify(payloadToUpload),
+    body: bodyToSend,
   });
   if (!res.ok) {
     throw new WebDavHttpError(
@@ -641,7 +665,23 @@ async function syncAllWithWebDavImpl(
     let pkg: unknown;
     try {
       const rawText = await res.text();
-      pkg = JSON.parse(rawText);
+      const parsed = JSON.parse(rawText) as unknown;
+      if (isEncryptedEnvelope(parsed)) {
+        const pass = config.e2eePassphrase?.trim() ?? '';
+        if (!pass) {
+          warnings.push(`"${fileName}" đã mã hóa E2EE nhưng chưa nhập mật khẩu — bỏ qua tải về.`);
+          return null;
+        }
+        try {
+          const decrypted = await decryptJsonWithPassphrase(parsed, pass);
+          pkg = JSON.parse(decrypted);
+        } catch {
+          warnings.push(`Không giải mã được "${fileName}" (sai mật khẩu E2EE hoặc dữ liệu lỗi).`);
+          return null;
+        }
+      } else {
+        pkg = parsed;
+      }
     } catch {
       warnings.push(`Bỏ qua tệp WebDAV hỏng hoặc không đúng định dạng JSON (${fileName}).`);
       return null;
@@ -684,6 +724,16 @@ async function syncAllWithWebDavImpl(
     return { notebook, hasMissingAssets: false };
   };
 
+  const recordSyncState = (nb: Notebook, fileName: string, etag?: string) => {
+    syncState[nb.id] = {
+      ...(etag ? { etag } : {}),
+      contentHash: computeNotebookContentHash(nb),
+      pageHashes: computeNotebookPageHashes(nb),
+      metaHash: computeNotebookMetadataHash(nb),
+      fileName,
+    };
+  };
+
   const preserveConflictAndPullRemote = async (
     local: Notebook,
     remotePkg: AnySerializedNotebookPackage,
@@ -695,11 +745,7 @@ async function syncAllWithWebDavImpl(
     const { notebook: restored, hasMissingAssets } = await restoreAnyPackage(remotePkg);
     importedById.set(restored.id, restored);
     if (!hasMissingAssets) {
-      syncState[restored.id] = {
-        ...(etag ? { etag } : {}),
-        contentHash: computeNotebookContentHash(restored),
-        fileName,
-      };
+      recordSyncState(restored, fileName, etag);
     } else {
       delete syncState[restored.id];
     }
@@ -768,11 +814,7 @@ async function syncAllWithWebDavImpl(
         );
         return;
       }
-      syncState[local.id] = {
-        ...(putResult.etag ? { etag: putResult.etag } : {}),
-        contentHash: localHash,
-        fileName,
-      };
+      recordSyncState(local, fileName, putResult.etag);
       if (putOpts?.legacyFileNameToDelete && putOpts.legacyFileNameToDelete !== fileName) {
         await deleteWebDavFile(config, putOpts.legacyFileNameToDelete, fetchImpl);
       }
@@ -851,11 +893,7 @@ async function syncAllWithWebDavImpl(
               const { notebook: restored, hasMissingAssets } = await restoreAnyPackage(fetchedRemote.pkg);
               importedById.set(restored.id, restored);
               if (!hasMissingAssets) {
-                syncState[restored.id] = {
-                  ...(fetchedRemote.etag ?? remote.etag ? { etag: fetchedRemote.etag ?? remote.etag } : {}),
-                  contentHash: computeNotebookContentHash(restored),
-                  fileName: targetFileName,
-                };
+                recordSyncState(restored, targetFileName, fetchedRemote.etag ?? remote.etag);
               } else {
                 delete syncState[restored.id];
               }
@@ -908,11 +946,7 @@ async function syncAllWithWebDavImpl(
         hasMissingAssets = res.hasMissingAssets;
       }
       if (!hasMissingAssets) {
-        syncState[local.id] = {
-          ...(effectiveEtag ? { etag: effectiveEtag } : {}),
-          contentHash: localHash,
-          fileName: targetFileName,
-        };
+        recordSyncState(local, targetFileName, effectiveEtag);
       } else {
         delete syncState[local.id];
       }
@@ -924,16 +958,37 @@ async function syncAllWithWebDavImpl(
       // True 3-way comparison by content hash (avoids false conflicts from weak or omitted PUT ETags)
       const remoteContentChanged = remoteHash !== prevState.contentHash;
       if (remoteContentChanged && localChangedSinceSync) {
+        const preservedRefs =
+          fetched.pkg.format === 'inkfolio-v2' && fetched.pkg.assetRefs.length > 0
+            ? new Map(fetched.pkg.assetRefs.map((r) => [r.id, r]))
+            : undefined;
+        if (prevState.pageHashes) {
+          const { notebook: restoredRemote } = await restoreAnyPackage(fetched.pkg);
+          const mergeRes = mergeNotebookPagesThreeWay(
+            local,
+            restoredRemote,
+            prevState.pageHashes,
+            prevState.metaHash
+          );
+          if (mergeRes.canAutoMerge) {
+            importedById.set(mergeRes.merged.id, mergeRes.merged);
+            await uploadWithPreconditionRecovery(
+              mergeRes.merged,
+              idFileName,
+              isLegacyRemote
+                ? { ifNoneMatch: true, legacyFileNameToDelete: remote.name, preservedRefs }
+                : { ifMatchEtag: effectiveEtag, preservedRefs }
+            );
+            downloaded++;
+            continue;
+          }
+        }
         await preserveConflictAndPullRemote(local, fetched.pkg, targetFileName, effectiveEtag);
       } else if (remoteContentChanged && !localChangedSinceSync) {
         const { notebook: restored, hasMissingAssets } = await restoreAnyPackage(fetched.pkg);
         importedById.set(restored.id, restored);
         if (!hasMissingAssets) {
-          syncState[restored.id] = {
-            ...(effectiveEtag ? { etag: effectiveEtag } : {}),
-            contentHash: remoteHash,
-            fileName: targetFileName,
-          };
+          recordSyncState(restored, targetFileName, effectiveEtag);
         } else {
           delete syncState[restored.id];
         }
@@ -995,11 +1050,7 @@ async function syncAllWithWebDavImpl(
       importedById.set(restored.id, restored);
       matchedRemoteIds.add(restored.id);
       if (!hasMissingAssets) {
-        syncState[restored.id] = {
-          ...(effectiveEtag ? { etag: effectiveEtag } : {}),
-          contentHash: remoteHash,
-          fileName: remote.name,
-        };
+        recordSyncState(restored, remote.name, effectiveEtag);
       }
       downloaded++;
     } else if (computeNotebookContentHash(existing) === remoteHash) {
@@ -1012,11 +1063,7 @@ async function syncAllWithWebDavImpl(
         await deleteWebDavFile(config, remote.name, fetchImpl);
       }
       if (!hasMissingAssets && !syncState[existing.id]) {
-        syncState[existing.id] = {
-          ...(effectiveEtag ? { etag: effectiveEtag } : {}),
-          contentHash: remoteHash,
-          fileName: cloudNotebookFileName(existing.id),
-        };
+        recordSyncState(existing, cloudNotebookFileName(existing.id), effectiveEtag);
       }
       skipped++;
     } else {

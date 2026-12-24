@@ -1,15 +1,16 @@
 export interface ColorSwatch {
   readonly name: string;
   readonly hex: string;
+  readonly labelKey?: string;
 }
 
 export const INK_SWATCHES: readonly ColorSwatch[] = [
-  { name: 'Đen than', hex: '#18181b' },
-  { name: 'Xanh Cobalt', hex: '#2563eb' },
-  { name: 'Đỏ son', hex: '#dc2626' },
-  { name: 'Xanh lá', hex: '#15803d' },
-  { name: 'Hổ phách', hex: '#d97706' },
-  { name: 'Tím mận', hex: '#7c3aed' },
+  { name: 'Charcoal', hex: '#18181b', labelKey: 'swatch.charcoal' },
+  { name: 'Cobalt Blue', hex: '#2563eb', labelKey: 'swatch.cobalt' },
+  { name: 'Crimson', hex: '#dc2626', labelKey: 'swatch.crimson' },
+  { name: 'Forest Green', hex: '#15803d', labelKey: 'swatch.forest' },
+  { name: 'Amber', hex: '#d97706', labelKey: 'swatch.amber' },
+  { name: 'Plum', hex: '#7c3aed', labelKey: 'swatch.plum' },
 ];
 
 /**
@@ -26,11 +27,11 @@ export const COLORBLIND_INK_SWATCHES: readonly ColorSwatch[] = [
 ];
 
 export const HIGHLIGHTER_SWATCHES: readonly ColorSwatch[] = [
-  { name: 'Vàng chanh', hex: '#fde047' },
-  { name: 'Bạc hà', hex: '#86efac' },
-  { name: 'Xanh trời', hex: '#7dd3fc' },
-  { name: 'Hồng phấn', hex: '#f9a8d4' },
-  { name: 'Cam nhạt', hex: '#fdba74' },
+  { name: 'Lemon Yellow', hex: '#fde047', labelKey: 'swatch.hlYellow' },
+  { name: 'Mint Green', hex: '#86efac', labelKey: 'swatch.hlMint' },
+  { name: 'Sky Blue', hex: '#7dd3fc', labelKey: 'swatch.hlSky' },
+  { name: 'Rose Pink', hex: '#f9a8d4', labelKey: 'swatch.hlPink' },
+  { name: 'Soft Orange', hex: '#fdba74', labelKey: 'swatch.hlPeach' },
 ];
 
 export const COLORBLIND_HIGHLIGHTER_SWATCHES: readonly ColorSwatch[] = [

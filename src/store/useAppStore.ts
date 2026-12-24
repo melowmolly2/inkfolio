@@ -4,19 +4,6 @@ import {
   findExactSpacingPreset,
   getSpacingForTemplate,
 } from '../engine/paperRenderer';
-import { importExcalidrawJson } from '../engine/formats/excalidraw';
-import { importGoodNotesBuffer } from '../engine/formats/goodnotes';
-import { importInkMLString } from '../engine/formats/inkml';
-import { importMarkdownString } from '../engine/formats/markdownImport';
-import {
-  importMsJournalInkBuffer,
-  importMsJournalInkFromTauriPath,
-} from '../engine/formats/msJournalInk';
-import { importNotabilityNoteBuffer } from '../engine/formats/notability';
-import { importObsidianCanvasJson } from '../engine/formats/obsidianCanvas';
-import { importSamsungNotesBuffer } from '../engine/formats/samsungNotes';
-import { importSvgString } from '../engine/formats/svgImport';
-import { importXoppBuffer } from '../engine/formats/xournalpp';
 import { wouldCreateFolderCycle } from '../engine/folders';
 import { createStampStrokes, type StampKind } from '../engine/stamps';
 import {
@@ -35,8 +22,18 @@ import {
   type Language,
   type TranslationKey,
 } from '../i18n/translations';
+import {
+  INFINITE_BOTTOM_MARGIN,
+  INFINITE_BOTTOM_PAD,
+  INFINITE_EDGE_MARGIN,
+  INFINITE_EXPAND_PAD,
+  INFINITE_MAX_HEIGHT,
+  INFINITE_MAX_WIDTH,
+  INFINITE_STEP,
+  computeInfiniteExpansion,
+  shiftPageContent,
+} from '../engine/infiniteCanvas';
 import { clampZoom } from '../engine/zoom';
-import { importPdfFile } from '../engine/pdfImport';
 import {
   deleteAssetsBatch,
   deleteFolderFromDB,
@@ -84,10 +81,25 @@ import type {
   RulerState,
   SelectionState,
   Stroke,
+  TapeBlock,
   TextBlock,
   ToolConfig,
 } from '../types/note';
 import { PAGE_DIMENSIONS } from '../types/note';
+import {
+  DEFAULT_PEN_PRESETS,
+  DEFAULT_RULER_STATE,
+  DEFAULT_TOOL_CONFIGS,
+  FOLDER_SYNC_DEBOUNCE_MS,
+  MAX_HISTORY,
+  clonePages,
+  collectNotebookAssetIds,
+  collectReferencedAssetIds,
+  computeUnionBBox,
+  fitImageDimensions,
+} from './storeHelpers';
+
+export { fitImageDimensions };
 
 interface HistoryStack {
   past: Page[][];
@@ -143,7 +155,9 @@ interface AppState {
   focusMode: boolean;
   alwaysOnTop: boolean;
   stylusDetected: boolean;
+  tapeColor: string;
   audioPlaybackTime: number | null;
+  audioSeekRequest: { pageId: string; timestamp: number; seq: number } | null;
 
   sidebarOpen: boolean;
   searchOpen: boolean;
@@ -189,7 +203,13 @@ interface AppState {
   toggleDarkMode: () => void;
   setFocusMode: (enabled: boolean) => void;
   toggleAlwaysOnTop: () => Promise<void>;
+  setTapeColor: (color: string) => void;
+  addTapeBlock: (pageId: string, block: Omit<TapeBlock, 'id'>) => string;
+  toggleTapeRevealed: (pageId: string, tapeId: string) => void;
+  setAllTapesRevealed: (pageId: string, revealed: boolean) => void;
+  deleteTapeBlock: (pageId: string, tapeId: string) => void;
   setAudioPlaybackTime: (ts: number | null) => void;
+  requestAudioSeek: (pageId: string, timestamp: number) => void;
   markStylusDetected: () => void;
 
   setSidebarOpen: (open: boolean) => void;
@@ -200,13 +220,29 @@ interface AppState {
   setPdfOutlineOpen: (open: boolean) => void;
   setWebdavModalOpen: (open: boolean) => void;
   setOcrModalOpen: (open: boolean) => void;
+  conflictModalNotebookId: string | null;
+  setConflictModalNotebookId: (id: string | null) => void;
+  resolveConflictNotebook: (
+    conflictId: string,
+    opts: {
+      mode: 'keep-original' | 'use-conflict' | 'keep-both' | 'merge';
+      targetNotebookId?: string;
+      mergedPages?: Page[];
+    }
+  ) => void;
 
   openTab: (notebookId: string) => void;
   closeTab: (notebookId: string) => void;
   openInSplitView: (notebookId: string | null) => void;
   swapSplitView: () => void;
   setSplitRatio: (ratio: number) => void;
-  setPageOcrText: (pageId: string, ocrText: string) => void;
+  setPageOcrText: (pageId: string, ocrText: string, ocrFingerprint?: string) => void;
+  setPageOcrIndex: (
+    notebookId: string,
+    pageId: string,
+    ocrText: string,
+    ocrFingerprint: string
+  ) => void;
   mergeSyncedNotebooks: (
     incoming: Notebook[],
     snapshotHashes?: Record<string, string>,
@@ -242,6 +278,7 @@ interface AppState {
   togglePageBookmark: (pageId: string) => void;
   setPageBookmarkTitle: (pageId: string, title: string) => void;
   expandInfinitePage: (pageId: string, minWidth: number, minHeight: number) => void;
+  expandInfinitePageBounds: (pageId: string, box: BBox) => { padLeft: number; padTop: number };
   addAudioRecording: (pageId: string, recording: AudioRecording) => void;
   deleteAudioRecording: (pageId: string, recordingId: string) => void;
   reorderPage: (pageId: string, toIndex: number) => void;
@@ -249,6 +286,7 @@ interface AppState {
   setPageLineSpacing: (pageId: string, lineSpacing: number, recordHistory?: boolean) => void;
 
   addStroke: (pageId: string, stroke: Stroke) => void;
+  addStrokes: (pageId: string, strokes: Stroke[]) => void;
   insertStamp: (pageId: string, kind: StampKind, cx?: number, cy?: number) => void;
   eraseStrokesByIds: (pageId: string, strokeIds: string[], recordHistory?: boolean) => void;
   eraseStrokesAtPoint: (
@@ -314,30 +352,6 @@ interface AppState {
   snapshotHistory: () => void;
 }
 
-const DEFAULT_TOOL_CONFIGS: Record<PenTool, ToolConfig> = {
-  ballpoint: { color: '#18181b', size: 3.2, opacity: 1 },
-  fountain: { color: '#2563eb', size: 4.8, opacity: 1 },
-  pencil: { color: '#18181b', size: 3.5, opacity: 0.9 },
-  highlighter: { color: '#fde047', size: 10, opacity: 0.42 },
-};
-
-const DEFAULT_PEN_PRESETS: PenPreset[] = [
-  { id: 'preset-black', name: 'Mực đen', tool: 'ballpoint', color: '#18181b', size: 3.2, opacity: 1 },
-  { id: 'preset-blue', name: 'Bút máy xanh', tool: 'fountain', color: '#2563eb', size: 4.5, opacity: 1 },
-  { id: 'preset-red', name: 'Sửa bài đỏ', tool: 'ballpoint', color: '#dc2626', size: 3.2, opacity: 1 },
-  { id: 'preset-hl', name: 'Dạ quang vàng', tool: 'highlighter', color: '#fde047', size: 12, opacity: 0.42 },
-];
-
-const DEFAULT_RULER_STATE: RulerState = {
-  visible: false,
-  x: 397,
-  y: 420,
-  angle: 0,
-  length: 460,
-};
-
-const MAX_HISTORY = 60;
-const FOLDER_SYNC_DEBOUNCE_MS = 10_000;
 const saveTimers = new Map<string, number>();
 const saveIdleHandles = new Map<string, number>();
 const folderSyncTimers = new Map<string, number>();
@@ -350,30 +364,8 @@ export function setPointerDrawingActive(active: boolean): void {
   pointerDrawingActive = active;
 }
 
-function collectNotebookAssetIds(nb: Notebook): string[] {
-  const ids: string[] = [];
-  for (const p of nb.pages) {
-    if (p.pdfAssetId) ids.push(p.pdfAssetId);
-    for (const ib of p.imageBlocks) {
-      ids.push(ib.assetId);
-    }
-    if (p.audioRecordings) {
-      for (const rec of p.audioRecordings) {
-        ids.push(rec.assetId);
-      }
-    }
-  }
-  return ids;
-}
-
-function collectReferencedAssetIds(notebooks: Notebook[]): Set<string> {
-  const refs = new Set<string>();
-  for (const nb of notebooks) {
-    for (const id of collectNotebookAssetIds(nb)) {
-      refs.add(id);
-    }
-  }
-  return refs;
+export function isPointerDrawingActive(): boolean {
+  return pointerDrawingActive;
 }
 
 export function flushPendingNotebookSaves(opts?: { includeFolderSync?: boolean }): void {
@@ -445,10 +437,6 @@ export function flushPendingNotebookSaves(opts?: { includeFolderSync?: boolean }
       }
     }
   }
-}
-
-function clonePages(pages: Page[]): Page[] {
-  return structuredClone(pages);
 }
 
 function scheduleNotebookSave(notebook: Notebook, getState: () => AppState, setState: (p: Partial<AppState>) => void) {
@@ -543,53 +531,6 @@ function scheduleNotebookSave(notebook: Notebook, getState: () => AppState, setS
   saveTimers.set(notebook.id, timer);
 }
 
-function computeUnionBBox(page: Page, strokeIds: string[], textIds: string[], imageIds: string[]): BBox {
-  const bbox: BBox = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
-  for (const s of page.strokes) {
-    if (!strokeIds.includes(s.id)) continue;
-    bbox.minX = Math.min(bbox.minX, s.bbox.minX);
-    bbox.minY = Math.min(bbox.minY, s.bbox.minY);
-    bbox.maxX = Math.max(bbox.maxX, s.bbox.maxX);
-    bbox.maxY = Math.max(bbox.maxY, s.bbox.maxY);
-  }
-  for (const tb of page.textBlocks) {
-    if (!textIds.includes(tb.id)) continue;
-    bbox.minX = Math.min(bbox.minX, tb.x);
-    bbox.minY = Math.min(bbox.minY, tb.y);
-    bbox.maxX = Math.max(bbox.maxX, tb.x + tb.width);
-    bbox.maxY = Math.max(bbox.maxY, tb.y + tb.height);
-  }
-  for (const ib of page.imageBlocks) {
-    if (!imageIds.includes(ib.id)) continue;
-    bbox.minX = Math.min(bbox.minX, ib.x);
-    bbox.minY = Math.min(bbox.minY, ib.y);
-    bbox.maxX = Math.max(bbox.maxX, ib.x + ib.width);
-    bbox.maxY = Math.max(bbox.maxY, ib.y + ib.height);
-  }
-  return bbox;
-}
-
-export function fitImageDimensions(
-  naturalWidth: number,
-  naturalHeight: number,
-  maxW = 360,
-  maxH = 480
-): { w: number; h: number } {
-  if (
-    !Number.isFinite(naturalWidth) ||
-    !Number.isFinite(naturalHeight) ||
-    naturalWidth <= 0 ||
-    naturalHeight <= 0
-  ) {
-    return { w: 280, h: 200 };
-  }
-  const scale = Math.min(1, maxW / naturalWidth, maxH / naturalHeight);
-  return {
-    w: Math.max(12, Math.round(naturalWidth * scale)),
-    h: Math.max(12, Math.round(naturalHeight * scale)),
-  };
-}
-
 let initInFlight: Promise<void> | null = null;
 
 export const useAppStore = create<AppState>((set, get) => {
@@ -671,7 +612,9 @@ export const useAppStore = create<AppState>((set, get) => {
     focusMode: false,
     alwaysOnTop: false,
     stylusDetected: false,
+    tapeColor: '#f59e0b',
     audioPlaybackTime: null,
+    audioSeekRequest: null,
 
     sidebarOpen: typeof window !== 'undefined' ? window.innerWidth >= 1024 : true,
     searchOpen: false,
@@ -681,6 +624,7 @@ export const useAppStore = create<AppState>((set, get) => {
     pdfOutlineOpen: false,
     webdavModalOpen: false,
     ocrModalOpen: false,
+    conflictModalNotebookId: null,
 
     selection: null,
     clipboard: null,
@@ -754,11 +698,19 @@ export const useAppStore = create<AppState>((set, get) => {
         getLocalServerSyncStatus(),
       ]);
 
+      const language: Language = isSupportedLanguage(savedLanguage)
+        ? savedLanguage
+        : detectInitialLanguage();
+      if (typeof document !== 'undefined') {
+        document.documentElement.lang = getLocaleCode(language);
+        document.title = translate(language, 'app.docTitle');
+      }
+
       let folders = savedFolders;
       let notebooks = savedNotebooks;
 
       if (notebooks.length === 0) {
-        const seed = createSeedData();
+        const seed = createSeedData(language);
         folders = seed.folders;
         notebooks = seed.notebooks;
         await Promise.all([
@@ -792,12 +744,6 @@ export const useAppStore = create<AppState>((set, get) => {
         ? resolveSystemTheme()
         : (savedTheme ?? (savedDark ? 'dark' : 'light'));
       const dark = applyThemeDom(themeId);
-      const language: Language = isSupportedLanguage(savedLanguage)
-        ? savedLanguage
-        : detectInitialLanguage();
-      if (typeof document !== 'undefined') {
-        document.documentElement.lang = getLocaleCode(language);
-      }
 
       const validTools: ActiveTool[] = [
         'ballpoint',
@@ -851,6 +797,9 @@ export const useAppStore = create<AppState>((set, get) => {
 
       if (typeof indexedDB !== 'undefined') {
         void pruneOrphanAssets(collectReferencedAssetIds(notebooks));
+      }
+      if (typeof navigator !== 'undefined') {
+        void navigator.storage?.persist?.().catch(() => {});
       }
         } finally {
           initInFlight = null;
@@ -906,9 +855,16 @@ export const useAppStore = create<AppState>((set, get) => {
           ? state.activeTool
           : 'ballpoint';
       const cfg = state.toolConfigs[tool];
+      const lang = state.language;
       const nextPreset: PenPreset = {
         id: `preset-${crypto.randomUUID()}`,
-        name: name?.trim() || `${tool === 'highlighter' ? 'Dạ quang' : 'Bút'} ${state.penPresets.length + 1}`,
+        name:
+          name?.trim() ||
+          translate(
+            lang,
+            tool === 'highlighter' ? 'preset.customHighlighter' : 'preset.customPen',
+            { n: state.penPresets.length + 1 }
+          ),
         tool,
         color: cfg.color,
         size: cfg.size,
@@ -917,7 +873,7 @@ export const useAppStore = create<AppState>((set, get) => {
       const updated = [...state.penPresets, nextPreset].slice(-8);
       set({ penPresets: updated });
       void setMeta('penPresets', updated);
-      get().showToast(`Đã lưu mẫu bút "${nextPreset.name}"`);
+      get().showToast(translate(lang, 'toast.presetSaved', { name: nextPreset.name }));
     },
 
     deletePenPreset: (id) => {
@@ -954,7 +910,9 @@ export const useAppStore = create<AppState>((set, get) => {
       const next = !get().palmRejection;
       set({ palmRejection: next });
       void setMeta('palmRejection', next);
-      get().showToast(next ? 'Đã bật Chống tỳ tay (ngón tay chỉ cuộn)' : 'Đã tắt Chống tỳ tay');
+      get().showToast(
+        translate(get().language, next ? 'toast.palmRejectionOn' : 'toast.palmRejectionOff')
+      );
     },
 
     togglePressureEnabled: () => {
@@ -962,7 +920,7 @@ export const useAppStore = create<AppState>((set, get) => {
       set({ pressureEnabled: next });
       void setMeta('pressureEnabled', next);
       get().showToast(
-        next ? 'Đã bật cảm ứng lực nhấn bút' : 'Đã tắt lực nhấn (nét đều mượt)'
+        translate(get().language, next ? 'toast.pressureOn' : 'toast.pressureOff')
       );
     },
 
@@ -1043,6 +1001,7 @@ export const useAppStore = create<AppState>((set, get) => {
       }
       if (typeof document !== 'undefined') {
         document.documentElement.lang = getLocaleCode(language);
+        document.title = translate(language, 'app.docTitle');
       }
       void setMeta('language', language);
     },
@@ -1060,20 +1019,73 @@ export const useAppStore = create<AppState>((set, get) => {
         typeof window !== 'undefined' &&
         ('__TAURI_INTERNALS__' in window || '__TAURI__' in window);
       if (!isTauri) {
-        get().showToast('Ghim cửa sổ nổi chỉ khả dụng trên ứng dụng Desktop (Tauri)');
+        get().showToast(translate(get().language, 'toast.pinDesktopOnly'));
         return;
       }
       try {
         const { getCurrentWindow } = await import('@tauri-apps/api/window');
         await getCurrentWindow().setAlwaysOnTop(next);
         set({ alwaysOnTop: next });
-        get().showToast(next ? 'Đã ghim cửa sổ luôn nổi trên cùng' : 'Đã bỏ ghim cửa sổ');
+        get().showToast(translate(get().language, next ? 'toast.pinOn' : 'toast.pinOff'));
       } catch {
-        get().showToast('Không thể thay đổi trạng thái ghim cửa sổ');
+        get().showToast(translate(get().language, 'toast.pinError'));
       }
     },
 
+    setTapeColor: (color) => set({ tapeColor: color }),
+    addTapeBlock: (pageId, block) => {
+      const id = `tape-${crypto.randomUUID()}`;
+      mutateActiveNotebookPages((pages) =>
+        pages.map((p) =>
+          p.id === pageId ? { ...p, tapeBlocks: [...(p.tapeBlocks ?? []), { ...block, id }] } : p
+        )
+      );
+      return id;
+    },
+    toggleTapeRevealed: (pageId, tapeId) => {
+      mutateActiveNotebookPages(
+        (pages) =>
+          pages.map((p) =>
+            p.id === pageId
+              ? {
+                  ...p,
+                  tapeBlocks: (p.tapeBlocks ?? []).map((tb) =>
+                    tb.id === tapeId ? { ...tb, revealed: !tb.revealed } : tb
+                  ),
+                }
+              : p
+          ),
+        false
+      );
+    },
+    setAllTapesRevealed: (pageId, revealed) => {
+      mutateActiveNotebookPages(
+        (pages) =>
+          pages.map((p) =>
+            p.id === pageId && (p.tapeBlocks?.length ?? 0) > 0
+              ? {
+                  ...p,
+                  tapeBlocks: (p.tapeBlocks ?? []).map((tb) => ({ ...tb, revealed })),
+                }
+              : p
+          ),
+        false
+      );
+    },
+    deleteTapeBlock: (pageId, tapeId) => {
+      mutateActiveNotebookPages((pages) =>
+        pages.map((p) =>
+          p.id === pageId
+            ? { ...p, tapeBlocks: (p.tapeBlocks ?? []).filter((tb) => tb.id !== tapeId) }
+            : p
+        )
+      );
+    },
     setAudioPlaybackTime: (ts) => set({ audioPlaybackTime: ts }),
+    requestAudioSeek: (pageId, timestamp) =>
+      set((s) => ({
+        audioSeekRequest: { pageId, timestamp, seq: (s.audioSeekRequest?.seq ?? 0) + 1 },
+      })),
 
     markStylusDetected: () => {
       if (!get().stylusDetected) {
@@ -1089,6 +1101,105 @@ export const useAppStore = create<AppState>((set, get) => {
     setPdfOutlineOpen: (open) => set({ pdfOutlineOpen: open }),
     setWebdavModalOpen: (open) => set({ webdavModalOpen: open }),
     setOcrModalOpen: (open) => set({ ocrModalOpen: open }),
+    setConflictModalNotebookId: (id) => set({ conflictModalNotebookId: id }),
+
+    resolveConflictNotebook: (conflictId, opts) => {
+      const state = get();
+      const conflictNb = state.notebooks.find((n) => n.id === conflictId);
+      if (!conflictNb) {
+        set({ conflictModalNotebookId: null });
+        return;
+      }
+
+      const lang = state.language;
+      if (opts.mode === 'keep-both') {
+        const cleanTitle = conflictNb.title
+          .replace(/\s*\((?:WebDAV conflict|GitHub conflict|Deleted remotely|Conflict)[^)]*\)\s*$/i, '')
+          .trim();
+        const standalone: Notebook = {
+          ...conflictNb,
+          id: `nb-${crypto.randomUUID()}`,
+          title: cleanTitle ? `${cleanTitle} (Copy)` : conflictNb.title,
+          updatedAt: Date.now(),
+        };
+        delete standalone.conflictOfNotebookId;
+        clearNotebookTombstone(standalone.id);
+        recordNotebookTombstone(conflictId);
+        void deleteNotebookFromDB(conflictId);
+        void saveNotebook(standalone);
+        scheduleNotebookSave(standalone, get, set);
+        set((s) => ({
+          notebooks: s.notebooks.map((n) => (n.id === conflictId ? standalone : n)),
+          openTabIds: s.openTabIds.map((id) => (id === conflictId ? standalone.id : id)),
+          activeNotebookId:
+            s.activeNotebookId === conflictId ? standalone.id : s.activeNotebookId,
+          conflictModalNotebookId: null,
+        }));
+        get().showToast(translate(lang, 'conflict.resolvedToast', { title: standalone.title }));
+        return;
+      }
+
+      const targetId = opts.targetNotebookId ?? conflictNb.conflictOfNotebookId;
+      const targetNb = targetId ? state.notebooks.find((n) => n.id === targetId) : undefined;
+
+      if (opts.mode === 'keep-original' || !targetNb) {
+        get().deleteNotebook(conflictId);
+        if (targetNb) {
+          get().selectNotebook(targetNb.id);
+        }
+        set({ conflictModalNotebookId: null });
+        get().showToast(
+          translate(lang, 'conflict.resolvedToast', { title: targetNb?.title ?? conflictNb.title })
+        );
+        return;
+      }
+
+      const nextPages =
+        opts.mode === 'use-conflict'
+          ? clonePages(conflictNb.pages)
+          : clonePages(opts.mergedPages ?? targetNb.pages);
+
+      const updatedTarget: Notebook = {
+        ...targetNb,
+        pages: nextPages.length > 0 ? nextPages : targetNb.pages,
+        updatedAt: Date.now(),
+      };
+      delete updatedTarget.conflictOfNotebookId;
+
+      const prevStack = state.historyByNotebook[targetNb.id] ?? { past: [], future: [] };
+      const nextHistory = {
+        ...state.historyByNotebook,
+        [targetNb.id]: {
+          past: [...prevStack.past, targetNb.pages].slice(-MAX_HISTORY),
+          future: [],
+        },
+      };
+      delete nextHistory[conflictId];
+
+      recordNotebookTombstone(conflictId);
+      void deleteNotebookFromDB(conflictId);
+      scheduleNotebookSave(updatedTarget, get, set);
+
+      set((s) => {
+        const remaining = s.notebooks
+          .filter((n) => n.id !== conflictId)
+          .map((n) => (n.id === targetNb.id ? updatedTarget : n));
+        const nextTabs = s.openTabIds.filter((id) => id !== conflictId);
+        const finalTabs = nextTabs.includes(targetNb.id) ? nextTabs : [...nextTabs, targetNb.id];
+        return {
+          notebooks: remaining,
+          openTabIds: finalTabs,
+          activeNotebookId: targetNb.id,
+          activePageId: updatedTarget.pages[0]?.id ?? null,
+          splitNotebookId: s.splitNotebookId === conflictId ? null : s.splitNotebookId,
+          historyByNotebook: nextHistory,
+          conflictModalNotebookId: null,
+          selection: null,
+        };
+      });
+      void setMeta('activeNotebookId', targetNb.id);
+      get().showToast(translate(lang, 'conflict.resolvedToast', { title: updatedTarget.title }));
+    },
 
     openTab: (notebookId) => {
       const nb = get().notebooks.find((n) => n.id === notebookId);
@@ -1161,12 +1272,38 @@ export const useAppStore = create<AppState>((set, get) => {
       set({ splitRatio: clamped });
     },
 
-    setPageOcrText: (pageId, ocrText) => {
+    setPageOcrText: (pageId, ocrText, ocrFingerprint) => {
       mutateActiveNotebookPages(
         (pages) =>
-          pages.map((p) => (p.id === pageId ? { ...p, ocrText } : p)),
+          pages.map((p) =>
+            p.id === pageId
+              ? {
+                  ...p,
+                  ocrText,
+                  ...(ocrFingerprint !== undefined ? { ocrFingerprint } : {}),
+                }
+              : p
+          ),
         false
       );
+    },
+
+    setPageOcrIndex: (notebookId, pageId, ocrText, ocrFingerprint) => {
+      const target = get().notebooks.find((n) => n.id === notebookId);
+      if (!target) return;
+      const page = target.pages.find((p) => p.id === pageId);
+      if (!page) return;
+      if (page.ocrText === ocrText && page.ocrFingerprint === ocrFingerprint) return;
+      const updatedNb: Notebook = {
+        ...target,
+        pages: target.pages.map((p) =>
+          p.id === pageId ? { ...p, ocrText, ocrFingerprint } : p
+        ),
+      };
+      set((s) => ({
+        notebooks: s.notebooks.map((n) => (n.id === notebookId ? updatedNb : n)),
+      }));
+      scheduleNotebookSave(updatedNb, get, set);
     },
 
     mergeSyncedNotebooks: (incoming, snapshotHashes, deletedIds) => {
@@ -1292,7 +1429,7 @@ export const useAppStore = create<AppState>((set, get) => {
       };
       const nb: Notebook = {
         id: `nb-${crypto.randomUUID()}`,
-        title: title.trim() || 'Sổ tay chưa đặt tên',
+        title: title.trim() || translate(get().language, 'newNb.untitled'),
         folderId,
         tags: [],
         coverColor,
@@ -1313,7 +1450,7 @@ export const useAppStore = create<AppState>((set, get) => {
       }));
       scheduleNotebookSave(nb, get, set);
       void setMeta('activeNotebookId', nb.id);
-      get().showToast(`Đã tạo "${nb.title}"`);
+      get().showToast(translate(get().language, 'toast.notebookCreated', { title: nb.title }));
     },
 
     renameNotebook: (notebookId, title) => {
@@ -1564,7 +1701,7 @@ export const useAppStore = create<AppState>((set, get) => {
       }
       const newPageId = get().addPage(last.id, last.template);
       if (newPageId) {
-        get().showToast('Đã tự động thêm trang mới bên dưới');
+        get().showToast(translate(get().language, 'toast.autoPageAdded'));
       }
     },
 
@@ -1608,7 +1745,9 @@ export const useAppStore = create<AppState>((set, get) => {
           return { ...p, bookmarked: marked };
         })
       );
-      get().showToast(marked ? 'Đã đánh dấu trang quan trọng' : 'Đã bỏ đánh dấu trang');
+      get().showToast(
+        translate(get().language, marked ? 'toast.pageBookmarked' : 'toast.pageUnbookmarked')
+      );
     },
 
     setPageBookmarkTitle: (pageId, title) => {
@@ -1633,8 +1772,14 @@ export const useAppStore = create<AppState>((set, get) => {
           let changed = false;
           const next = pages.map((p) => {
             if (p.id !== pageId) return p;
-            const nextW = Math.min(8000, Math.max(p.width, Math.ceil(minWidth / 200) * 200));
-            const nextH = Math.min(12000, Math.max(p.height, Math.ceil(minHeight / 200) * 200));
+            const nextW = Math.min(
+              INFINITE_MAX_WIDTH,
+              Math.max(p.width, Math.ceil(minWidth / INFINITE_STEP) * INFINITE_STEP)
+            );
+            const nextH = Math.min(
+              INFINITE_MAX_HEIGHT,
+              Math.max(p.height, Math.ceil(minHeight / INFINITE_STEP) * INFINITE_STEP)
+            );
             if (nextW === p.width && nextH === p.height) return p;
             changed = true;
             return { ...p, width: nextW, height: nextH };
@@ -1645,6 +1790,44 @@ export const useAppStore = create<AppState>((set, get) => {
       );
     },
 
+    expandInfinitePageBounds: (pageId, box) => {
+      let result = { padLeft: 0, padTop: 0 };
+      mutateActiveNotebookPages(
+        (pages, nb) => {
+          if (nb.defaultPageSize !== 'infinite') return null;
+          let changed = false;
+          const next = pages.map((p) => {
+            if (p.id !== pageId) return p;
+            const exp = computeInfiniteExpansion(p.width, p.height, box);
+            if (!exp) return p;
+            changed = true;
+            result = { padLeft: exp.padLeft, padTop: exp.padTop };
+            const shifted = shiftPageContent(p, exp.padLeft, exp.padTop);
+            return { ...shifted, width: exp.nextWidth, height: exp.nextHeight };
+          });
+          return changed ? next : null;
+        },
+        false
+      );
+      if (result.padLeft > 0 || result.padTop > 0) {
+        const sel = get().selection;
+        if (sel && sel.pageId === pageId) {
+          set({
+            selection: {
+              ...sel,
+              bbox: {
+                minX: sel.bbox.minX + result.padLeft,
+                minY: sel.bbox.minY + result.padTop,
+                maxX: sel.bbox.maxX + result.padLeft,
+                maxY: sel.bbox.maxY + result.padTop,
+              },
+            },
+          });
+        }
+      }
+      return result;
+    },
+
     addAudioRecording: (pageId, recording) => {
       mutateActiveNotebookPages((pages) =>
         pages.map((p) =>
@@ -1653,7 +1836,7 @@ export const useAppStore = create<AppState>((set, get) => {
             : p
         )
       );
-      get().showToast(`Đã lưu bản ghi âm "${recording.name}"`);
+      get().showToast(translate(get().language, 'toast.audioSaved', { name: recording.name }));
     },
 
     deleteAudioRecording: (pageId, recordingId) => {
@@ -1668,7 +1851,7 @@ export const useAppStore = create<AppState>((set, get) => {
       );
       // Keep the IndexedDB audio blob intact while this deletion remains undoable;
       // unreferenced blobs are cleaned up by pruneOrphanAssets on next startup.
-      get().showToast('Đã xóa bản ghi âm');
+      get().showToast(translate(get().language, 'toast.audioDeleted'));
     },
 
     reorderPage: (pageId, toIndex) => {
@@ -1733,6 +1916,15 @@ export const useAppStore = create<AppState>((set, get) => {
       );
     },
 
+    addStrokes: (pageId, strokes) => {
+      if (strokes.length === 0) return;
+      mutateActiveNotebookPages((pages) =>
+        pages.map((p) =>
+          p.id === pageId ? { ...p, strokes: [...p.strokes, ...strokes] } : p
+        )
+      );
+    },
+
     insertStamp: (pageId, kind, cx, cy) => {
       const nb = get().notebooks.find((n) => n.id === get().activeNotebookId);
       const page = nb?.pages.find((p) => p.id === pageId);
@@ -1747,7 +1939,7 @@ export const useAppStore = create<AppState>((set, get) => {
       mutateActiveNotebookPages((pages) =>
         pages.map((p) => (p.id === pageId ? { ...p, strokes: [...p.strokes, ...strokes] } : p))
       );
-      get().showToast('Đã chèn mẫu trục / hình học');
+      get().showToast(translate(get().language, 'toast.stampInserted'));
     },
 
     eraseStrokesByIds: (pageId, strokeIds, recordHistory = true) => {
@@ -2138,7 +2330,7 @@ export const useAppStore = create<AppState>((set, get) => {
           .catch(() => {});
       }
 
-      get().showToast('Đã sao chép vùng chọn');
+      get().showToast(translate(get().language, 'toast.selectionCopied'));
     },
 
     pasteClipboard: (targetPageId, anchor) => {
@@ -2232,6 +2424,21 @@ export const useAppStore = create<AppState>((set, get) => {
             bbox: newBBox,
           },
         });
+        const pastedBox: BBox = newBBox;
+        const activeNb = get().notebooks.find((n) => n.id === get().activeNotebookId);
+        const pastedPage = activeNb?.pages.find((p) => p.id === pageId);
+        if (
+          activeNb?.defaultPageSize === 'infinite' &&
+          pastedPage &&
+          (pastedBox.maxX >= pastedPage.width - INFINITE_EDGE_MARGIN ||
+            pastedBox.maxY >= pastedPage.height - INFINITE_BOTTOM_MARGIN)
+        ) {
+          get().expandInfinitePage(
+            pageId,
+            pastedBox.maxX + INFINITE_EXPAND_PAD,
+            pastedBox.maxY + INFINITE_BOTTOM_PAD
+          );
+        }
       }
     },
 
@@ -2283,7 +2490,7 @@ export const useAppStore = create<AppState>((set, get) => {
           // Fallback silently when OS clipboard image write is restricted
         }
       }
-      get().showToast('Đã sao chép hình ảnh');
+      get().showToast(translate(get().language, 'toast.imageCopied'));
     },
 
     addSpaceAt: (pageId, splitY, deltaY = 120, opts) => {
@@ -2373,7 +2580,7 @@ export const useAppStore = create<AppState>((set, get) => {
       );
       set({ selection: null });
       if (!silent) {
-        get().showToast('Đã chèn khoảng trống');
+        get().showToast(translate(get().language, 'toast.spaceInserted'));
       }
     },
 
@@ -2478,7 +2685,7 @@ export const useAppStore = create<AppState>((set, get) => {
 
       if (createdPageId) {
         set({ selection: null });
-        get().showToast('Đã tách trang — nửa sau chuyển lên đầu trang mới');
+        get().showToast(translate(get().language, 'toast.pageSplit'));
       }
       return createdPageId;
     },
@@ -2486,11 +2693,13 @@ export const useAppStore = create<AppState>((set, get) => {
     clearPage: (pageId) => {
       mutateActiveNotebookPages((pages) =>
         pages.map((p) =>
-          p.id === pageId ? { ...p, strokes: [], textBlocks: [], imageBlocks: [] } : p
+          p.id === pageId
+            ? { ...p, strokes: [], textBlocks: [], imageBlocks: [], tapeBlocks: [] }
+            : p
         )
       );
       set((s) => ({ selection: s.selection?.pageId === pageId ? null : s.selection }));
-      get().showToast('Đã xóa toàn bộ nội dung trang (Ctrl+Z để hoàn tác)');
+      get().showToast(translate(get().language, 'toast.pageCleared'));
     },
 
     addTextBlock: (pageId, block) => {
@@ -2500,6 +2709,18 @@ export const useAppStore = create<AppState>((set, get) => {
           p.id === pageId ? { ...p, textBlocks: [...p.textBlocks, { ...block, id }] } : p
         )
       );
+      const nb = get().notebooks.find((n) => n.id === get().activeNotebookId);
+      const page = nb?.pages.find((p) => p.id === pageId);
+      if (nb?.defaultPageSize === 'infinite' && page) {
+        const right = block.x + block.width;
+        const bottom = block.y + block.height;
+        if (
+          right >= page.width - INFINITE_EDGE_MARGIN ||
+          bottom >= page.height - INFINITE_BOTTOM_MARGIN
+        ) {
+          get().expandInfinitePage(pageId, right + INFINITE_EXPAND_PAD, bottom + INFINITE_BOTTOM_PAD);
+        }
+      }
       return id;
     },
 
@@ -2516,6 +2737,30 @@ export const useAppStore = create<AppState>((set, get) => {
           ),
         recordHistory
       );
+      if (
+        patch.x !== undefined ||
+        patch.y !== undefined ||
+        patch.width !== undefined ||
+        patch.height !== undefined
+      ) {
+        const nb = get().notebooks.find((n) => n.id === get().activeNotebookId);
+        const page = nb?.pages.find((p) => p.id === pageId);
+        const updated = page?.textBlocks.find((tb) => tb.id === blockId);
+        if (nb?.defaultPageSize === 'infinite' && page && updated) {
+          const right = updated.x + updated.width;
+          const bottom = updated.y + updated.height;
+          if (
+            right >= page.width - INFINITE_EDGE_MARGIN ||
+            bottom >= page.height - INFINITE_BOTTOM_MARGIN
+          ) {
+            get().expandInfinitePage(
+              pageId,
+              right + INFINITE_EXPAND_PAD,
+              bottom + INFINITE_BOTTOM_PAD
+            );
+          }
+        }
+      }
     },
 
     deleteTextBlock: (pageId, blockId) => {
@@ -2577,7 +2822,19 @@ export const useAppStore = create<AppState>((set, get) => {
           },
         },
       });
-      get().showToast('Đã chèn hình ảnh vào trang');
+      const nb = get().notebooks.find((n) => n.id === get().activeNotebookId);
+      const page = nb?.pages.find((p) => p.id === pageId);
+      if (nb?.defaultPageSize === 'infinite' && page) {
+        const right = block.x + block.width;
+        const bottom = block.y + block.height;
+        if (
+          right >= page.width - INFINITE_EDGE_MARGIN ||
+          bottom >= page.height - INFINITE_BOTTOM_MARGIN
+        ) {
+          get().expandInfinitePage(pageId, right + INFINITE_EXPAND_PAD, bottom + INFINITE_BOTTOM_PAD);
+        }
+      }
+      get().showToast(translate(get().language, 'toast.imageInserted'));
     },
 
     updateImageBlock: (pageId, blockId, patch, recordHistory = true) => {
@@ -2595,6 +2852,30 @@ export const useAppStore = create<AppState>((set, get) => {
           ),
         recordHistory
       );
+      if (
+        patch.x !== undefined ||
+        patch.y !== undefined ||
+        patch.width !== undefined ||
+        patch.height !== undefined
+      ) {
+        const nb = get().notebooks.find((n) => n.id === get().activeNotebookId);
+        const page = nb?.pages.find((p) => p.id === pageId);
+        const updated = page?.imageBlocks.find((ib) => ib.id === blockId);
+        if (nb?.defaultPageSize === 'infinite' && page && updated) {
+          const right = updated.x + updated.width;
+          const bottom = updated.y + updated.height;
+          if (
+            right >= page.width - INFINITE_EDGE_MARGIN ||
+            bottom >= page.height - INFINITE_BOTTOM_MARGIN
+          ) {
+            get().expandInfinitePage(
+              pageId,
+              right + INFINITE_EXPAND_PAD,
+              bottom + INFINITE_BOTTOM_PAD
+            );
+          }
+        }
+      }
     },
 
     deleteImageBlock: (pageId, blockId) => {
@@ -2608,7 +2889,9 @@ export const useAppStore = create<AppState>((set, get) => {
     },
 
     importPdfIntoNewNotebook: async (file) => {
-      get().showToast('Đang đọc file PDF...');
+      const lang = get().language;
+      get().showToast(translate(lang, 'toast.pdfReading'));
+      const { importPdfFile } = await import('../engine/pdfImport');
       const { pages, title } = await importPdfFile(file);
       const now = Date.now();
       const nb: Notebook = {
@@ -2633,7 +2916,7 @@ export const useAppStore = create<AppState>((set, get) => {
       await saveNotebook(nb);
       scheduleNotebookSave(nb, get, set);
       await setMeta('activeNotebookId', nb.id);
-      get().showToast(`Đã nhập ${pages.length} trang PDF`);
+      get().showToast(translate(get().language, 'toast.pdfImported', { count: pages.length }));
     },
 
     appendPdfToCurrentNotebook: async (file) => {
@@ -2641,11 +2924,13 @@ export const useAppStore = create<AppState>((set, get) => {
         await get().importPdfIntoNewNotebook(file);
         return;
       }
-      get().showToast('Đang chèn các trang PDF...');
+      const lang = get().language;
+      get().showToast(translate(lang, 'toast.pdfAppending'));
+      const { importPdfFile } = await import('../engine/pdfImport');
       const { pages } = await importPdfFile(file);
       mutateActiveNotebookPages((existing) => [...existing, ...pages]);
       if (pages[0]) set({ activePageId: pages[0].id });
-      get().showToast(`Đã chèn ${pages.length} trang PDF vào sổ hiện tại`);
+      get().showToast(translate(get().language, 'toast.pdfAppended', { count: pages.length }));
     },
 
     importJsonBackup: async (file) => {
@@ -2668,7 +2953,7 @@ export const useAppStore = create<AppState>((set, get) => {
       });
       await saveNotebook(nb);
       scheduleNotebookSave(nb, get, set);
-      get().showToast(`Đã nhập sổ tay "${nb.title}"`);
+      get().showToast(translate(get().language, 'toast.notebookImported', { title: nb.title }));
     },
 
     importExternalFile: async (file) => {
@@ -2699,91 +2984,169 @@ export const useAppStore = create<AppState>((set, get) => {
 
       if (lower.endsWith('.ink')) {
         if (file.size > 150 * 1024 * 1024) {
-          throw new Error(
-            'Tệp .ink vượt quá 150 MB trên trình duyệt — vui lòng mở bằng bản Desktop InkFolio (.exe) để đọc SQLite native.'
-          );
+          throw new Error(translate(get().language, 'toast.inkTooLargeWeb'));
         }
-        get().showToast(`Đang đọc sổ MS Journal "${file.name}"...`);
+        get().showToast(
+          translate(get().language, 'toast.importingFormat', { format: 'MS Journal', name: file.name })
+        );
         const buf = new Uint8Array(await file.arrayBuffer());
+        const { importMsJournalInkBuffer } = await import('../engine/formats/msJournalInk');
         const nb = await importMsJournalInkBuffer(buf, file.name);
         await addOrFocusNotebook(nb);
         const totalStrokes = nb.pages.reduce((acc, p) => acc + p.strokes.length, 0);
-        get().showToast(`Đã nhập "${nb.title}" (${nb.pages.length} trang, ${totalStrokes} nét)`);
+        get().showToast(
+          translate(get().language, 'toast.importedFormatPagesStrokes', {
+            format: 'MS Journal',
+            title: nb.title,
+            pages: nb.pages.length,
+            strokes: totalStrokes,
+          })
+        );
         return;
       }
 
       if (lower.endsWith('.xopp') || lower.endsWith('.xoj')) {
         const buf = new Uint8Array(await file.arrayBuffer());
+        const { importXoppBuffer } = await import('../engine/formats/xournalpp');
         const nb = await importXoppBuffer(buf, file.name);
         await addOrFocusNotebook(nb);
-        get().showToast(`Đã nhập Xournal++ "${nb.title}" (${nb.pages.length} trang)`);
+        get().showToast(
+          translate(get().language, 'toast.importedFormatPages', {
+            format: 'Xournal++',
+            title: nb.title,
+            pages: nb.pages.length,
+          })
+        );
         return;
       }
 
       if (lower.endsWith('.excalidraw')) {
+        const { importExcalidrawJson } = await import('../engine/formats/excalidraw');
         const nb = importExcalidrawJson(await file.text(), file.name);
         await addOrFocusNotebook(nb);
-        get().showToast(`Đã nhập Excalidraw "${nb.title}"`);
+        get().showToast(
+          translate(get().language, 'toast.importedFormatTitle', {
+            format: 'Excalidraw',
+            title: nb.title,
+          })
+        );
         return;
       }
 
       if (lower.endsWith('.inkml')) {
+        const { importInkMLString } = await import('../engine/formats/inkml');
         const nb = importInkMLString(await file.text(), file.name);
         await addOrFocusNotebook(nb);
-        get().showToast(`Đã nhập InkML "${nb.title}"`);
+        get().showToast(
+          translate(get().language, 'toast.importedFormatTitle', {
+            format: 'InkML',
+            title: nb.title,
+          })
+        );
         return;
       }
 
       if (lower.endsWith('.note')) {
-        get().showToast(`Đang đọc sổ Notability "${file.name}"...`);
+        get().showToast(
+          translate(get().language, 'toast.importingFormat', { format: 'Notability', name: file.name })
+        );
         const buf = new Uint8Array(await file.arrayBuffer());
+        const { importNotabilityNoteBuffer } = await import('../engine/formats/notability');
         const nb = importNotabilityNoteBuffer(buf, file.name);
         await addOrFocusNotebook(nb);
         const totalStrokes = nb.pages.reduce((acc, p) => acc + p.strokes.length, 0);
-        get().showToast(`Đã nhập Notability "${nb.title}" (${nb.pages.length} trang, ${totalStrokes} nét)`);
+        get().showToast(
+          translate(get().language, 'toast.importedFormatPagesStrokes', {
+            format: 'Notability',
+            title: nb.title,
+            pages: nb.pages.length,
+            strokes: totalStrokes,
+          })
+        );
         return;
       }
 
       if (lower.endsWith('.goodnotes')) {
-        get().showToast(`Đang đọc sổ GoodNotes "${file.name}"...`);
+        get().showToast(
+          translate(get().language, 'toast.importingFormat', { format: 'GoodNotes', name: file.name })
+        );
         const buf = new Uint8Array(await file.arrayBuffer());
+        const { importGoodNotesBuffer } = await import('../engine/formats/goodnotes');
         const nb = importGoodNotesBuffer(buf, file.name);
         await addOrFocusNotebook(nb);
         const totalStrokes = nb.pages.reduce((acc, p) => acc + p.strokes.length, 0);
-        get().showToast(`Đã nhập GoodNotes "${nb.title}" (${nb.pages.length} trang, ${totalStrokes} nét)`);
+        get().showToast(
+          translate(get().language, 'toast.importedFormatPagesStrokes', {
+            format: 'GoodNotes',
+            title: nb.title,
+            pages: nb.pages.length,
+            strokes: totalStrokes,
+          })
+        );
         return;
       }
 
       if (lower.endsWith('.sdocx')) {
-        get().showToast(`Đang đọc Samsung Notes "${file.name}"...`);
+        get().showToast(
+          translate(get().language, 'toast.importingFormat', { format: 'Samsung Notes', name: file.name })
+        );
         const buf = new Uint8Array(await file.arrayBuffer());
+        const { importSamsungNotesBuffer } = await import('../engine/formats/samsungNotes');
         const nb = importSamsungNotesBuffer(buf, file.name);
         await addOrFocusNotebook(nb);
         const totalStrokes = nb.pages.reduce((acc, p) => acc + p.strokes.length, 0);
-        get().showToast(`Đã nhập Samsung Notes "${nb.title}" (${nb.pages.length} trang, ${totalStrokes} nét)`);
+        get().showToast(
+          translate(get().language, 'toast.importedFormatPagesStrokes', {
+            format: 'Samsung Notes',
+            title: nb.title,
+            pages: nb.pages.length,
+            strokes: totalStrokes,
+          })
+        );
         return;
       }
 
       if (lower.endsWith('.canvas')) {
+        const { importObsidianCanvasJson } = await import('../engine/formats/obsidianCanvas');
         const nb = importObsidianCanvasJson(await file.text(), file.name);
         await addOrFocusNotebook(nb);
         const count = (nb.pages[0]?.textBlocks.length ?? 0) + (nb.pages[0]?.strokes.length ?? 0);
-        get().showToast(`Đã nhập Obsidian Canvas "${nb.title}" (${count} thành phần)`);
+        get().showToast(
+          translate(get().language, 'toast.importedFormatItems', {
+            format: 'Obsidian Canvas',
+            title: nb.title,
+            count,
+          })
+        );
         return;
       }
 
       if (lower.endsWith('.svg')) {
+        const { importSvgString } = await import('../engine/formats/svgImport');
         const nb = importSvgString(await file.text(), file.name);
         await addOrFocusNotebook(nb);
         const totalStrokes = nb.pages.reduce((acc, p) => acc + p.strokes.length, 0);
-        get().showToast(`Đã nhập SVG "${nb.title}" (${totalStrokes} nét vector)`);
+        get().showToast(
+          translate(get().language, 'toast.importedFormatVector', {
+            format: 'SVG',
+            title: nb.title,
+            count: totalStrokes,
+          })
+        );
         return;
       }
 
       if (lower.endsWith('.md') || lower.endsWith('.markdown')) {
+        const { importMarkdownString } = await import('../engine/formats/markdownImport');
         const nb = importMarkdownString(await file.text(), file.name);
         await addOrFocusNotebook(nb);
-        get().showToast(`Đã nhập Markdown "${nb.title}" (${nb.pages.length} trang)`);
+        get().showToast(
+          translate(get().language, 'toast.importedFormatPages', {
+            format: 'Markdown',
+            title: nb.title,
+            pages: nb.pages.length,
+          })
+        );
         return;
       }
 
@@ -2792,9 +3155,15 @@ export const useAppStore = create<AppState>((set, get) => {
         try {
           const obj = JSON.parse(text) as { type?: string };
           if (obj.type === 'excalidraw') {
+            const { importExcalidrawJson } = await import('../engine/formats/excalidraw');
             const nb = importExcalidrawJson(text, file.name);
             await addOrFocusNotebook(nb);
-            get().showToast(`Đã nhập Excalidraw "${nb.title}"`);
+            get().showToast(
+              translate(get().language, 'toast.importedFormatTitle', {
+                format: 'Excalidraw',
+                title: nb.title,
+              })
+            );
             return;
           }
         } catch {
@@ -2804,7 +3173,7 @@ export const useAppStore = create<AppState>((set, get) => {
         return;
       }
 
-      get().showToast(`Định dạng tệp "${file.name}" chưa được hỗ trợ`);
+      get().showToast(translate(get().language, 'toast.unsupportedFormat', { name: file.name }));
     },
 
     importExternalFiles: async (files) => {
@@ -2813,7 +3182,12 @@ export const useAppStore = create<AppState>((set, get) => {
         try {
           await get().importExternalFile(files[0]);
         } catch (err) {
-          get().showToast(`Lỗi khi nhập "${files[0].name}": ${(err as Error).message}`);
+          get().showToast(
+            translate(get().language, 'toast.importError', {
+              name: files[0].name,
+              message: (err as Error).message,
+            })
+          );
         }
         return;
       }
@@ -2827,14 +3201,19 @@ export const useAppStore = create<AppState>((set, get) => {
           // Continue importing remaining files
         }
       }
-      get().showToast(`Đã nhập ${success}/${files.length} tệp sổ tay`);
+      get().showToast(
+        translate(get().language, 'toast.importBatchDone', { success, total: files.length })
+      );
     },
 
     importExternalPath: async (filePath) => {
       const name = filePath.split(/[/\\]/).pop() || 'so-tay';
       const lower = name.toLowerCase();
       if (lower.endsWith('.ink')) {
-        get().showToast(`Đang đọc native SQLite "${name}"...`);
+        get().showToast(
+          translate(get().language, 'toast.importingFormat', { format: 'SQLite', name })
+        );
+        const { importMsJournalInkFromTauriPath } = await import('../engine/formats/msJournalInk');
         const { notebook, omittedRasters } = await importMsJournalInkFromTauriPath(filePath);
         set((s) => ({
           notebooks: [notebook, ...s.notebooks],
@@ -2846,12 +3225,18 @@ export const useAppStore = create<AppState>((set, get) => {
         scheduleNotebookSave(notebook, get, set);
         await setMeta('activeNotebookId', notebook.id);
         const totalStrokes = notebook.pages.reduce((acc, p) => acc + p.strokes.length, 0);
+        const lang = get().language;
         const warn =
           omittedRasters > 0
-            ? ` (bỏ qua ${omittedRasters} ảnh nền để tiết kiệm RAM)`
+            ? translate(lang, 'toast.importedOmittedRasters', { count: omittedRasters })
             : '';
         get().showToast(
-          `Đã nhập "${notebook.title}" (${notebook.pages.length} trang, ${totalStrokes} nét)${warn}`
+          translate(lang, 'toast.importedFormatPagesStrokes', {
+            format: 'MS Journal',
+            title: notebook.title,
+            pages: notebook.pages.length,
+            strokes: totalStrokes,
+          }) + warn
         );
         return;
       }
@@ -2869,7 +3254,12 @@ export const useAppStore = create<AppState>((set, get) => {
           await get().importExternalPath(paths[0]);
         } catch (err) {
           const name = paths[0].split(/[/\\]/).pop() || paths[0];
-          get().showToast(`Lỗi khi nhập "${name}": ${(err as Error).message}`);
+          get().showToast(
+            translate(get().language, 'toast.importError', {
+              name,
+              message: (err as Error).message,
+            })
+          );
         }
         return;
       }
@@ -2882,7 +3272,9 @@ export const useAppStore = create<AppState>((set, get) => {
           // Continue remaining paths
         }
       }
-      get().showToast(`Đã nhập ${success}/${paths.length} tệp sổ tay`);
+      get().showToast(
+        translate(get().language, 'toast.importBatchDone', { success, total: paths.length })
+      );
     },
 
     connectLocalSyncFolder: async () => {
@@ -2921,14 +3313,12 @@ export const useAppStore = create<AppState>((set, get) => {
 
           set({ syncStatus: 'synced' });
           const folderName = picked.syncDir.split(/[\\/]/).filter(Boolean).pop() || picked.syncDir;
-          get().showToast(`Đã liên kết thư mục: ${folderName}`);
+          get().showToast(translate(get().language, 'toast.folderLinked', { name: folderName }));
           return;
         }
 
         if (!isDirectoryPickerSupported()) {
-          get().showToast(
-            'Trình duyệt không hỗ trợ chọn thư mục trực tiếp — hãy mở qua shortcut InkFolio hoặc dùng Xuất/Sao lưu JSON'
-          );
+          get().showToast(translate(get().language, 'toast.folderUnsupported'));
           return;
         }
 
@@ -2954,11 +3344,11 @@ export const useAppStore = create<AppState>((set, get) => {
           await syncNotebookToFolder(dir, active, get().folders);
         }
         set({ syncStatus: 'synced' });
-        get().showToast('Đã kết nối thư mục đồng bộ (.json + .md)');
+        get().showToast(translate(get().language, 'toast.folderConnected'));
       } catch (err) {
         if ((err as { name?: string })?.name === 'AbortError') return;
         set({ syncStatus: 'error' });
-        get().showToast('Không thể kết nối thư mục đồng bộ');
+        get().showToast(translate(get().language, 'toast.folderConnectError'));
       }
     },
 

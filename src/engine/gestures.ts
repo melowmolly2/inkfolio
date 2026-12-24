@@ -361,6 +361,47 @@ function countSharpCorners(
   return sharpCorners;
 }
 
+function doesCandidateCrossTargetInterior(
+  overlappingStrokes: Stroke[],
+  erasedSet: Set<string>,
+  meanX: number,
+  meanY: number,
+  ux: number,
+  uy: number,
+  candMinU: number,
+  candMaxU: number,
+  candMinV: number,
+  candMaxV: number,
+  invZoom: number
+): boolean {
+  const crossMargin = 4 * invZoom;
+  const uPad = 6 * invZoom;
+
+  for (const stroke of overlappingStrokes) {
+    if (!erasedSet.has(stroke.id)) continue;
+    const proj = getStrokeProjectedBounds(stroke, meanX, meanY, ux, uy);
+    const fullCenterV = (proj.minV + proj.maxV) * 0.5;
+    if (candMinV <= fullCenterV - crossMargin && candMaxV >= fullCenterV + crossMargin) {
+      return true;
+    }
+
+    if (!stroke.shape && stroke.points.length >= 2) {
+      for (const p of stroke.points) {
+        const dx = p.x - meanX;
+        const dy = p.y - meanY;
+        const u = dx * ux + dy * uy;
+        if (u >= candMinU - uPad && u <= candMaxU + uPad) {
+          const v = -dx * uy + dy * ux;
+          if (candMinV <= v - crossMargin && candMaxV >= v + crossMargin) {
+            return true;
+          }
+        }
+      }
+    }
+  }
+  return false;
+}
+
 function isFigureEightStroke(
   sharpCorners: number,
   first: StrokePoint,
@@ -377,6 +418,7 @@ function isFigureEightStroke(
   if (domRev < 3 || domRev > 4) return false;
   if (subRev < 2 || subRev > 4) return false;
   if (foldRatio < 2.0 || foldRatio > 4.6) return false;
+  if (majorAxis.span <= 1e-3 || minorAxis.span / majorAxis.span < 0.45) return false;
 
   const startEndDist = Math.hypot(last.x - first.x, last.y - first.y);
   if (startEndDist > Math.max(24 * invZoom, diag * 0.42)) return false;
@@ -402,13 +444,13 @@ export function isScratchOutGesture(
   const safeZoom = Number.isFinite(zoom) && zoom > 0 ? Math.max(0.25, Math.min(8, zoom)) : 1;
   const invZoom = 1 / safeZoom;
 
-  // Tilted pencil strokes (> 18 deg) are typically shading rather than scratch-out erasures
+  // Steeply tilted pencil strokes (> 28 deg) are typically shading rather than scratch-out erasures
   if (tool === 'pencil') {
     let tiltSum = 0;
     for (const p of candidatePoints) {
       tiltSum += Math.hypot(p.tiltX, p.tiltY);
     }
-    if (tiltSum / candidatePoints.length > 18) {
+    if (tiltSum / candidatePoints.length > 28) {
       return { triggered: false, erasedIds: [] };
     }
   }
@@ -421,6 +463,9 @@ export function isScratchOutGesture(
 
   for (let i = 0; i < candidatePoints.length; i++) {
     const p = candidatePoints[i];
+    if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) {
+      return { triggered: false, erasedIds: [] };
+    }
     if (p.x < minX) minX = p.x;
     if (p.y < minY) minY = p.y;
     if (p.x > maxX) maxX = p.x;
@@ -434,13 +479,18 @@ export function isScratchOutGesture(
   const h = maxY - minY;
   const diag = Math.hypot(w, h);
 
-  if (pathLen < 65 * invZoom || diag < 16 * invZoom) {
+  if (
+    !Number.isFinite(pathLen) ||
+    !Number.isFinite(diag) ||
+    pathLen < 65 * invZoom ||
+    diag < 16 * invZoom
+  ) {
     return { triggered: false, erasedIds: [] };
   }
 
   // Must fold or oscillate noticeably rather than being a straight/gentle line
   const foldRatio = pathLen / diag;
-  if (foldRatio < 1.15) {
+  if (!Number.isFinite(foldRatio) || foldRatio < 1.15) {
     return { triggered: false, erasedIds: [] };
   }
 
@@ -481,6 +531,7 @@ export function isScratchOutGesture(
   const minorAxis = analyzeAxis(minorProj, invZoom);
 
   const sharpCorners = countSharpCorners(simplified, 120, invZoom);
+  const zigZagCorners = countSharpCorners(simplified, 98, invZoom);
 
   if (
     isFigureEightStroke(
@@ -511,26 +562,20 @@ export function isScratchOutGesture(
     ? Math.min(majorAxis.reversals, minorAxis.reversals)
     : minorAxis.reversals;
 
-  // Short sharp vertical zig-zags (\/\/\/ across a short word < 140px) have majorAxis.reversals === 0
-  // but strong minorAxis reversals + sharp V-corners + high fold ratio (unlike smooth cursive "m" or looped "ao"/"oa").
-  // Kept separate from isClassicScribble so it must also satisfy span-coverage checks below.
-  const isShortSharpZigZag =
-    majorAxis.reversals <= 1 &&
-    foldRatio >= 1.75 &&
-    minorAxis.reversals >= 4 &&
-    minorAxis.span >= 20 * invZoom &&
-    sharpCorners >= 3;
-
   // Reject progressive 2D looped cursive pairs (e.g. "ao", "oa", "oo", "aa", "cao") or over-closed
   // ovals ("o", "a") that oscillate in both axes side-by-side instead of sweeping back-and-forth
   // across the full stroke span.
   const primaryWideSwings = allowAxisSwap
     ? Math.max(majorAxis.wideSwings, minorAxis.wideSwings)
     : majorAxis.wideSwings;
+  const minorToMajorRatio =
+    majorAxis.span > 1e-3 ? minorAxis.span / majorAxis.span : 1;
   const isSmoothLoopedHandwriting =
     secondaryReversals >= 2 &&
     ((sharpCorners <= 4 && primaryWideSwings < 3 && primaryReversals <= 6) ||
-      (sharpCorners <= 1 && primaryReversals <= 4));
+      (sharpCorners <= 1 &&
+        primaryReversals <= 4 &&
+        (primaryWideSwings < 3 || minorToMajorRatio >= 0.52)));
 
   // Require stronger evidence for 3-reversal strokes so looped single letters (a, d, g, o, 8)
   // written directly on top of existing strokes don't trigger accidental erasure
@@ -538,17 +583,42 @@ export function isScratchOutGesture(
     !isSmoothLoopedHandwriting &&
     foldRatio >= 2.0 &&
     (primaryReversals >= 4 ||
-      (primaryReversals === 3 && (sharpCorners >= 2 || secondaryReversals === 0)));
+      (primaryReversals === 3 &&
+        (sharpCorners >= 2 ||
+          secondaryReversals === 0 ||
+          (primaryWideSwings >= 3 && foldRatio >= 2.5))));
+
+  // Quick 3-pass Z-scratch (-> <- ->) directly across a target
+  const isQuickZScratch =
+    !isClassicScribble &&
+    !isSmoothLoopedHandwriting &&
+    primaryReversals === 2 &&
+    sharpCorners >= 2 &&
+    primaryWideSwings >= 2 &&
+    foldRatio >= 2.15;
+
+  // Short/medium sharp vertical zig-zags (\/\/\/ across a short word < 140px) have majorAxis.reversals <= 1
+  // but strong minorAxis reversals + V-corners + high fold ratio (unlike smooth cursive "m" or looped "ao"/"oa").
+  // Kept separate from isClassicScribble so it must also satisfy span-coverage & interior-crossing checks below.
+  const isShortSharpZigZag =
+    !isClassicScribble &&
+    !isQuickZScratch &&
+    majorAxis.reversals <= 1 &&
+    minorAxis.reversals >= 4 &&
+    minorAxis.span >= 18 * invZoom &&
+    ((foldRatio >= 1.75 && sharpCorners >= 3) ||
+      (foldRatio >= 1.55 && zigZagCorners >= 3 && majorAxis.span >= 65 * invZoom));
 
   const isCandidateLongWave =
     !isClassicScribble &&
+    !isQuickZScratch &&
     !isShortSharpZigZag &&
-    majorAxis.span >= 140 * invZoom &&
+    majorAxis.span >= 105 * invZoom &&
     minorAxis.span >= 22 * invZoom &&
     minorAxis.reversals >= 3 &&
     foldRatio >= 1.18;
 
-  if (!isClassicScribble && !isShortSharpZigZag && !isCandidateLongWave) {
+  if (!isClassicScribble && !isQuickZScratch && !isShortSharpZigZag && !isCandidateLongWave) {
     return { triggered: false, erasedIds: [] };
   }
 
@@ -622,55 +692,65 @@ export function isScratchOutGesture(
       : 0;
   const matchedRatio = matchedSamples / Math.max(1, hitSamples.length);
 
-  if (isClassicScribble) {
-    // Allow narrow enclosed characters ("1", "l", "I") centered inside a wider scribble
-    const hasCenteredEnclosedTarget =
-      Number.isFinite(minHitProj) &&
-      candMaxU - candMinU > 1e-3 &&
-      (() => {
-        const hitCenterNorm = ((minHitProj + maxHitProj) * 0.5 - candMinU) / (candMaxU - candMinU);
-        if (hitCenterNorm < 0.15 || hitCenterNorm > 0.85) return false;
-        const pad = 2 * invZoom;
-        const thinThresh = 6 * invZoom;
-        for (const stroke of overlappingStrokes) {
-          if (!erasedSet.has(stroke.id)) continue;
-          const tight = getTightStrokeBounds(stroke);
-          const sW = tight.maxX - tight.minX;
-          const sH = tight.maxY - tight.minY;
-          const interW = Math.max(0, Math.min(maxX + pad, tight.maxX) - Math.max(minX - pad, tight.minX));
-          const interH = Math.max(0, Math.min(maxY + pad, tight.maxY) - Math.max(minY - pad, tight.minY));
-          const covX = sW < thinThresh ? (interW > 0 ? 1 : 0) : interW / sW;
-          const covY = sH < thinThresh ? (interH > 0 ? 1 : 0) : interH / sH;
-          if (covX >= 0.8 && covY >= 0.5) return true;
-        }
-        return false;
-      })();
+  const hasCenteredEnclosedTarget =
+    (isClassicScribble || isQuickZScratch) &&
+    Number.isFinite(minHitProj) &&
+    candMaxU - candMinU > 1e-3 &&
+    (() => {
+      const hitCenterNorm = ((minHitProj + maxHitProj) * 0.5 - candMinU) / (candMaxU - candMinU);
+      if (hitCenterNorm < 0.15 || hitCenterNorm > 0.85) return false;
+      const pad = 2 * invZoom;
+      const thinThresh = 6 * invZoom;
+      for (const stroke of overlappingStrokes) {
+        if (!erasedSet.has(stroke.id)) continue;
+        const tight = getTightStrokeBounds(stroke);
+        const sW = tight.maxX - tight.minX;
+        const sH = tight.maxY - tight.minY;
+        const interW = Math.max(0, Math.min(maxX + pad, tight.maxX) - Math.max(minX - pad, tight.minX));
+        const interH = Math.max(0, Math.min(maxY + pad, tight.maxY) - Math.max(minY - pad, tight.minY));
+        const covX = sW < thinThresh ? (interW > 0 ? 1 : 0) : interW / sW;
+        const covY = sH < thinThresh ? (interH > 0 ? 1 : 0) : interH / sH;
+        if (covX >= 0.8 && covY >= 0.5) return true;
+      }
+      return false;
+    })();
 
+  const crossesTargetInterior =
+    !isClassicScribble &&
+    doesCandidateCrossTargetInterior(
+      overlappingStrokes,
+      erasedSet,
+      meanX,
+      meanY,
+      ux,
+      uy,
+      candMinU,
+      candMaxU,
+      candMinV,
+      candMaxV,
+      invZoom
+    );
+
+  if (isClassicScribble) {
     // Reject edge-grazes (e.g. a looped letter/word whose start or tail barely brushes a neighbor)
     if (hitSpanRatio < 0.25 && matchedRatio < 0.2 && !hasCenteredEnclosedTarget) {
       return { triggered: false, erasedIds: [] };
     }
+  } else if (isQuickZScratch) {
+    // Quick 3-pass Z-scratch must cut solidly across the target's interior or enclose a narrow character
+    const confirmedZ =
+      (crossesTargetInterior && hitSpanRatio >= 0.45 && matchedRatio >= 0.25 && matchedSamples >= 4) ||
+      (hasCenteredEnclosedTarget && matchedSamples >= 3);
+    if (!confirmedZ) {
+      return { triggered: false, erasedIds: [] };
+    }
   } else if (isShortSharpZigZag) {
-    // A real short zig-zag scratch-out (\/\/\/) cuts across the middle of the target,
+    // A real short/medium zig-zag scratch-out (\/\/\/) cuts across the middle of the target,
     // unlike pointy handwriting letters (m, w, M, W, nh) grazing one side of a neighbor.
-    if (hitSpanRatio < 0.4 || matchedSamples < 4) {
+    if (!crossesTargetInterior || hitSpanRatio < 0.4 || matchedSamples < 4) {
       return { triggered: false, erasedIds: [] };
     }
   } else {
-    // Verify the wave actually crosses through the target(s) along minorAxis rather than
-    // merely brushing one side (e.g. writing on top of an underline or drawing wavy ~~~ below text).
-    const crossMargin = 4 * invZoom;
-    let crossesTargetInterior = false;
-    for (const stroke of overlappingStrokes) {
-      if (!erasedSet.has(stroke.id)) continue;
-      const proj = getStrokeProjectedBounds(stroke, meanX, meanY, ux, uy);
-      const tCenterV = (proj.minV + proj.maxV) * 0.5;
-      if (candMinV <= tCenterV - crossMargin && candMaxV >= tCenterV + crossMargin) {
-        crossesTargetInterior = true;
-        break;
-      }
-    }
-
     const confirmedLongWave =
       crossesTargetInterior &&
       hitSpanRatio >= 0.35 &&
@@ -682,11 +762,10 @@ export function isScratchOutGesture(
             (minorAxis.reversals >= 6 && minorAxis.span >= 28 * invZoom && avgSpeed >= 260))) ||
         (minorAxis.reversals >= 5 &&
           (avgSpeed >= 750 ||
-            (minorAxis.reversals >= 7 &&
-              minorAxis.span >= 26 * invZoom &&
-              foldRatio >= 1.32 &&
+            (minorAxis.span >= 28 * invZoom &&
+              foldRatio >= 1.22 &&
               matchedSamples >= 5 &&
-              (avgSpeed >= 220 || sharpCorners >= 3)))));
+              (avgSpeed >= 150 || sharpCorners >= 3)))));
     if (!confirmedLongWave) {
       return { triggered: false, erasedIds: [] };
     }
@@ -695,7 +774,10 @@ export function isScratchOutGesture(
   // Band enclosure consistency (in PCA-oriented OBB frame): when a multi-stroke scratch-out
   // or dense scribble spans across a word/row, also erase untouched characters/strokes strictly
   // enclosed inside the rotated scratch-out band without clipping neighbors on adjacent lines.
-  if (erasedSet.size >= 2 || ((isClassicScribble || isShortSharpZigZag) && foldRatio >= 2.2)) {
+  if (
+    erasedSet.size >= 2 ||
+    ((isClassicScribble || isQuickZScratch || isShortSharpZigZag) && foldRatio >= 2.2)
+  ) {
     const pad = 2 * invZoom;
 
     for (const stroke of overlappingStrokes) {

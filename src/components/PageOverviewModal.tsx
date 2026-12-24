@@ -296,7 +296,11 @@ function PageOverviewModalContent() {
                               setPageBookmarkTitle(page.id, bookmarkDraft);
                               setEditingBookmarkId(null);
                             }
-                            if (e.key === 'Escape') setEditingBookmarkId(null);
+                            if (e.key === 'Escape') {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setEditingBookmarkId(null);
+                            }
                           }}
                           placeholder={t('overview.bookmarkPlaceholder')}
                           className="w-full rounded border border-amber-400 bg-white px-1.5 py-0.5 text-[11px] outline-none dark:bg-zinc-800 dark:text-zinc-100"

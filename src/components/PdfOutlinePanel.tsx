@@ -1,12 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { CaretDown, CaretRight, ListBullets, MagnifyingGlass, X } from '@phosphor-icons/react';
-import {
-  extractPdfAllPagesText,
-  getPdfOutline,
-  searchPdfText,
-  type PdfOutlineNode,
-} from '../engine/pdfImport';
+import type { PdfOutlineNode, PdfTextMatch } from '../engine/pdfImport';
 import { useT } from '../i18n';
 import { useAppStore } from '../store/useAppStore';
 
@@ -101,16 +96,19 @@ export function PdfOutlinePanel() {
   const [textState, setTextState] = useState<{
     assetId: string | null;
     map: Map<number, string> | null;
-  }>({ assetId: null, map: null });
+    searchFn: ((pagesText: Map<number, string>, query: string, maxResults?: number) => PdfTextMatch[]) | null;
+  }>({ assetId: null, map: null, searchFn: null });
 
   useEffect(() => {
     if (!pdfOutlineOpen || !primaryPdfAssetId) return;
     let cancelled = false;
-    void getPdfOutline(primaryPdfAssetId).then((nodes) => {
-      if (!cancelled) {
-        setOutlineState({ assetId: primaryPdfAssetId, nodes });
-      }
-    });
+    void import('../engine/pdfImport')
+      .then((m) => m.getPdfOutline(primaryPdfAssetId))
+      .then((nodes) => {
+        if (!cancelled) {
+          setOutlineState({ assetId: primaryPdfAssetId, nodes });
+        }
+      });
     return () => {
       cancelled = true;
     };
@@ -119,9 +117,10 @@ export function PdfOutlinePanel() {
   useEffect(() => {
     if (!pdfOutlineOpen || !primaryPdfAssetId || tab !== 'search') return;
     let cancelled = false;
-    void extractPdfAllPagesText(primaryPdfAssetId).then((map) => {
+    void import('../engine/pdfImport').then(async (m) => {
+      const map = await m.extractPdfAllPagesText(primaryPdfAssetId);
       if (!cancelled) {
-        setTextState({ assetId: primaryPdfAssetId, map });
+        setTextState({ assetId: primaryPdfAssetId, map, searchFn: m.searchPdfText });
       }
     });
     return () => {
@@ -135,11 +134,12 @@ export function PdfOutlinePanel() {
     tab === 'search' && primaryPdfAssetId && textState.assetId !== primaryPdfAssetId
   );
   const pagesText = textState.assetId === primaryPdfAssetId ? textState.map : null;
+  const searchFn = textState.assetId === primaryPdfAssetId ? textState.searchFn : null;
 
   const matches = useMemo(() => {
-    if (!pagesText || !query.trim()) return [];
-    return searchPdfText(pagesText, query, 50);
-  }, [pagesText, query]);
+    if (!pagesText || !searchFn || !query.trim()) return [];
+    return searchFn(pagesText, query, 50);
+  }, [pagesText, searchFn, query]);
 
   if (!pdfOutlineOpen || !primaryPdfAssetId || !activeNb) return null;
 

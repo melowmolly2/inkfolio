@@ -1109,6 +1109,285 @@ describe('InkFolio engine', () => {
       expect(res.triggered).toBe(true);
       expect(res.erasedIds).toContain('pause-target');
     });
+
+    it('detects quick 3-pass Z-scratch across a word while ignoring a Z sitting on an underline or grazing a neighbor', () => {
+      const interp = (verts: [number, number][], perSeg = 10, dt = 8, tilt = 0): StrokePoint[] => {
+        const out: StrokePoint[] = [];
+        let t = 0;
+        for (let i = 0; i < verts.length - 1; i++) {
+          const [x0, y0] = verts[i];
+          const [x1, y1] = verts[i + 1];
+          const steps = i === verts.length - 2 ? perSeg : perSeg - 1;
+          for (let s = 0; s <= steps; s++) {
+            const f = s / perSeg;
+            out.push({
+              x: x0 + (x1 - x0) * f,
+              y: y0 + (y1 - y0) * f,
+              pressure: 0.5,
+              tiltX: tilt,
+              tiltY: 0,
+              t,
+            });
+            t += dt;
+          }
+        }
+        return out;
+      };
+
+      const zScratch = interp([
+        [95, 90],
+        [185, 90],
+        [100, 108],
+        [185, 108],
+      ]);
+      const res = isScratchOutGesture(zScratch, [existing]);
+      expect(res.triggered).toBe(true);
+      expect(res.erasedIds).toContain('stroke-1');
+
+      // Letter "Z" sitting above a worksheet underline (does not cross interior)
+      const underline: Stroke = {
+        ...existing,
+        id: 'z-underline',
+        points: pts([
+          [90, 118],
+          [200, 118],
+        ]),
+        bbox: computeBBox(
+          [
+            { x: 90, y: 118 },
+            { x: 200, y: 118 },
+          ],
+          4
+        ),
+      };
+      const letterZAbove = interp([
+        [110, 88],
+        [152, 88],
+        [110, 114],
+        [152, 114],
+      ]);
+      expect(isScratchOutGesture(letterZAbove, [underline]).triggered).toBe(false);
+
+      // Letter "Z" merely grazing a left neighbor's edge
+      const leftNeighbor: Stroke = {
+        ...existing,
+        id: 'z-left',
+        points: pts([
+          [60, 92],
+          [98, 106],
+        ]),
+        bbox: computeBBox(
+          [
+            { x: 60, y: 92 },
+            { x: 98, y: 106 },
+          ],
+          6
+        ),
+      };
+      const letterZGrazing = interp([
+        [96, 88],
+        [160, 88],
+        [98, 114],
+        [162, 114],
+      ]);
+      expect(isScratchOutGesture(letterZGrazing, [leftNeighbor]).triggered).toBe(false);
+    });
+
+    it('detects 4-pass smooth rounded horizontal loops with vertical wobble', () => {
+      const wobbleLoops: StrokePoint[] = [];
+      for (let i = 0; i <= 48; i++) {
+        const f = i / 48;
+        wobbleLoops.push({
+          x: 140 + Math.sin(f * Math.PI * 3.1) * 45,
+          y: 100 + Math.sin(f * Math.PI * 2.5) * 14,
+          pressure: 0.5,
+          tiltX: 0,
+          tiltY: 0,
+          t: i * 10,
+        });
+      }
+      const res = isScratchOutGesture(wobbleLoops, [existing]);
+      expect(res.triggered).toBe(true);
+      expect(res.erasedIds).toContain('stroke-1');
+    });
+
+    it('eliminates the medium 105-139px zig-zag/wave dead zone while protecting pointy W on underline', () => {
+      const mediumTarget: Stroke = {
+        ...existing,
+        id: 'med-word',
+        points: pts([
+          [100, 100],
+          [200, 100],
+        ]),
+        bbox: computeBBox(
+          [
+            { x: 100, y: 100 },
+            { x: 200, y: 100 },
+          ],
+          8
+        ),
+      };
+
+      // ~108° sharp V zig-zag spanning 108px
+      const zigPts: StrokePoint[] = [];
+      const verts: [number, number][] = [
+        [95, 88],
+        [113, 112],
+        [131, 88],
+        [149, 112],
+        [167, 88],
+        [185, 112],
+        [203, 88],
+      ];
+      let t = 0;
+      for (let i = 0; i < verts.length - 1; i++) {
+        const [x0, y0] = verts[i];
+        const [x1, y1] = verts[i + 1];
+        for (let s = 0; s < (i === verts.length - 2 ? 9 : 8); s++) {
+          const f = s / 8;
+          zigPts.push({ x: x0 + (x1 - x0) * f, y: y0 + (y1 - y0) * f, pressure: 0.5, tiltX: 0, tiltY: 0, t });
+          t += 8;
+        }
+      }
+      expect(isScratchOutGesture(zigPts, [mediumTarget]).triggered).toBe(true);
+
+      // Smooth 120Hz sinusoidal 110px wave crossing the target
+      const smoothWave: StrokePoint[] = [];
+      for (let i = 0; i <= 48; i++) {
+        const f = i / 48;
+        smoothWave.push({
+          x: 95 + f * 110,
+          y: 100 + Math.sin(f * Math.PI * 5.5) * 14,
+          pressure: 0.5,
+          tiltX: 0,
+          tiltY: 0,
+          t: i * 10,
+        });
+      }
+      expect(isScratchOutGesture(smoothWave, [mediumTarget]).triggered).toBe(true);
+
+      // Pointy "W" sitting strictly above a horizontal underline must NOT erase it
+      const underline: Stroke = {
+        ...existing,
+        id: 'w-underline',
+        points: pts([
+          [90, 120],
+          [220, 120],
+        ]),
+        bbox: computeBBox(
+          [
+            { x: 90, y: 120 },
+            { x: 220, y: 120 },
+          ],
+          4
+        ),
+      };
+      const wAbove = zigPts.map((p) => ({ ...p, y: p.y - 4 }));
+      expect(isScratchOutGesture(wAbove, [underline]).triggered).toBe(false);
+    });
+
+    it('allows natural pencil scratch-out at 22 deg tilt while still blocking steep shading', () => {
+      const base = pts([
+        [105, 85],
+        [135, 115],
+        [110, 88],
+        [145, 118],
+        [115, 90],
+        [155, 116],
+        [120, 88],
+        [160, 114],
+      ]);
+      const naturalPencil: StrokePoint[] = base.map((p) => ({ ...p, tiltX: 22, tiltY: 0 }));
+      expect(isScratchOutGesture(naturalPencil, [existing], 'pencil').triggered).toBe(true);
+
+      const steepShading: StrokePoint[] = base.map((p) => ({ ...p, tiltX: 30, tiltY: 12 }));
+      expect(isScratchOutGesture(steepShading, [existing], 'pencil').triggered).toBe(false);
+    });
+
+    it('detects a deliberate slow mouse wave (~185 px/s, 6 half-cycles) crossing a single long stroke', () => {
+      const longLine: Stroke = {
+        ...existing,
+        id: 'long-slow-target',
+        points: pts([
+          [95, 100],
+          [340, 100],
+        ]),
+        bbox: computeBBox(
+          [
+            { x: 95, y: 100 },
+            { x: 340, y: 100 },
+          ],
+          8
+        ),
+      };
+      const slowWave: StrokePoint[] = [];
+      for (let i = 0; i <= 48; i++) {
+        const f = i / 48;
+        slowWave.push({
+          x: 90 + f * 260,
+          y: 100 + Math.sin(f * Math.PI * 6) * 16,
+          pressure: 0.5,
+          tiltX: 0,
+          tiltY: 0,
+          t: i * 40,
+        });
+      }
+      const res = isScratchOutGesture(slowWave, [longLine]);
+      expect(res.triggered).toBe(true);
+      expect(res.erasedIds).toContain('long-slow-target');
+    });
+
+    it('checks local interior crossing on multi-point tall curved strokes', () => {
+      // Tall C-like stroke whose full center is around y=160, while upper horizontal segment lies at y=100
+      const tallStroke: Stroke = {
+        ...existing,
+        id: 'tall-multi-pt',
+        points: pts([
+          [100, 100],
+          [150, 100],
+          [200, 100],
+          [210, 180],
+          [190, 220],
+        ]),
+        bbox: computeBBox(
+          [
+            { x: 100, y: 100 },
+            { x: 210, y: 220 },
+          ],
+          8
+        ),
+      };
+      const upperCrossWave: StrokePoint[] = [];
+      for (let i = 0; i <= 48; i++) {
+        const f = i / 48;
+        upperCrossWave.push({
+          x: 92 + f * 120,
+          y: 100 + Math.sin(f * Math.PI * 5.5) * 14,
+          pressure: 0.5,
+          tiltX: 0,
+          tiltY: 0,
+          t: i * 10,
+        });
+      }
+      const res = isScratchOutGesture(upperCrossWave, [tallStroke]);
+      expect(res.triggered).toBe(true);
+      expect(res.erasedIds).toContain('tall-multi-pt');
+    });
+
+    it('safely rejects non-finite (NaN / Infinity) coordinates in candidatePoints', () => {
+      const badPts: StrokePoint[] = [
+        { x: 100, y: 90, pressure: 0.5, tiltX: 0, tiltY: 0, t: 0 },
+        { x: Number.NaN, y: 110, pressure: 0.5, tiltX: 0, tiltY: 0, t: 10 },
+        { x: 140, y: 90, pressure: 0.5, tiltX: 0, tiltY: 0, t: 20 },
+        { x: 180, y: 110, pressure: 0.5, tiltX: 0, tiltY: 0, t: 30 },
+        { x: 120, y: 90, pressure: 0.5, tiltX: 0, tiltY: 0, t: 40 },
+        { x: 160, y: 110, pressure: 0.5, tiltX: 0, tiltY: 0, t: 50 },
+      ];
+      expect(isScratchOutGesture(badPts, [existing])).toEqual({ triggered: false, erasedIds: [] });
+
+      const infPts = badPts.map((p, idx) => (idx === 2 ? { ...p, y: Number.POSITIVE_INFINITY } : p));
+      expect(isScratchOutGesture(infPts, [existing])).toEqual({ triggered: false, erasedIds: [] });
+    });
   });
 
   describe('detectInstantLassoGesture & isLeftMarginSwipe', () => {

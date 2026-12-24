@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import { createSeedData } from '../../storage/seed';
 import {
   LANGUAGE_OPTIONS,
   LANGUAGE_STORAGE_KEY,
@@ -11,6 +12,12 @@ import {
   type TranslationKey,
 } from '../translations';
 
+const PLACEHOLDER_RE = /\{[a-zA-Z0-9_]+\}/g;
+
+function extractPlaceholders(value: string): string[] {
+  return (value.match(PLACEHOLDER_RE) ?? []).sort();
+}
+
 describe('i18n translations', () => {
   beforeEach(() => {
     try {
@@ -20,7 +27,7 @@ describe('i18n translations', () => {
     }
   });
 
-  it('defines all 16 supported languages with complete keys', () => {
+  it('defines all 16 supported languages with 100% key parity and non-empty strings', () => {
     const languages: Language[] = [
       'vi',
       'en',
@@ -42,14 +49,50 @@ describe('i18n translations', () => {
     expect(LANGUAGE_OPTIONS.map((o) => o.id)).toEqual(languages);
 
     const allKeys = Object.keys(TRANSLATIONS.vi) as TranslationKey[];
-    expect(allKeys.length).toBeGreaterThan(150);
+    expect(allKeys.length).toBeGreaterThanOrEqual(480);
 
     for (const lang of languages) {
+      const langKeys = Object.keys(TRANSLATIONS[lang]);
+      expect(langKeys.length).toBe(allKeys.length);
       for (const key of allKeys) {
         const value = TRANSLATIONS[lang][key];
         expect(typeof value).toBe('string');
         expect(value.trim().length).toBeGreaterThan(0);
       }
+    }
+  });
+
+  it('preserves exact {placeholder} parity across all 16 languages', () => {
+    const allKeys = Object.keys(TRANSLATIONS.en) as TranslationKey[];
+    const languages = LANGUAGE_OPTIONS.map((o) => o.id);
+
+    for (const key of allKeys) {
+      const expectedPlaceholders = extractPlaceholders(TRANSLATIONS.en[key]);
+      for (const lang of languages) {
+        expect(
+          extractPlaceholders(TRANSLATIONS[lang][key]),
+          `Placeholder mismatch for ${lang}.${key}`
+        ).toEqual(expectedPlaceholders);
+      }
+    }
+  });
+
+  it('provides native translations across all non-English languages without EN fallback bloat', () => {
+    const allKeys = Object.keys(TRANSLATIONS.en) as TranslationKey[];
+    const nonEnLanguages = LANGUAGE_OPTIONS.map((o) => o.id).filter((id) => id !== 'en');
+
+    for (const lang of nonEnLanguages) {
+      let localizedCount = 0;
+      for (const key of allKeys) {
+        if (TRANSLATIONS[lang][key] !== TRANSLATIONS.en[key]) {
+          localizedCount++;
+        }
+      }
+      // At least 90% of keys must differ from EN (allowing brand/tech acronyms like PDF, SVG, WebDAV, OCR)
+      expect(
+        localizedCount / allKeys.length,
+        `${lang} has too many untranslated EN strings (${localizedCount}/${allKeys.length})`
+      ).toBeGreaterThan(0.9);
     }
   });
 
@@ -80,5 +123,16 @@ describe('i18n translations', () => {
       localStorage.setItem(LANGUAGE_STORAGE_KEY, 'zh-TW');
       expect(detectInitialLanguage()).toBe('zh-TW');
     }
+  });
+
+  it('localizes seed data for EN and preserves Vietnamese defaults for VI', () => {
+    const enSeed = createSeedData('en');
+    expect(enSeed.folders[0].name).toBe('Quick Notes');
+    expect(enSeed.notebooks[0].title).toBe('Welcome Notebook — InkFolio');
+    expect(enSeed.notebooks[0].tags).toEqual(['guide', 'handwriting']);
+
+    const viSeed = createSeedData('vi');
+    expect(viSeed.folders[0].name).toBe('Ghi chú nhanh');
+    expect(viSeed.notebooks[0].title).toBe('Sổ tay mẫu — InkFolio');
   });
 });

@@ -1,5 +1,15 @@
 import type { Notebook } from '../types/note';
 import {
+  decryptJsonWithPassphrase,
+  encryptJsonWithPassphrase,
+  isEncryptedEnvelope,
+} from './e2ee';
+import {
+  computeNotebookMetadataHash,
+  computeNotebookPageHashes,
+  mergeNotebookPagesThreeWay,
+} from './pageDelta';
+import {
   areTombstoneMapsEqual,
   base64ToBlob,
   blobToBase64,
@@ -23,6 +33,8 @@ export interface GitHubSyncConfig {
   basePath: string;
   token: string;
   rememberToken: boolean;
+  e2eePassphrase?: string;
+  rememberE2eePassphrase?: boolean;
   autoSync?: boolean;
   autoSyncIntervalMin?: number;
 }
@@ -44,6 +56,8 @@ const TOMBSTONES_FILE_NAME = 'tombstones.json';
 
 interface GitHubNotebookSyncMeta {
   hash: string;
+  pageHashes?: Record<string, string>;
+  metaHash?: string;
   sha?: string;
   path?: string;
 }
@@ -239,6 +253,11 @@ export function loadGitHubConfig(): GitHubSyncConfig {
       basePath: typeof parsed.basePath === 'string' ? parsed.basePath : 'inkfolio',
       token: parsed.rememberToken && typeof parsed.token === 'string' ? parsed.token : '',
       rememberToken: Boolean(parsed.rememberToken),
+      e2eePassphrase:
+        parsed.rememberE2eePassphrase && typeof parsed.e2eePassphrase === 'string'
+          ? parsed.e2eePassphrase
+          : '',
+      rememberE2eePassphrase: Boolean(parsed.rememberE2eePassphrase),
       autoSync: Boolean(parsed.autoSync),
       autoSyncIntervalMin: clampAutoSyncInterval(parsed.autoSyncIntervalMin),
     };
@@ -253,6 +272,7 @@ export function saveGitHubConfig(config: GitHubSyncConfig): void {
     const toPersist: GitHubSyncConfig = {
       ...config,
       token: config.rememberToken ? config.token : '',
+      e2eePassphrase: config.rememberE2eePassphrase ? (config.e2eePassphrase ?? '') : '',
       autoSync: Boolean(config.autoSync),
       autoSyncIntervalMin: clampAutoSyncInterval(config.autoSyncIntervalMin),
     };
@@ -698,6 +718,16 @@ async function syncAllWithGitHubImpl(
     return { notebook, hasMissingAssets: false };
   };
 
+  const recordSyncMeta = (nb: Notebook, path: string, sha?: string) => {
+    syncState[nb.id] = {
+      hash: computeNotebookContentHash(nb),
+      pageHashes: computeNotebookPageHashes(nb),
+      metaHash: computeNotebookMetadataHash(nb),
+      ...(sha ? { sha } : {}),
+      path,
+    };
+  };
+
   const preserveConflictAndPullRemote = async (
     localNb: Notebook,
     remotePkg: AnySerializedNotebookPackage,
@@ -709,11 +739,7 @@ async function syncAllWithGitHubImpl(
     const { notebook: restored, hasMissingAssets } = await restoreAnyPackage(remotePkg);
     importedById.set(restored.id, restored);
     if (!hasMissingAssets) {
-      syncState[restored.id] = {
-        hash: computeNotebookContentHash(restored),
-        ...(remoteSha ? { sha: remoteSha } : {}),
-        path: remotePath,
-      };
+      recordSyncMeta(restored, remotePath, remoteSha);
     } else {
       delete syncState[restored.id];
     }
@@ -806,22 +832,22 @@ async function syncAllWithGitHubImpl(
           };
 
     try {
+      const rawPayload = JSON.stringify(payloadToUpload);
+      const bodyToSend = config.e2eePassphrase?.trim()
+        ? JSON.stringify(await encryptJsonWithPassphrase(rawPayload, config.e2eePassphrase))
+        : rawPayload;
       const nextSha = await putGitHubFile(
         owner,
         repo,
         branch,
         targetPath,
-        JSON.stringify(payloadToUpload),
+        bodyToSend,
         commitMsg,
         config.token,
         sha,
         fetchImpl
       );
-      syncState[localNb.id] = {
-        hash: computeNotebookContentHash(localNb),
-        ...(nextSha ? { sha: nextSha } : {}),
-        path: targetPath,
-      };
+      recordSyncMeta(localNb, targetPath, nextSha);
       if (legacyPathToDelete && legacyPathToDelete.path !== targetPath && legacyPathToDelete.sha) {
         await deleteGitHubFile(
           owner,
@@ -852,7 +878,7 @@ async function syncAllWithGitHubImpl(
             if (isAnySerializedPackage(latestPkg)) {
               const latestHash = computeNotebookContentHash(latestPkg.notebook);
               if (latestHash === computeNotebookContentHash(localNb)) {
-                syncState[localNb.id] = { hash: latestHash, path: targetPath };
+                recordSyncMeta(localNb, targetPath);
                 skipped++;
                 return;
               }
@@ -956,7 +982,23 @@ async function syncAllWithGitHubImpl(
 
     let parsedPkg: unknown;
     try {
-      parsedPkg = JSON.parse(rawText);
+      const rawParsed = JSON.parse(rawText) as unknown;
+      if (isEncryptedEnvelope(rawParsed)) {
+        const pass = config.e2eePassphrase?.trim() ?? '';
+        if (!pass) {
+          warnings.push(`"${entry.name}" đã mã hóa E2EE nhưng chưa nhập mật khẩu — bỏ qua tải về.`);
+          continue;
+        }
+        try {
+          const decrypted = await decryptJsonWithPassphrase(rawParsed, pass);
+          parsedPkg = JSON.parse(decrypted);
+        } catch {
+          warnings.push(`Không giải mã được "${entry.name}" (sai mật khẩu E2EE hoặc dữ liệu lỗi).`);
+          continue;
+        }
+      } else {
+        parsedPkg = rawParsed;
+      }
     } catch {
       continue;
     }
@@ -1015,11 +1057,7 @@ async function syncAllWithGitHubImpl(
       importedById.set(restored.id, restored);
       handledLocalIds.add(restored.id);
       if (!hasMissingAssets) {
-        syncState[restored.id] = {
-          hash: computeNotebookContentHash(restored),
-          sha: entry.sha,
-          path: entry.path,
-        };
+        recordSyncMeta(restored, entry.path, entry.sha);
       }
       downloaded++;
       continue;
@@ -1029,7 +1067,8 @@ async function syncAllWithGitHubImpl(
 
     const localHash = computeNotebookContentHash(localNb);
     const remoteHash = computeNotebookContentHash(remoteNb);
-    const baseHash = syncState[localNb.id]?.hash;
+    const baseMeta = syncState[localNb.id];
+    const baseHash = baseMeta?.hash;
 
     if (localHash === remoteHash) {
       let hasMissingAssets = false;
@@ -1038,7 +1077,7 @@ async function syncAllWithGitHubImpl(
         hasMissingAssets = res.hasMissingAssets;
       }
       if (!hasMissingAssets) {
-        syncState[localNb.id] = { hash: localHash, sha: entry.sha, path: entry.path };
+        recordSyncMeta(localNb, entry.path, entry.sha);
       } else {
         delete syncState[localNb.id];
       }
@@ -1053,7 +1092,7 @@ async function syncAllWithGitHubImpl(
         const { notebook: restored, hasMissingAssets } = await restoreAnyPackage(pkg);
         importedById.set(restored.id, restored);
         if (!hasMissingAssets) {
-          syncState[restored.id] = { hash: remoteHash, sha: entry.sha, path: entry.path };
+          recordSyncMeta(restored, entry.path, entry.sha);
         } else {
           delete syncState[restored.id];
         }
@@ -1076,7 +1115,38 @@ async function syncAllWithGitHubImpl(
           { preservedRefs }
         );
       } else {
-        // Both sides diverged since last sync — never silently overwrite
+        // Attempt 3-way page-level auto-merge when both sides diverged on disjoint pages
+        if (baseMeta?.pageHashes) {
+          const { notebook: restoredRemote } = await restoreAnyPackage(pkg);
+          const mergeRes = mergeNotebookPagesThreeWay(
+            localNb,
+            restoredRemote,
+            baseMeta.pageHashes,
+            baseMeta.metaHash
+          );
+          if (mergeRes.canAutoMerge) {
+            const canonicalPath = basePath
+              ? `${basePath}/${cloudNotebookFileName(localNb.id)}`
+              : cloudNotebookFileName(localNb.id);
+            const isLegacy = entry.path !== canonicalPath;
+            const preservedRefs =
+              pkg.format === 'inkfolio-v2' && pkg.assetRefs.length > 0
+                ? new Map(pkg.assetRefs.map((r) => [r.id, r]))
+                : undefined;
+            importedById.set(mergeRes.merged.id, mergeRes.merged);
+            await uploadWithConflictRecovery(
+              mergeRes.merged,
+              canonicalPath,
+              isLegacy ? undefined : entry.sha,
+              `sync(inkfolio): merge ${mergeRes.merged.title}`,
+              isLegacy ? { path: entry.path, sha: entry.sha } : undefined,
+              { preservedRefs }
+            );
+            downloaded++;
+            continue;
+          }
+        }
+        // Both sides diverged on the same page or metadata — never silently overwrite
         await preserveConflictAndPullRemote(localNb, pkg, entry.sha, entry.path);
       }
       continue;

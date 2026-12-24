@@ -3,7 +3,6 @@ import { useShallow } from 'zustand/react/shallow';
 import { ArrowsLeftRight, Minus, Plus, X } from '@phosphor-icons/react';
 import { renderMarkdownWithMath } from '../engine/markdownMath';
 import { renderPaperBackground } from '../engine/paperRenderer';
-import { renderPdfPageToCanvas } from '../engine/pdfImport';
 import { adaptInkColor, getHighlighterComposite } from '../engine/smartColor';
 import { renderStroke } from '../engine/strokeRenderer';
 import { getTheme } from '../engine/themes';
@@ -65,15 +64,20 @@ const SplitPagePreview = memo(function SplitPagePreview({
     if (page.pdfAssetId && page.pdfPageIndex) {
       let cancelled = false;
       const controller = new AbortController();
-      void renderPdfPageToCanvas(
-        page.pdfAssetId,
-        page.pdfPageIndex,
-        canvas,
-        page.width,
-        scale,
-        () => cancelled,
-        controller.signal
-      );
+      const assetId = page.pdfAssetId;
+      const pdfPageIndex = page.pdfPageIndex;
+      void import('../engine/pdfImport').then(({ renderPdfPageToCanvas }) => {
+        if (cancelled) return;
+        return renderPdfPageToCanvas(
+          assetId,
+          pdfPageIndex,
+          canvas,
+          page.width,
+          scale,
+          () => cancelled,
+          controller.signal
+        );
+      });
       return () => {
         cancelled = true;
         controller.abort();
