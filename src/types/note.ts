@@ -10,6 +10,7 @@ export interface StrokePoint {
 export type PenTool = 'ballpoint' | 'fountain' | 'pencil' | 'highlighter';
 export type ActiveTool = PenTool | 'eraser' | 'lasso' | 'text' | 'pan' | 'laser' | 'tape';
 export type EraserMode = 'stroke' | 'partial' | 'highlighter';
+export type ScratchOutSensitivity = 'strict' | 'balanced' | 'sensitive';
 export type TextFontFamily = 'sans' | 'mono' | 'serif';
 
 export type PaperTemplate = 'blank' | 'ruled' | 'grid' | 'dot' | 'cornell';

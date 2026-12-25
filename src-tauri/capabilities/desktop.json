@@ -1,11 +1,13 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "desktop-window",
-  "description": "Desktop-only fullscreen permissions for InkFolio",
+  "description": "Desktop-only fullscreen, updater, and relaunch permissions for InkFolio",
   "platforms": ["linux", "macOS", "windows"],
   "windows": ["main"],
   "permissions": [
     "core:window:allow-set-fullscreen",
-    "core:window:allow-is-fullscreen"
+    "core:window:allow-is-fullscreen",
+    "updater:default",
+    "process:allow-restart"
   ]
 }

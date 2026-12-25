@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createSeedData } from '../../storage/seed';
 import {
   LANGUAGE_OPTIONS,
@@ -6,7 +6,9 @@ import {
   TRANSLATIONS,
   detectInitialLanguage,
   getLocaleCode,
+  isLocaleLoaded,
   isSupportedLanguage,
+  loadLocale,
   translate,
   type Language,
   type TranslationKey,
@@ -19,6 +21,10 @@ function extractPlaceholders(value: string): string[] {
 }
 
 describe('i18n translations', () => {
+  beforeAll(async () => {
+    await Promise.all(LANGUAGE_OPTIONS.map((o) => loadLocale(o.id)));
+  });
+
   beforeEach(() => {
     try {
       localStorage.removeItem(LANGUAGE_STORAGE_KEY);
@@ -48,14 +54,16 @@ describe('i18n translations', () => {
     ];
     expect(LANGUAGE_OPTIONS.map((o) => o.id)).toEqual(languages);
 
-    const allKeys = Object.keys(TRANSLATIONS.vi) as TranslationKey[];
+    const allKeys = Object.keys(TRANSLATIONS.vi!) as TranslationKey[];
     expect(allKeys.length).toBeGreaterThanOrEqual(480);
 
     for (const lang of languages) {
-      const langKeys = Object.keys(TRANSLATIONS[lang]);
+      const dict = TRANSLATIONS[lang];
+      expect(dict, `Missing loaded dict for ${lang}`).toBeDefined();
+      const langKeys = Object.keys(dict!);
       expect(langKeys.length).toBe(allKeys.length);
       for (const key of allKeys) {
-        const value = TRANSLATIONS[lang][key];
+        const value = dict![key];
         expect(typeof value).toBe('string');
         expect(value.trim().length).toBeGreaterThan(0);
       }
@@ -63,14 +71,14 @@ describe('i18n translations', () => {
   });
 
   it('preserves exact {placeholder} parity across all 16 languages', () => {
-    const allKeys = Object.keys(TRANSLATIONS.en) as TranslationKey[];
+    const allKeys = Object.keys(TRANSLATIONS.en!) as TranslationKey[];
     const languages = LANGUAGE_OPTIONS.map((o) => o.id);
 
     for (const key of allKeys) {
-      const expectedPlaceholders = extractPlaceholders(TRANSLATIONS.en[key]);
+      const expectedPlaceholders = extractPlaceholders(TRANSLATIONS.en![key]);
       for (const lang of languages) {
         expect(
-          extractPlaceholders(TRANSLATIONS[lang][key]),
+          extractPlaceholders(TRANSLATIONS[lang]![key]),
           `Placeholder mismatch for ${lang}.${key}`
         ).toEqual(expectedPlaceholders);
       }
@@ -78,13 +86,13 @@ describe('i18n translations', () => {
   });
 
   it('provides native translations across all non-English languages without EN fallback bloat', () => {
-    const allKeys = Object.keys(TRANSLATIONS.en) as TranslationKey[];
+    const allKeys = Object.keys(TRANSLATIONS.en!) as TranslationKey[];
     const nonEnLanguages = LANGUAGE_OPTIONS.map((o) => o.id).filter((id) => id !== 'en');
 
     for (const lang of nonEnLanguages) {
       let localizedCount = 0;
       for (const key of allKeys) {
-        if (TRANSLATIONS[lang][key] !== TRANSLATIONS.en[key]) {
+        if (TRANSLATIONS[lang]![key] !== TRANSLATIONS.en![key]) {
           localizedCount++;
         }
       }
@@ -134,5 +142,13 @@ describe('i18n translations', () => {
     const viSeed = createSeedData('vi');
     expect(viSeed.folders[0].name).toBe('Ghi chú nhanh');
     expect(viSeed.notebooks[0].title).toBe('Sổ tay mẫu — InkFolio');
+  });
+
+  it('loads lazy locale packs on demand', async () => {
+    expect(isLocaleLoaded('vi')).toBe(true);
+    expect(isLocaleLoaded('en')).toBe(true);
+    const jaDict = await loadLocale('ja');
+    expect(jaDict['updater.title'].length).toBeGreaterThan(0);
+    expect(isLocaleLoaded('ja')).toBe(true);
   });
 });

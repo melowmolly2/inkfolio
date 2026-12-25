@@ -1388,6 +1388,465 @@ describe('InkFolio engine', () => {
       const infPts = badPts.map((p, idx) => (idx === 2 ? { ...p, y: Number.POSITIVE_INFINITY } : p));
       expect(isScratchOutGesture(infPts, [existing])).toEqual({ triggered: false, erasedIds: [] });
     });
+
+    it('rejects monotone-winding double-circles around a word and continuous looped cursive ("ello")', () => {
+      const wordStrokes: Stroke[] = [
+        {
+          ...existing,
+          id: 'w1',
+          points: pts([
+            [105, 102],
+            [105, 122],
+            [128, 118],
+          ]),
+          bbox: computeBBox(
+            [
+              { x: 105, y: 102 },
+              { x: 128, y: 122 },
+            ],
+            4
+          ),
+        },
+        {
+          ...existing,
+          id: 'w2',
+          points: pts([
+            [140, 120],
+            [155, 104],
+            [172, 120],
+          ]),
+          bbox: computeBBox(
+            [
+              { x: 140, y: 104 },
+              { x: 172, y: 120 },
+            ],
+            4
+          ),
+        },
+        {
+          ...existing,
+          id: 'w3',
+          points: pts([
+            [185, 104],
+            [185, 122],
+            [210, 112],
+          ]),
+          bbox: computeBBox(
+            [
+              { x: 185, y: 104 },
+              { x: 210, y: 122 },
+            ],
+            4
+          ),
+        },
+      ];
+
+      // Wide double-circle (2.2 loops) around word
+      const dblCircle: StrokePoint[] = [];
+      for (let i = 0; i <= 75; i++) {
+        const a = (i / 75) * Math.PI * 2 * 2.2;
+        dblCircle.push({
+          x: 160 + (68 + (i / 75) * 4) * Math.cos(a),
+          y: 113 + (20 + (i / 75) * 2) * Math.sin(a),
+          pressure: 0.5,
+          tiltX: 0,
+          tiltY: 0,
+          t: 5000 + i * 12,
+        });
+      }
+      expect(isScratchOutGesture(dblCircle, wordStrokes).triggered).toBe(false);
+
+      // Tight double-circle brushing top/bottom of word
+      const tightDbl: StrokePoint[] = [];
+      for (let i = 0; i <= 75; i++) {
+        const a = (i / 75) * Math.PI * 2 * 2.2;
+        tightDbl.push({
+          x: 160 + 55 * Math.cos(a),
+          y: 113 + 11 * Math.sin(a),
+          pressure: 0.5,
+          tiltX: 0,
+          tiltY: 0,
+          t: 5000 + i * 12,
+        });
+      }
+      expect(isScratchOutGesture(tightDbl, wordStrokes).triggered).toBe(false);
+
+      // Looped cursive "ello" written directly over a baseline stroke
+      const baseline: Stroke = {
+        ...existing,
+        id: 'base-ello',
+        points: pts([
+          [80, 120],
+          [240, 120],
+        ]),
+        bbox: computeBBox(
+          [
+            { x: 80, y: 120 },
+            { x: 240, y: 120 },
+          ],
+          4
+        ),
+      };
+      const ello: StrokePoint[] = [];
+      for (let i = 0; i <= 80; i++) {
+        const u = i / 80;
+        const ph = u * Math.PI * 8;
+        ello.push({
+          x: 100 + u * 110 - 8 * Math.sin(ph),
+          y: 115 - 16 * Math.cos(ph),
+          pressure: 0.5,
+          tiltX: 0,
+          tiltY: 0,
+          t: 5000 + i * 9,
+        });
+      }
+      expect(isScratchOutGesture(ello, [baseline]).triggered).toBe(false);
+    });
+
+    it('protects wide highlighter bands from normal writing ("Z", "mmm", "ello") while allowing classic scribbles', () => {
+      const interp = (verts: [number, number][], stepPx = 4, speed = 500): StrokePoint[] => {
+        const out: StrokePoint[] = [];
+        let t = 5000;
+        for (let i = 0; i < verts.length; i++) {
+          const [x, y] = verts[i];
+          if (i === 0) {
+            out.push({ x, y, pressure: 0.5, tiltX: 0, tiltY: 0, t });
+            continue;
+          }
+          const [px, py] = verts[i - 1];
+          const d = Math.hypot(x - px, y - py);
+          const n = Math.max(1, Math.round(d / stepPx));
+          for (let k = 1; k <= n; k++) {
+            const u = k / n;
+            t += (d / n / speed) * 1000;
+            out.push({
+              x: px + (x - px) * u,
+              y: py + (y - py) * u,
+              pressure: 0.5,
+              tiltX: 0,
+              tiltY: 0,
+              t,
+            });
+          }
+        }
+        return out;
+      };
+
+      const hlBand: Stroke = {
+        ...existing,
+        id: 'hl-wide',
+        tool: 'highlighter',
+        size: 16,
+        opacity: 0.4,
+        points: interp([
+          [80, 120],
+          [260, 120],
+        ]),
+        bbox: { minX: 55, minY: 95, maxX: 285, maxY: 145 },
+      };
+
+      const zPts = interp(
+        [
+          [130, 108],
+          [175, 108],
+          [130, 132],
+          [175, 132],
+        ],
+        3,
+        450
+      );
+      expect(isScratchOutGesture(zPts, [hlBand]).triggered).toBe(false);
+
+      const mmm: StrokePoint[] = [];
+      for (let i = 0; i <= 70; i++) {
+        const u = i / 70;
+        mmm.push({
+          x: 100 + u * 130,
+          y: 120 + 15 * Math.sin(u * Math.PI * 6),
+          pressure: 0.5,
+          tiltX: 0,
+          tiltY: 0,
+          t: 5000 + i * 8,
+        });
+      }
+      expect(isScratchOutGesture(mmm, [hlBand]).triggered).toBe(false);
+
+      const ello: StrokePoint[] = [];
+      for (let i = 0; i <= 80; i++) {
+        const u = i / 80;
+        const ph = u * Math.PI * 8;
+        ello.push({
+          x: 100 + u * 110 - 8 * Math.sin(ph),
+          y: 120 - 16 * Math.cos(ph),
+          pressure: 0.5,
+          tiltX: 0,
+          tiltY: 0,
+          t: 5000 + i * 9,
+        });
+      }
+      expect(isScratchOutGesture(ello, [hlBand]).triggered).toBe(false);
+
+      const realScribble = interp(
+        [
+          [100, 110],
+          [215, 112],
+          [102, 118],
+          [214, 122],
+          [101, 128],
+        ],
+        4,
+        650
+      );
+      expect(isScratchOutGesture(realScribble, [hlBand]).triggered).toBe(true);
+    });
+
+    it('rejects fast cursive "mmm" dipping slightly below a baseline stroke', () => {
+      const horizLine: Stroke = {
+        ...existing,
+        id: 'hl-base',
+        points: pts([
+          [80, 120],
+          [240, 120],
+        ]),
+        bbox: computeBBox(
+          [
+            { x: 80, y: 120 },
+            { x: 240, y: 120 },
+          ],
+          4
+        ),
+      };
+      const fastMmm: StrokePoint[] = [];
+      for (let i = 0; i <= 60; i++) {
+        const u = i / 60;
+        fastMmm.push({
+          x: 100 + u * 120,
+          y: 115 + 15 * Math.sin(u * Math.PI * 6),
+          pressure: 0.5,
+          tiltX: 0,
+          tiltY: 0,
+          t: 5000 + i * 6,
+        });
+      }
+      expect(isScratchOutGesture(fastMmm, [horizLine]).triggered).toBe(false);
+
+      // Same baseline densely interpolated every 4px must produce identical rejection (point-density invariance)
+      const densePts: StrokePoint[] = [];
+      for (let x = 80; x <= 240; x += 4) {
+        densePts.push({ x, y: 120, pressure: 0.5, tiltX: 0, tiltY: 0, t: 1000 + x });
+      }
+      const denseHorizLine: Stroke = {
+        ...existing,
+        id: 'hl-base-dense',
+        size: 2.5,
+        points: densePts,
+        bbox: { minX: 77.5, minY: 117.5, maxX: 242.5, maxY: 122.5 },
+      };
+      expect(isScratchOutGesture(fastMmm, [denseHorizLine]).triggered).toBe(false);
+    });
+
+    it('supports natural rounded 3-pass Z-scratch in balanced/sensitive mode and blocks it in strict mode', () => {
+      const wordStroke: Stroke = {
+        ...existing,
+        id: 'rz-word',
+        points: pts([
+          [105, 108],
+          [155, 122],
+          [210, 112],
+        ]),
+        bbox: computeBBox(
+          [
+            { x: 105, y: 108 },
+            { x: 210, y: 122 },
+          ],
+          4
+        ),
+      };
+      const lineSeg = (x0: number, y0: number, x1: number, y1: number, startT: number): StrokePoint[] => {
+        const d = Math.hypot(x1 - x0, y1 - y0);
+        const n = Math.max(1, Math.round(d / 4));
+        const res: StrokePoint[] = [];
+        for (let k = 0; k <= n; k++) {
+          const u = k / n;
+          res.push({
+            x: x0 + (x1 - x0) * u,
+            y: y0 + (y1 - y0) * u,
+            pressure: 0.5,
+            tiltX: 0,
+            tiltY: 0,
+            t: startT + (k * d) / n / 0.8,
+          });
+        }
+        return res;
+      };
+
+      const roundedZ: StrokePoint[] = [...lineSeg(95, 106, 215, 106, 5000)];
+      let t = roundedZ[roundedZ.length - 1].t;
+      for (let a = -Math.PI / 2; a <= Math.PI / 2; a += Math.PI / 6) {
+        t += 6;
+        roundedZ.push({
+          x: 215 + 6 * Math.cos(a),
+          y: 112 + 6 * Math.sin(a),
+          pressure: 0.5,
+          tiltX: 0,
+          tiltY: 0,
+          t,
+        });
+      }
+      roundedZ.push(...lineSeg(215, 118, 95, 118, t + 6));
+      t = roundedZ[roundedZ.length - 1].t;
+      for (let a = -Math.PI / 2; a <= Math.PI / 2; a += Math.PI / 6) {
+        t += 6;
+        roundedZ.push({
+          x: 95 - 6 * Math.cos(a),
+          y: 124 + 6 * Math.sin(a),
+          pressure: 0.5,
+          tiltX: 0,
+          tiltY: 0,
+          t,
+        });
+      }
+      roundedZ.push(...lineSeg(95, 130, 215, 130, t + 6));
+
+      expect(isScratchOutGesture(roundedZ, [wordStroke], 'ballpoint', 1, 'balanced').triggered).toBe(true);
+      expect(isScratchOutGesture(roundedZ, [wordStroke], 'ballpoint', 1, 'sensitive').triggered).toBe(true);
+      expect(isScratchOutGesture(roundedZ, [wordStroke], 'ballpoint', 1, 'strict').triggered).toBe(false);
+    });
+
+    it('detects a short 60px vertical zig-zag over a short word in balanced mode', () => {
+      const shortWord: Stroke = {
+        ...existing,
+        id: 'sw-60',
+        points: pts([
+          [110, 110],
+          [165, 114],
+        ]),
+        bbox: computeBBox(
+          [
+            { x: 110, y: 110 },
+            { x: 165, y: 114 },
+          ],
+          4
+        ),
+      };
+      const verts: [number, number][] = [
+        [108, 124],
+        [120, 100],
+        [132, 124],
+        [144, 100],
+        [156, 124],
+        [168, 100],
+      ];
+      const zig: StrokePoint[] = [];
+      let t = 5000;
+      for (let i = 0; i < verts.length - 1; i++) {
+        const [x0, y0] = verts[i];
+        const [x1, y1] = verts[i + 1];
+        const n = 9;
+        for (let k = i === 0 ? 0 : 1; k <= n; k++) {
+          const u = k / n;
+          t += 6;
+          zig.push({
+            x: x0 + (x1 - x0) * u,
+            y: y0 + (y1 - y0) * u,
+            pressure: 0.5,
+            tiltX: 0,
+            tiltY: 0,
+            t,
+          });
+        }
+      }
+      expect(isScratchOutGesture(zig, [shortWord], 'ballpoint', 1, 'balanced').triggered).toBe(true);
+      expect(isScratchOutGesture(zig, [shortWord], 'ballpoint', 1, 'strict').triggered).toBe(false);
+    });
+
+    it('differentiates strict, balanced, and sensitive modes on a borderline single-stroke wave', () => {
+      const line: Stroke = {
+        ...existing,
+        id: 'sens-line',
+        points: pts([
+          [100, 100],
+          [195, 100],
+        ]),
+        bbox: computeBBox(
+          [
+            { x: 100, y: 100 },
+            { x: 195, y: 100 },
+          ],
+          4
+        ),
+      };
+      // 98px span smooth wave: below balanced 105px, above sensitive 90px
+      const wave98: StrokePoint[] = [];
+      for (let i = 0; i <= 48; i++) {
+        const f = i / 48;
+        wave98.push({
+          x: 98 + f * 98,
+          y: 100 + Math.sin(f * Math.PI * 5.5) * 15,
+          pressure: 0.5,
+          tiltX: 0,
+          tiltY: 0,
+          t: i * 10,
+        });
+      }
+      expect(isScratchOutGesture(wave98, [line], 'ballpoint', 1, 'strict').triggered).toBe(false);
+      expect(isScratchOutGesture(wave98, [line], 'ballpoint', 1, 'balanced').triggered).toBe(false);
+      expect(isScratchOutGesture(wave98, [line], 'ballpoint', 1, 'sensitive').triggered).toBe(true);
+    });
+
+    it('bounds band enclosure to the hit span so a long trailing tail does not swallow distant punctuation', () => {
+      const target1: Stroke = {
+        ...existing,
+        id: 'tail-t1',
+        points: pts([
+          [100, 104],
+          [115, 118],
+        ]),
+        bbox: computeBBox(
+          [
+            { x: 100, y: 104 },
+            { x: 115, y: 118 },
+          ],
+          4
+        ),
+      };
+      const target2: Stroke = {
+        ...existing,
+        id: 'tail-t2',
+        points: pts([
+          [140, 104],
+          [155, 118],
+        ]),
+        bbox: computeBBox(
+          [
+            { x: 140, y: 104 },
+            { x: 155, y: 118 },
+          ],
+          4
+        ),
+      };
+      // Distant period far inside the long overshoot tail at x=255
+      const distantDot: Stroke = {
+        ...existing,
+        id: 'distant-dot',
+        points: [{ x: 255, y: 100, pressure: 0.5, tiltX: 0, tiltY: 0, t: 1000 }],
+        bbox: { minX: 253, minY: 98, maxX: 257, maxY: 102 },
+      };
+      // Scratch-out hits t1 & t2 at x=95..160, then sweeps out to x=280 along y=126 (missing dot at y=100)
+      const tailScratch = pts([
+        [95, 106],
+        [160, 110],
+        [96, 114],
+        [162, 116],
+        [96, 120],
+        [280, 124],
+        [280, 96],
+      ]);
+      const res = isScratchOutGesture(tailScratch, [target1, target2, distantDot]);
+      expect(res.triggered).toBe(true);
+      expect(res.erasedIds).toEqual(expect.arrayContaining(['tail-t1', 'tail-t2']));
+      expect(res.erasedIds).not.toContain('distant-dot');
+    });
   });
 
   describe('detectInstantLassoGesture & isLeftMarginSwipe', () => {

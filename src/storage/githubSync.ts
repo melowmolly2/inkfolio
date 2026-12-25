@@ -747,6 +747,38 @@ async function syncAllWithGitHubImpl(
     warnings.push(`Xung đột trên "${localNb.title}" — đã giữ bản sao cục bộ và tải bản GitHub.`);
   };
 
+  const parseRemoteNotebookPackage = async (
+    rawText: string,
+    displayName: string,
+    opts?: { warnOnFailure?: boolean }
+  ): Promise<AnySerializedNotebookPackage | null> => {
+    try {
+      const rawParsed = JSON.parse(rawText) as unknown;
+      if (isEncryptedEnvelope(rawParsed)) {
+        const pass = config.e2eePassphrase?.trim() ?? '';
+        if (!pass) {
+          if (opts?.warnOnFailure) {
+            warnings.push(`"${displayName}" đã mã hóa E2EE nhưng chưa nhập mật khẩu — bỏ qua tải về.`);
+          }
+          return null;
+        }
+        try {
+          const decrypted = await decryptJsonWithPassphrase(rawParsed, pass);
+          const parsed = JSON.parse(decrypted) as unknown;
+          return isAnySerializedPackage(parsed) ? parsed : null;
+        } catch {
+          if (opts?.warnOnFailure) {
+            warnings.push(`Không giải mã được "${displayName}" (sai mật khẩu E2EE hoặc dữ liệu lỗi).`);
+          }
+          return null;
+        }
+      }
+      return isAnySerializedPackage(rawParsed) ? rawParsed : null;
+    } catch {
+      return null;
+    }
+  };
+
   const uploadWithConflictRecovery = async (
     localNb: Notebook,
     targetPath: string,
@@ -770,14 +802,10 @@ async function syncAllWithGitHubImpl(
         fetchImpl
       );
       if (rawRemote) {
-        try {
-          const parsedRemote = JSON.parse(rawRemote) as unknown;
-          if (isAnySerializedPackage(parsedRemote) && parsedRemote.format === 'inkfolio-v2') {
-            preservedRefs = new Map(parsedRemote.assetRefs.map((r) => [r.id, r]));
-            serialized = await serializeNotebookPackageV2(localNb, preservedRefs);
-          }
-        } catch {
-          // Ignore malformed remote JSON when attempting ref preservation
+        const parsedRemote = await parseRemoteNotebookPackage(rawRemote, localNb.title);
+        if (parsedRemote && parsedRemote.format === 'inkfolio-v2') {
+          preservedRefs = new Map(parsedRemote.assetRefs.map((r) => [r.id, r]));
+          serialized = await serializeNotebookPackageV2(localNb, preservedRefs);
         }
       }
     }
@@ -873,20 +901,18 @@ async function syncAllWithGitHubImpl(
           fetchImpl
         );
         if (latestRaw) {
-          try {
-            const latestPkg = JSON.parse(latestRaw) as unknown;
-            if (isAnySerializedPackage(latestPkg)) {
-              const latestHash = computeNotebookContentHash(latestPkg.notebook);
-              if (latestHash === computeNotebookContentHash(localNb)) {
-                recordSyncMeta(localNb, targetPath);
-                skipped++;
-                return;
-              }
-              await preserveConflictAndPullRemote(localNb, latestPkg, undefined, targetPath);
+          const latestPkg = await parseRemoteNotebookPackage(latestRaw, localNb.title, {
+            warnOnFailure: true,
+          });
+          if (latestPkg) {
+            const latestHash = computeNotebookContentHash(latestPkg.notebook);
+            if (latestHash === computeNotebookContentHash(localNb)) {
+              recordSyncMeta(localNb, targetPath);
+              skipped++;
               return;
             }
-          } catch {
-            // Fall through to warning
+            await preserveConflictAndPullRemote(localNb, latestPkg, undefined, targetPath);
+            return;
           }
         }
         warnings.push(`"${localNb.title}": tệp trên GitHub vừa thay đổi (HTTP ${err.status}), hãy đồng bộ lại.`);
@@ -980,29 +1006,10 @@ async function syncAllWithGitHubImpl(
     const rawText = await fetchRemoteFileContent(owner, repo, branch, entry, config.token, fetchImpl);
     if (!rawText) continue;
 
-    let parsedPkg: unknown;
-    try {
-      const rawParsed = JSON.parse(rawText) as unknown;
-      if (isEncryptedEnvelope(rawParsed)) {
-        const pass = config.e2eePassphrase?.trim() ?? '';
-        if (!pass) {
-          warnings.push(`"${entry.name}" đã mã hóa E2EE nhưng chưa nhập mật khẩu — bỏ qua tải về.`);
-          continue;
-        }
-        try {
-          const decrypted = await decryptJsonWithPassphrase(rawParsed, pass);
-          parsedPkg = JSON.parse(decrypted);
-        } catch {
-          warnings.push(`Không giải mã được "${entry.name}" (sai mật khẩu E2EE hoặc dữ liệu lỗi).`);
-          continue;
-        }
-      } else {
-        parsedPkg = rawParsed;
-      }
-    } catch {
-      continue;
-    }
-    if (!isAnySerializedPackage(parsedPkg)) {
+    const parsedPkg = await parseRemoteNotebookPackage(rawText, entry.name, {
+      warnOnFailure: true,
+    });
+    if (!parsedPkg) {
       continue;
     }
     const pkg = parsedPkg;

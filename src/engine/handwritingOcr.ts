@@ -1,7 +1,7 @@
 import type { BBox, Stroke } from '../types/note';
 import { renderStroke } from './strokeRenderer';
 
-export type OcrProvider = 'gemini' | 'openai' | 'ollama';
+export type OcrProvider = 'windows' | 'gemini' | 'openai' | 'ollama';
 export type OcrMode = 'text' | 'math';
 
 export interface OcrConfig {
@@ -17,6 +17,11 @@ export const OCR_CONFIG_STORAGE_KEY = 'inkfolio:ocr:config';
 export const OCR_CONFIG_CHANGED_EVENT = 'inkfolio:ocr-config-changed';
 
 export const OCR_PROVIDER_PRESETS: Record<OcrProvider, { endpoint: string; model: string; requiresKey: boolean }> = {
+  windows: {
+    endpoint: 'native://windows-ocr',
+    model: 'Windows.Media.Ocr',
+    requiresKey: false,
+  },
   gemini: {
     endpoint: 'https://generativelanguage.googleapis.com/v1beta',
     model: 'gemini-2.5-flash',
@@ -34,11 +39,29 @@ export const OCR_PROVIDER_PRESETS: Record<OcrProvider, { endpoint: string; model
   },
 };
 
+export function isTauriWindowsDesktop(): boolean {
+  if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return false;
+  if (typeof navigator === 'undefined') return false;
+  return /windows/i.test(navigator.userAgent);
+}
+
+export async function checkWindowsOcrAvailable(): Promise<boolean> {
+  if (!isTauriWindowsDesktop()) return false;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke<boolean>('is_windows_ocr_available');
+  } catch {
+    return false;
+  }
+}
+
 export function loadOcrConfig(): OcrConfig {
+  const defaultProvider: OcrProvider = isTauriWindowsDesktop() ? 'windows' : 'ollama';
+  const defaultPreset = OCR_PROVIDER_PRESETS[defaultProvider];
   const defaultCfg: OcrConfig = {
-    provider: 'ollama',
-    endpoint: OCR_PROVIDER_PRESETS.ollama.endpoint,
-    model: OCR_PROVIDER_PRESETS.ollama.model,
+    provider: defaultProvider,
+    endpoint: defaultPreset.endpoint,
+    model: defaultPreset.model,
     apiKey: '',
     autoIndex: false,
     autoIndexMode: 'text',
@@ -49,9 +72,12 @@ export function loadOcrConfig(): OcrConfig {
     if (!raw) return defaultCfg;
     const parsed = JSON.parse(raw) as Partial<OcrConfig>;
     const provider: OcrProvider =
-      parsed.provider === 'gemini' || parsed.provider === 'openai' || parsed.provider === 'ollama'
+      parsed.provider === 'windows' ||
+      parsed.provider === 'gemini' ||
+      parsed.provider === 'openai' ||
+      parsed.provider === 'ollama'
         ? parsed.provider
-        : 'ollama';
+        : defaultProvider;
     const preset = OCR_PROVIDER_PRESETS[provider];
     const autoIndexMode: OcrMode = parsed.autoIndexMode === 'math' ? 'math' : 'text';
     return {
@@ -86,6 +112,7 @@ export function saveOcrConfig(config: OcrConfig): void {
 }
 
 export function isOcrConfigReady(config: OcrConfig): boolean {
+  if (config.provider === 'windows') return true;
   if (!config.endpoint.trim() || !config.model.trim()) return false;
   if (OCR_PROVIDER_PRESETS[config.provider].requiresKey && !config.apiKey.trim()) {
     return false;
@@ -231,6 +258,15 @@ export async function runHandwritingOcr(
   language: string,
   fetchImpl: typeof fetch = fetch
 ): Promise<string> {
+  if (config.provider === 'windows') {
+    const { invoke } = await import('@tauri-apps/api/core');
+    const raw = await invoke<string>('run_windows_ocr', {
+      pngBase64: base64Png,
+      languageHint: language,
+    });
+    return normalizeOcrOutput(raw, mode);
+  }
+
   const prompt = buildOcrPrompt(mode, language);
   const endpoint = config.endpoint.trim().replace(/\/+$/, '');
   const model = config.model.trim();

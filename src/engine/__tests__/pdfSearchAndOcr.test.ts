@@ -155,6 +155,9 @@ describe('handwritingOcr helpers', () => {
     expect(
       isOcrConfigReady({ provider: 'openai', endpoint: 'https://api.openai.com/v1', model: 'gpt-4o-mini', apiKey: 'sk-test' })
     ).toBe(true);
+    expect(
+      isOcrConfigReady({ provider: 'windows', endpoint: 'native://windows-ocr', model: 'Windows.Media.Ocr', apiKey: '' })
+    ).toBe(true);
 
     const ls = new Map<string, string>();
     vi.stubGlobal('localStorage', {
@@ -173,6 +176,14 @@ describe('handwritingOcr helpers', () => {
     const reloaded = loadOcrConfig();
     expect(reloaded.autoIndex).toBe(true);
     expect(reloaded.autoIndexMode).toBe('math');
+
+    saveOcrConfig({
+      provider: 'windows',
+      endpoint: 'native://windows-ocr',
+      model: 'Windows.Media.Ocr',
+      apiKey: '',
+    });
+    expect(loadOcrConfig().provider).toBe('windows');
     vi.unstubAllGlobals();
   });
 });

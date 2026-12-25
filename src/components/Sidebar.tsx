@@ -252,7 +252,7 @@ export function Sidebar() {
   };
 
   return (
-    <aside className="w-72 shrink-0 flex flex-col border-r border-zinc-200 bg-zinc-50/95 dark:border-zinc-800 dark:bg-zinc-900/95 select-none">
+    <aside data-tour="sidebar" className="w-72 shrink-0 flex flex-col border-r border-zinc-200 bg-zinc-50/95 dark:border-zinc-800 dark:bg-zinc-900/95 select-none">
       {/* Primary Actions */}
       <div className="p-3 space-y-2 border-b border-zinc-200/80 dark:border-zinc-800">
         <button

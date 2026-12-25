@@ -7,9 +7,11 @@ export interface ColorSwatch {
 export const INK_SWATCHES: readonly ColorSwatch[] = [
   { name: 'Charcoal', hex: '#18181b', labelKey: 'swatch.charcoal' },
   { name: 'Cobalt Blue', hex: '#2563eb', labelKey: 'swatch.cobalt' },
-  { name: 'Crimson', hex: '#dc2626', labelKey: 'swatch.crimson' },
+  { name: 'Teal', hex: '#0891b2', labelKey: 'swatch.teal' },
   { name: 'Forest Green', hex: '#15803d', labelKey: 'swatch.forest' },
   { name: 'Amber', hex: '#d97706', labelKey: 'swatch.amber' },
+  { name: 'Crimson', hex: '#dc2626', labelKey: 'swatch.crimson' },
+  { name: 'Rose', hex: '#db2777', labelKey: 'swatch.rose' },
   { name: 'Plum', hex: '#7c3aed', labelKey: 'swatch.plum' },
 ];
 
@@ -95,7 +97,7 @@ function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
   return [h, s, l];
 }
 
-function hslToHex(h: number, s: number, l: number): string {
+function hslToRgb(h: number, s: number, l: number): [number, number, number] {
   const hue2rgb = (p: number, q: number, t: number) => {
     let tn = t;
     if (tn < 0) tn += 1;
@@ -117,16 +119,48 @@ function hslToHex(h: number, s: number, l: number): string {
     g = hue2rgb(p, q, h);
     b = hue2rgb(p, q, h - 1 / 3);
   }
-  const toHex = (x: number) =>
-    Math.round(Math.max(0, Math.min(255, x * 255)))
-      .toString(16)
-      .padStart(2, '0');
+  return [
+    Math.round(Math.max(0, Math.min(255, r * 255))),
+    Math.round(Math.max(0, Math.min(255, g * 255))),
+    Math.round(Math.max(0, Math.min(255, b * 255))),
+  ];
+}
+
+function rgbToHex(r: number, g: number, b: number): string {
+  const toHex = (x: number) => Math.max(0, Math.min(255, Math.round(x))).toString(16).padStart(2, '0');
   return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
 }
 
+function relativeLuminance(r: number, g: number, b: number): number {
+  const lin = (v: number) => {
+    const c = v / 255;
+    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+
+function contrastRatioRgb(a: [number, number, number], b: [number, number, number]): number {
+  const la = relativeLuminance(a[0], a[1], a[2]);
+  const lb = relativeLuminance(b[0], b[1], b[2]);
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+}
+
+/** Lightest dark-theme paper background (Nord #2e3440) used as the WCAG floor. */
+const DARK_PAPER_FLOOR_RGB: [number, number, number] = [46, 52, 64];
+const DARK_MODE_MIN_CONTRAST = 4.7;
+
+export function getContrastRatio(hexA: string, hexB: string): number {
+  const a = parseHex(hexA);
+  const b = parseHex(hexB);
+  if (!a || !b) return 1;
+  return contrastRatioRgb(a, b);
+}
+
 /**
- * Adapts an ink hex color so dark inks stay crisp on dark paper (#1a1c21)
- * and very light inks remain readable on light paper (#ffffff).
+ * Adapts an ink hex color so dark inks stay crisp and vivid on every dark paper
+ * theme (#000000 AMOLED, #1a1c21 Dark, #282a36 Dracula, #272822 Monokai, #2e3440 Nord)
+ * while preserving chroma for saturated dark colors (e.g. Forest Green, Navy, Maroon),
+ * and keeping very light neutral inks readable on light paper (#ffffff).
  */
 export function adaptInkColor(hex: string, darkMode: boolean): string {
   const rgb = parseHex(hex);
@@ -134,19 +168,33 @@ export function adaptInkColor(hex: string, darkMode: boolean): string {
   const [h, s, l] = rgbToHsl(rgb[0], rgb[1], rgb[2]);
 
   if (darkMode) {
-    if (l < 0.3) {
-      const targetL = Math.min(0.94, 0.9 - l * 0.5);
-      return hslToHex(h, Math.min(s, 0.25), targetL);
+    // True neutral / near-black ink -> crisp soft white/silver
+    if (s < 0.18 && l < 0.45) {
+      const targetL = Math.min(0.94, 0.92 - l * 0.45);
+      const [r, g, b] = hslToRgb(h, Math.min(s, 0.12), targetL);
+      return rgbToHex(r, g, b);
     }
-    if (l < 0.62) {
-      const targetL = Math.min(0.78, l + 0.18);
-      return hslToHex(h, Math.max(s * 0.95, 0.5), targetL);
+
+    // Already high-contrast light colors (e.g. white or bright neon chosen by user)
+    if (contrastRatioRgb(rgb, DARK_PAPER_FLOOR_RGB) >= DARK_MODE_MIN_CONTRAST) {
+      return hex;
     }
-    return hex;
+
+    // Chromatic colors (including deep greens, blues, reds) -> preserve vivid chroma
+    // and lift lightness until WCAG AA+ contrast is guaranteed on all dark themes.
+    const targetS = Math.min(0.95, Math.max(s * 1.18, 0.68));
+    let targetL = Math.max(l, 0.56);
+    let cand = hslToRgb(h, targetS, targetL);
+    while (contrastRatioRgb(cand, DARK_PAPER_FLOOR_RGB) < DARK_MODE_MIN_CONTRAST && targetL < 0.86) {
+      targetL = Math.min(0.86, targetL + 0.015);
+      cand = hslToRgb(h, targetS, targetL);
+    }
+    return rgbToHex(cand[0], cand[1], cand[2]);
   }
 
   if (l > 0.85 && s < 0.25) {
-    return hslToHex(h, s, 0.15);
+    const [r, g, b] = hslToRgb(h, s, 0.15);
+    return rgbToHex(r, g, b);
   }
   return hex;
 }

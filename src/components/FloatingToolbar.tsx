@@ -36,6 +36,7 @@ import type { StampKind } from '../engine/stamps';
 import { useT, type TranslationKey } from '../i18n';
 import { useAppStore } from '../store/useAppStore';
 import type { ActiveTool, PenPreset, PenTool } from '../types/note';
+import { ColorPickerPopover } from './ColorPickerPopover';
 
 const BUILTIN_PRESET_KEYS: Record<string, 'preset.black' | 'preset.blue' | 'preset.red' | 'preset.hl'> = {
   'preset-black': 'preset.black',
@@ -89,7 +90,9 @@ export function FloatingToolbar() {
     pressureEnabled,
     togglePressureEnabled,
     scratchOutEnabled,
+    scratchOutSensitivity,
     toggleScratchOut,
+    setScratchOutSensitivity,
     instantLassoEnabled,
     toggleInstantLasso,
     holdToShapeEnabled,
@@ -131,7 +134,9 @@ export function FloatingToolbar() {
         pressureEnabled: s.pressureEnabled,
         togglePressureEnabled: s.togglePressureEnabled,
         scratchOutEnabled: s.scratchOutEnabled,
+        scratchOutSensitivity: s.scratchOutSensitivity,
         toggleScratchOut: s.toggleScratchOut,
+        setScratchOutSensitivity: s.setScratchOutSensitivity,
         instantLassoEnabled: s.instantLassoEnabled,
         toggleInstantLasso: s.toggleInstantLasso,
         holdToShapeEnabled: s.holdToShapeEnabled,
@@ -153,6 +158,7 @@ export function FloatingToolbar() {
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [stampsOpen, setStampsOpen] = useState(false);
+  const [colorPickerOpen, setColorPickerOpen] = useState(false);
   const [collapsed, setCollapsed] = useState<boolean>(readInitialCollapsed);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const pdfInputRef = useRef<HTMLInputElement>(null);
@@ -175,6 +181,7 @@ export function FloatingToolbar() {
       if (next) {
         setSettingsOpen(false);
         setStampsOpen(false);
+        setColorPickerOpen(false);
       }
       persistCollapsed(next);
       return next;
@@ -334,6 +341,45 @@ export function FloatingToolbar() {
                 className="h-4 w-4 accent-blue-600"
               />
             </label>
+
+            {scratchOutEnabled && (
+              <div className="flex items-center justify-between gap-2 pl-2 border-l-2 border-zinc-200 dark:border-zinc-700">
+                <span className="text-[11px] text-zinc-600 dark:text-zinc-400">
+                  {t('toolbar.scratchOutSensitivity')}
+                </span>
+                <div
+                  role="group"
+                  aria-label={t('toolbar.scratchOutSensitivity')}
+                  className="inline-flex rounded-md border border-zinc-200 bg-zinc-100 p-0.5 dark:border-zinc-700 dark:bg-zinc-800"
+                >
+                  {(['strict', 'balanced', 'sensitive'] as const).map((level) => {
+                    const active = scratchOutSensitivity === level;
+                    const labelKey =
+                      level === 'strict'
+                        ? 'toolbar.scratchOutStrict'
+                        : level === 'balanced'
+                          ? 'toolbar.scratchOutBalanced'
+                          : 'toolbar.scratchOutSensitive';
+                    return (
+                      <button
+                        key={level}
+                        type="button"
+                        data-testid={`scratchout-sensitivity-${level}`}
+                        aria-pressed={active}
+                        onClick={() => setScratchOutSensitivity(level)}
+                        className={`rounded px-2 py-0.5 text-[11px] font-medium transition ${
+                          active
+                            ? 'bg-white text-blue-600 shadow-xs dark:bg-zinc-700 dark:text-blue-400'
+                            : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200'
+                        }`}
+                      >
+                        {t(labelKey)}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             <label className="flex items-center justify-between cursor-pointer">
               <div>
@@ -518,6 +564,20 @@ export function FloatingToolbar() {
         </div>
       )}
 
+      {/* Color Picker Popover */}
+      {colorPickerOpen && (
+        <ColorPickerPopover
+          color={config.color}
+          darkMode={darkMode}
+          isHighlighter={currentPen === 'highlighter'}
+          onSelect={(hex) => {
+            updateToolConfig(currentPen, { color: hex });
+            if (!isPenTool(activeTool)) setActiveTool(currentPen);
+          }}
+          onClose={() => setColorPickerOpen(false)}
+        />
+      )}
+
       {/* Quick 1-tap Pen Presets Strip */}
       <div className="pointer-events-auto flex max-w-[96vw] overflow-x-auto items-center gap-1 rounded-full border border-zinc-200/85 bg-white/85 px-2.5 py-1 shadow-md backdrop-blur-md dark:border-zinc-700/80 dark:bg-zinc-900/85">
         {penPresets.map((preset) => {
@@ -576,7 +636,10 @@ export function FloatingToolbar() {
       </div>
 
       {/* Main Dock */}
-      <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1 rounded-2xl border border-zinc-200/90 bg-white/90 px-2.5 py-1.5 shadow-xl backdrop-blur-md dark:border-zinc-700/80 dark:bg-zinc-900/90">
+      <div
+        data-tour="toolbar"
+        className="pointer-events-auto flex flex-wrap items-center justify-center gap-1 rounded-2xl border border-zinc-200/90 bg-white/90 px-2.5 py-1.5 shadow-xl backdrop-blur-md dark:border-zinc-700/80 dark:bg-zinc-900/90"
+      >
         {/* Tools */}
         <div className="flex items-center gap-0.5">
           {toolItems.map((item) => {
@@ -585,7 +648,7 @@ export function FloatingToolbar() {
               <button
                 key={item.id}
                 type="button"
-                data-testid={item.id === 'tape' ? 'tool-tape-btn' : undefined}
+                data-testid={`tool-${item.id}-btn`}
                 onClick={() => setActiveTool(item.id)}
                 title={item.shortcut ? `${item.label} (${item.shortcut})` : item.label}
                 className={`flex h-9 w-9 items-center justify-center rounded-xl transition-all active:scale-95 ${
@@ -700,18 +763,39 @@ export function FloatingToolbar() {
                 );
               })}
 
-              <label
-                title={t('toolbar.customColor')}
-                className="relative flex h-5 w-5 cursor-pointer items-center justify-center rounded-full border border-dashed border-zinc-400 text-[10px] font-bold text-zinc-500 hover:border-blue-500 overflow-hidden"
-              >
-                <span>+</span>
-                <input
-                  type="color"
-                  value={config.color}
-                  onChange={(e) => updateToolConfig(currentPen, { color: e.target.value })}
-                  className="absolute inset-0 opacity-0 cursor-pointer"
-                />
-              </label>
+              {(() => {
+                const isCustomColor = !swatches.some(
+                  (sw) => sw.hex.toLowerCase() === config.color.toLowerCase()
+                );
+                const customDisplayHex =
+                  currentPen === 'highlighter'
+                    ? config.color
+                    : adaptInkColor(config.color, darkMode);
+                return (
+                  <button
+                    type="button"
+                    data-testid="custom-color-btn"
+                    title={t('toolbar.customColor')}
+                    aria-label={t('toolbar.customColor')}
+                    aria-expanded={colorPickerOpen}
+                    onClick={() => {
+                      setSettingsOpen(false);
+                      setStampsOpen(false);
+                      setColorPickerOpen((v) => !v);
+                    }}
+                    className={`flex h-5 w-5 items-center justify-center rounded-full border text-[10px] font-bold transition-transform ${
+                      isCustomColor
+                        ? 'scale-115 ring-2 ring-blue-500 ring-offset-1 dark:ring-offset-zinc-900 border-white text-white'
+                        : colorPickerOpen
+                          ? 'ring-2 ring-blue-500 ring-offset-1 dark:ring-offset-zinc-900 border-blue-500 text-blue-600 dark:text-blue-400'
+                          : 'border-dashed border-zinc-400 text-zinc-500 hover:border-blue-500 hover:scale-110'
+                    }`}
+                    style={isCustomColor ? { backgroundColor: customDisplayHex } : undefined}
+                  >
+                    <span className={isCustomColor ? 'drop-shadow-xs' : undefined}>+</span>
+                  </button>
+                );
+              })()}
             </div>
 
             <div className="h-5 w-px bg-zinc-200 dark:bg-zinc-700" />

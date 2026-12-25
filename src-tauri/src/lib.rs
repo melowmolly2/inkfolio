@@ -6,6 +6,8 @@ use tauri::Manager;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod ink_import;
 
+mod windows_ocr;
+
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod ink_import {
     #[tauri::command]
@@ -347,8 +349,13 @@ fn list_synced_notebooks(app: tauri::AppHandle) -> Result<Vec<SyncedFile>, Strin
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
+    let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let builder = builder
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init());
+
+    builder
         .invoke_handler(tauri::generate_handler![
             get_sync_dir,
             set_sync_dir,
@@ -356,7 +363,9 @@ pub fn run() {
             write_exported_file,
             list_synced_notebooks,
             ink_import::import_ms_journal_ink_path,
-            ink_import::read_local_file_bytes
+            ink_import::read_local_file_bytes,
+            windows_ocr::is_windows_ocr_available,
+            windows_ocr::run_windows_ocr
         ])
         .run(tauri::generate_context!())
         .expect("error while running InkFolio Tauri application");

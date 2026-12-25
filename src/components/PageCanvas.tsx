@@ -1,26 +1,14 @@
 import { Suspense, lazy, memo, useCallback, useEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import {
-  ArrowClockwise,
   ArrowsDownUp,
-  BookmarkSimple,
-  Copy,
-  Eraser,
-  Export,
-  Eye,
-  Image as ImageIcon,
-  Lasso,
-  Lock,
-  LockOpen,
-  MagicWand,
-  Palette,
-  Plus,
-  Printer,
   Scissors,
-  TextT,
-  Trash,
   X,
 } from '@phosphor-icons/react';
+import { ImageBlockOverlay } from './canvas/ImageBlockOverlay';
+import { PageContextMenu, type PageContextMenuState } from './canvas/PageContextMenu';
+import { PageHeaderBar } from './canvas/PageHeaderBar';
+import { SelectionOverlay } from './canvas/SelectionOverlay';
 import {
   computeCanvasTileRect,
   type CanvasTileRect,
@@ -32,19 +20,11 @@ import {
   selectByLasso,
 } from '../engine/gestures';
 import {
-  LINE_SPACING_STEP,
-  MAX_LINE_SPACING,
-  MIN_LINE_SPACING,
-  PAPER_TEMPLATES,
-  SPACING_PRESET_LABELS,
-  clampLineSpacing,
-  findExactSpacingPreset,
-  getSpacingForTemplate,
   renderPaperBackground,
 } from '../engine/paperRenderer';
 import { detectRulerEdgeLock, projectPointOntoRulerEdge } from '../engine/ruler';
 import { recognizeShape } from '../engine/shapeRecognition';
-import { adaptInkColor, getHighlighterComposite, getInkSwatches } from '../engine/smartColor';
+import { adaptInkColor, getHighlighterComposite } from '../engine/smartColor';
 import {
   computeBBox,
   computeShapeBBox,
@@ -53,9 +33,9 @@ import {
   renderStroke,
 } from '../engine/strokeRenderer';
 import { getTheme } from '../engine/themes';
-import { useT, type TranslationKey } from '../i18n';
+import { useT } from '../i18n';
 import { setPointerDrawingActive, useAppStore } from '../store/useAppStore';
-import type { ImageBlock, Page, PaperTemplate, PenTool, ShapeData, Stroke, StrokePoint } from '../types/note';
+import type { ImageBlock, Page, PenTool, ShapeData, Stroke, StrokePoint } from '../types/note';
 import { RulerOverlay } from './RulerOverlay';
 import { TextBlockItem } from './TextBlockItem';
 import {
@@ -83,258 +63,6 @@ interface Props {
   scrollContainerRef: React.RefObject<HTMLDivElement | null>;
 }
 
-function ImageBlockOverlay({
-  pageId,
-  block,
-  zoom,
-  isSelected,
-  interactive,
-}: {
-  pageId: string;
-  block: ImageBlock;
-  zoom: number;
-  isSelected: boolean;
-  interactive: boolean;
-}) {
-  const { t } = useT();
-  const { updateImageBlock, deleteImageBlock, snapshotHistory } = useAppStore();
-  const cleanupPointerRef = useRef<(() => void) | null>(null);
-  useEffect(() => () => cleanupPointerRef.current?.(), []);
-
-  const handleDrag = (e: React.PointerEvent) => {
-    if (!interactive || block.locked) return;
-    if (e.button !== 0 && e.pointerType !== 'pen') return;
-    e.preventDefault();
-    e.stopPropagation();
-    cleanupPointerRef.current?.();
-    const targetEl = e.currentTarget as HTMLElement;
-    const pointerId = e.pointerId;
-    try {
-      targetEl.setPointerCapture(pointerId);
-    } catch {
-      // Ignore if pointer capture unavailable
-    }
-    const sx = e.clientX;
-    const sy = e.clientY;
-    const ox = block.x;
-    const oy = block.y;
-    let snapshotted = false;
-    const onMove = (mv: PointerEvent) => {
-      if (mv.pointerId !== pointerId) return;
-      const dx = (mv.clientX - sx) / zoom;
-      const dy = (mv.clientY - sy) / zoom;
-      if (!snapshotted && (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5)) {
-        snapshotHistory();
-        snapshotted = true;
-      }
-      updateImageBlock(
-        pageId,
-        block.id,
-        { x: Math.max(0, ox + dx), y: Math.max(0, oy + dy) },
-        false
-      );
-    };
-    const cleanup = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
-      try {
-        if (targetEl.hasPointerCapture(pointerId)) targetEl.releasePointerCapture(pointerId);
-      } catch {
-        // Ignore
-      }
-      if (cleanupPointerRef.current === cleanup) {
-        cleanupPointerRef.current = null;
-      }
-    };
-    const onUp = (up: PointerEvent) => {
-      if (up.pointerId !== pointerId) return;
-      cleanup();
-      if (snapshotted) {
-        updateImageBlock(
-          pageId,
-          block.id,
-          { x: Math.max(0, ox + (up.clientX - sx) / zoom), y: Math.max(0, oy + (up.clientY - sy) / zoom) },
-          false
-        );
-      }
-    };
-    cleanupPointerRef.current = cleanup;
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
-  };
-
-  const handleResize = (e: React.PointerEvent) => {
-    if (block.locked) return;
-    if (e.button !== 0 && e.pointerType !== 'pen') return;
-    e.preventDefault();
-    e.stopPropagation();
-    cleanupPointerRef.current?.();
-    const targetEl = e.currentTarget as HTMLElement;
-    const pointerId = e.pointerId;
-    try {
-      targetEl.setPointerCapture(pointerId);
-    } catch {
-      // Ignore
-    }
-    const sx = e.clientX;
-    const sy = e.clientY;
-    const ow = block.width;
-    const oh = block.height;
-    const ratio = ow / Math.max(1, oh);
-    let snapshotted = false;
-
-    const computeSize = (clientX: number, clientY: number, shiftKey: boolean) => {
-      const dx = (clientX - sx) / zoom;
-      const dy = (clientY - sy) / zoom;
-      const minSide = 16;
-      if (shiftKey) {
-        return {
-          width: Math.max(minSide, Math.round(ow + dx)),
-          height: Math.max(minSide, Math.round(oh + dy)),
-        };
-      }
-      if (Math.abs(dx) >= Math.abs(dy)) {
-        const minW = Math.max(minSide, Math.round(minSide * ratio));
-        const nw = Math.max(minW, Math.round(ow + dx));
-        return { width: nw, height: Math.max(minSide, Math.round(nw / ratio)) };
-      }
-      const minH = Math.max(minSide, Math.round(minSide / ratio));
-      const nh = Math.max(minH, Math.round(oh + dy));
-      return { width: Math.max(minSide, Math.round(nh * ratio)), height: nh };
-    };
-
-    const onMove = (mv: PointerEvent) => {
-      if (mv.pointerId !== pointerId) return;
-      if (!snapshotted && (Math.abs(mv.clientX - sx) > 0.5 || Math.abs(mv.clientY - sy) > 0.5)) {
-        snapshotHistory();
-        snapshotted = true;
-      }
-      updateImageBlock(pageId, block.id, computeSize(mv.clientX, mv.clientY, mv.shiftKey), false);
-    };
-    const cleanup = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
-      try {
-        if (targetEl.hasPointerCapture(pointerId)) targetEl.releasePointerCapture(pointerId);
-      } catch {
-        // Ignore
-      }
-      if (cleanupPointerRef.current === cleanup) {
-        cleanupPointerRef.current = null;
-      }
-    };
-    const onUp = (up: PointerEvent) => {
-      if (up.pointerId !== pointerId) return;
-      cleanup();
-      if (snapshotted) {
-        updateImageBlock(pageId, block.id, computeSize(up.clientX, up.clientY, up.shiftKey), false);
-      }
-    };
-    cleanupPointerRef.current = cleanup;
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
-  };
-
-  const cycleOpacity = () => {
-    const cur = block.opacity ?? 1;
-    const next = cur > 0.75 ? 0.6 : cur > 0.4 ? 0.3 : 1;
-    updateImageBlock(pageId, block.id, { opacity: next });
-  };
-
-  const rotate90 = () => {
-    const next = ((block.rotation ?? 0) + 90) % 360;
-    updateImageBlock(pageId, block.id, { rotation: next });
-  };
-
-  const toggleLock = () => {
-    updateImageBlock(pageId, block.id, { locked: !block.locked });
-  };
-
-  return (
-    <div
-      onPointerDown={handleDrag}
-      style={{
-        left: block.x * zoom,
-        top: block.y * zoom,
-        width: block.width * zoom,
-        height: block.height * zoom,
-        transform: block.rotation ? `rotate(${block.rotation}deg)` : undefined,
-        transformOrigin: 'center center',
-        touchAction: 'none',
-      }}
-      className={`group absolute z-[5] rounded transition-all ${
-        !interactive
-          ? 'pointer-events-none'
-          : block.locked
-            ? isSelected
-              ? 'pointer-events-auto cursor-default ring-2 ring-amber-500/90'
-              : 'pointer-events-none'
-            : isSelected
-              ? 'pointer-events-auto cursor-move ring-2 ring-blue-500'
-              : 'pointer-events-auto cursor-move hover:ring-1 hover:ring-blue-400/70'
-      }`}
-    >
-      <div
-        onPointerDown={(e) => e.stopPropagation()}
-        className={`absolute -top-9 right-0 items-center gap-1 rounded-lg border border-zinc-200 bg-white/95 px-1.5 py-1 shadow-md backdrop-blur-md dark:border-zinc-700 dark:bg-zinc-900/95 ${
-          isSelected ? 'flex' : 'hidden group-hover:flex'
-        }`}
-      >
-        <button
-          type="button"
-          onClick={rotate90}
-          title={t('page.rotateImage')}
-          className="flex h-6 w-6 items-center justify-center rounded text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
-        >
-          <ArrowClockwise size={13} />
-        </button>
-        <button
-          type="button"
-          onClick={cycleOpacity}
-          title={t('page.imageOpacity', { pct: Math.round((block.opacity ?? 1) * 100) })}
-          className="flex h-6 items-center gap-0.5 rounded px-1 text-[10px] font-semibold text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
-        >
-          <Eye size={12} />
-          <span>{Math.round((block.opacity ?? 1) * 100)}%</span>
-        </button>
-        <button
-          type="button"
-          onClick={toggleLock}
-          title={block.locked ? t('page.unlockImage') : t('page.lockImage')}
-          className={`flex h-6 w-6 items-center justify-center rounded transition-colors ${
-            block.locked
-              ? 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
-              : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800'
-          }`}
-        >
-          {block.locked ? <Lock size={13} weight="fill" /> : <LockOpen size={13} />}
-        </button>
-        <button
-          type="button"
-          onClick={() => deleteImageBlock(pageId, block.id)}
-          title={t('page.deleteImage')}
-          className="flex h-6 w-6 items-center justify-center rounded text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/50"
-        >
-          <Trash size={13} />
-        </button>
-      </div>
-      {!block.locked && (
-        <div
-          onPointerDown={handleResize}
-          title={t('page.resizeProportional')}
-          className={`absolute bottom-0 right-0 h-3.5 w-3.5 cursor-nwse-resize rounded-tl bg-blue-600 ${
-            isSelected ? 'block' : 'hidden group-hover:block'
-          }`}
-        />
-      )}
-    </div>
-  );
-}
-
 let globalLastPenTime = 0;
 
 export const PageCanvas = memo(function PageCanvas({
@@ -352,6 +80,7 @@ export const PageCanvas = memo(function PageCanvas({
     palmRejection,
     pressureEnabled,
     scratchOutEnabled,
+    scratchOutSensitivity,
     instantLassoEnabled,
     holdToShapeEnabled,
     zoom,
@@ -415,6 +144,7 @@ export const PageCanvas = memo(function PageCanvas({
       palmRejection: s.palmRejection,
       pressureEnabled: s.pressureEnabled,
       scratchOutEnabled: s.scratchOutEnabled,
+      scratchOutSensitivity: s.scratchOutSensitivity,
       instantLassoEnabled: s.instantLassoEnabled,
       holdToShapeEnabled: s.holdToShapeEnabled,
       zoom: s.zoom,
@@ -511,18 +241,21 @@ export const PageCanvas = memo(function PageCanvas({
     tileRef.current = effectiveTile;
   });
   const [renderZoom, setRenderZoom] = useState(zoom);
-  const [contextMenu, setContextMenu] = useState<{
-    clientX: number;
-    clientY: number;
-    pageX: number;
-    pageY: number;
-    imageId: string | null;
-    showTemplates: boolean;
-  } | null>(null);
+  const [contextMenu, setContextMenu] = useState<PageContextMenuState | null>(null);
   const [addSpaceBar, setAddSpaceBar] = useState<{
     originY: number;
     currentY: number;
   } | null>(null);
+  const [erasingGhost, setErasingGhost] = useState<{ key: string; strokes: Stroke[] } | null>(null);
+  const erasingGhostTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (erasingGhostTimerRef.current !== null) {
+        window.clearTimeout(erasingGhostTimerRef.current);
+        erasingGhostTimerRef.current = null;
+      }
+    };
+  }, []);
   const contextAnchorRef = useRef<{ x: number; y: number } | null>(null);
   const suppressNextContextMenuRef = useRef(false);
   const activeDirtyRectRef = useRef<ActiveDirtyRect | null>(null);
@@ -899,7 +632,13 @@ export const PageCanvas = memo(function PageCanvas({
     const canvas = committedCanvasRef.current;
     if (!canvas) return;
 
-    const tile = tileRef.current;
+    const tile: CanvasTileRect = {
+      x: effectiveTile.x,
+      y: effectiveTile.y,
+      w: effectiveTile.w,
+      h: effectiveTile.h,
+      tiled: effectiveTile.tiled,
+    };
     const scale = getPixelScale();
     const targetW = Math.max(1, Math.round(tile.w * scale));
     const targetH = Math.max(1, Math.round(tile.h * scale));
@@ -1513,6 +1252,9 @@ export const PageCanvas = memo(function PageCanvas({
       const scale = getPixelScale();
       ctx.save();
       ctx.scale(scale, scale);
+      if (tileRef.current.tiled) {
+        ctx.translate(-tileRef.current.x, -tileRef.current.y);
+      }
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
       for (let i = 1; i < pts.length; i++) {
@@ -1560,6 +1302,7 @@ export const PageCanvas = memo(function PageCanvas({
         if (!fromRawUpdate && d.panLast && scrollContainerRef.current) {
           const dx = nativeEv.clientX - d.panLast.x;
           const dy = nativeEv.clientY - d.panLast.y;
+          d.pathLen += Math.hypot(dx, dy);
           scrollContainerRef.current.scrollLeft -= dx;
           scrollContainerRef.current.scrollTop -= dy;
           d.panLast = { x: nativeEv.clientX, y: nativeEv.clientY };
@@ -1567,7 +1310,7 @@ export const PageCanvas = memo(function PageCanvas({
         return;
       }
 
-      const rect = d.rect ?? canvas.getBoundingClientRect();
+      const rect = d.rect ?? containerRef.current?.getBoundingClientRect() ?? canvas.getBoundingClientRect();
       if (!d.rect) d.rect = rect;
 
       const coalesced = nativeEv.getCoalescedEvents ? nativeEv.getCoalescedEvents() : [nativeEv];
@@ -2164,10 +1907,28 @@ export const PageCanvas = memo(function PageCanvas({
 
       // Scratch-out gesture check (MS Journal signature feature)
       if (scratchOutEnabled && !snappedShape && !lockedRulerEdge) {
-        const scratch = isScratchOutGesture(points, page.strokes, tool, zoom);
+        const scratch = isScratchOutGesture(
+          points,
+          page.strokes,
+          tool,
+          zoom,
+          scratchOutSensitivity
+        );
         if (scratch.triggered) {
           clearActiveOverlay();
           const targetNotebookId = useAppStore.getState().activeNotebookId;
+          const erasedIdSet = new Set(scratch.erasedIds);
+          const ghostStrokes = page.strokes.filter((s) => erasedIdSet.has(s.id));
+          if (ghostStrokes.length > 0) {
+            if (erasingGhostTimerRef.current !== null) {
+              window.clearTimeout(erasingGhostTimerRef.current);
+            }
+            setErasingGhost({ key: crypto.randomUUID(), strokes: ghostStrokes });
+            erasingGhostTimerRef.current = window.setTimeout(() => {
+              setErasingGhost(null);
+              erasingGhostTimerRef.current = null;
+            }, 260);
+          }
           eraseStrokesByIds(page.id, scratch.erasedIds);
           showToast(t('toast.scratchOutErased', { count: scratch.erasedIds.length }), {
             label: t('topbar.undo'),
@@ -2548,6 +2309,7 @@ export const PageCanvas = memo(function PageCanvas({
     const strokeIds = new Set<string>();
     const textIds = new Set<string>();
     const imageIds = new Set<string>();
+    const tapeIds = new Set<string>();
     let minTargetStartY = Infinity;
 
     for (const s of latestPage.strokes) {
@@ -2568,12 +2330,18 @@ export const PageCanvas = memo(function PageCanvas({
         minTargetStartY = Math.min(minTargetStartY, ib.y);
       }
     }
+    for (const tp of latestPage.tapeBlocks ?? []) {
+      if (tp.y >= dragStartY - 4) {
+        tapeIds.add(tp.id);
+        minTargetStartY = Math.min(minTargetStartY, tp.y);
+      }
+    }
 
     const minAllowedY = Number.isFinite(minTargetStartY)
       ? Math.max(12, dragStartY - (minTargetStartY - 12))
       : 12;
     let runningY = dragStartY;
-    const targetIds = { strokeIds, textIds, imageIds };
+    const targetIds = { strokeIds, textIds, imageIds, tapeIds };
 
     const onMove = (mv: PointerEvent) => {
       if (mv.pointerId !== pointerId) return;
@@ -2622,128 +2390,18 @@ export const PageCanvas = memo(function PageCanvas({
   return (
     <div className="group/page relative flex flex-col items-center">
       {/* Subtle Page Header Controls */}
-      <div
-        style={{ maxWidth: page.width * zoom }}
-        className="mb-1.5 flex w-full flex-wrap items-center justify-between gap-y-1 px-1 text-[11px] text-zinc-500 dark:text-zinc-400"
-      >
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="font-medium">
-            {t('page.of', { current: pageIndex + 1, total: totalPages })}
-          </span>
-          <select
-            value={page.template}
-            onChange={(e) => setPageTemplate(page.id, e.target.value as PaperTemplate)}
-            className="rounded border border-zinc-200 bg-white/80 px-1.5 py-0.5 text-[11px] text-zinc-600 outline-none hover:border-zinc-300 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
-          >
-            {PAPER_TEMPLATES.map((tpl) => (
-              <option key={tpl.id} value={tpl.id}>
-                {t(`paper.${tpl.id}`)}
-              </option>
-            ))}
-          </select>
-
-          {page.template !== 'blank' && (
-            <div className="flex items-center gap-1">
-              <div className="flex items-center rounded border border-zinc-200 bg-white/80 p-0.5 dark:border-zinc-700 dark:bg-zinc-800">
-                {SPACING_PRESET_LABELS.map((preset) => {
-                  const active =
-                    findExactSpacingPreset(page.template, page.lineSpacing) === preset.id;
-                  const presetLabel = t(`spacing.${preset.id}`);
-                  const px = getSpacingForTemplate(page.template, preset.id);
-                  return (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      onClick={() => setPageLineSpacing(page.id, px)}
-                      title={`${t('page.spacingTitle', { label: presetLabel })} (${px}px)`}
-                      className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
-                        active
-                          ? 'bg-blue-600 text-white'
-                          : 'text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-700'
-                      }`}
-                    >
-                      {presetLabel}
-                    </button>
-                  );
-                })}
-              </div>
-              <div className="flex items-center rounded border border-zinc-200 bg-white/80 p-0.5 dark:border-zinc-700 dark:bg-zinc-800">
-                <button
-                  type="button"
-                  onClick={() =>
-                    setPageLineSpacing(
-                      page.id,
-                      clampLineSpacing(page.lineSpacing - LINE_SPACING_STEP)
-                    )
-                  }
-                  disabled={page.lineSpacing <= MIN_LINE_SPACING}
-                  className="rounded px-1 py-0.5 text-[10px] font-semibold text-zinc-600 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-300 dark:hover:bg-zinc-700"
-                  aria-label="-"
-                >
-                  −
-                </button>
-                <span className="px-1 text-[10px] font-medium tabular-nums text-zinc-500 dark:text-zinc-400">
-                  {clampLineSpacing(page.lineSpacing)}px
-                </span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setPageLineSpacing(
-                      page.id,
-                      clampLineSpacing(page.lineSpacing + LINE_SPACING_STEP)
-                    )
-                  }
-                  disabled={page.lineSpacing >= MAX_LINE_SPACING}
-                  className="rounded px-1 py-0.5 text-[10px] font-semibold text-zinc-600 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-300 dark:hover:bg-zinc-700"
-                  aria-label="+"
-                >
-                  +
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-
-        <div className="flex items-center gap-1 opacity-75 group-hover/page:opacity-100 transition-opacity">
-          <button
-            type="button"
-            onClick={() => togglePageBookmark(page.id)}
-            title={t('page.bookmark')}
-            className={`rounded p-1 hover:bg-zinc-200/70 dark:hover:bg-zinc-800 ${
-              page.bookmarked ? 'text-amber-500 opacity-100' : ''
-            }`}
-          >
-            <BookmarkSimple size={13} weight={page.bookmarked ? 'fill' : 'regular'} />
-          </button>
-          <button
-            type="button"
-            onClick={() => addPage(page.id)}
-            title={t('page.insertBelow')}
-            className="flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-zinc-200/70 dark:hover:bg-zinc-800"
-          >
-            <Plus size={12} />
-            <span>{t('overview.addPage')}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => duplicatePage(page.id)}
-            title={t('page.duplicate')}
-            className="rounded p-1 hover:bg-zinc-200/70 dark:hover:bg-zinc-800"
-          >
-            <Copy size={13} />
-          </button>
-          {totalPages > 1 && (
-            <button
-              type="button"
-              onClick={() => deletePage(page.id)}
-              title={t('page.delete')}
-              className="rounded p-1 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
-            >
-              <Trash size={13} />
-            </button>
-          )}
-        </div>
-      </div>
+      <PageHeaderBar
+        page={page}
+        pageIndex={pageIndex}
+        totalPages={totalPages}
+        zoom={zoom}
+        setPageTemplate={setPageTemplate}
+        setPageLineSpacing={setPageLineSpacing}
+        togglePageBookmark={togglePageBookmark}
+        addPage={addPage}
+        duplicatePage={duplicatePage}
+        deletePage={deletePage}
+      />
 
       {/* Page Surface */}
       <div
@@ -2864,6 +2522,77 @@ export const PageCanvas = memo(function PageCanvas({
                       strokeLinecap="round"
                       strokeLinejoin="round"
                       opacity={0.35}
+                    />
+                  );
+                })}
+              </svg>
+            )}
+
+            {/* Scratch-out visual fade-out feedback */}
+            {erasingGhost && (
+              <svg
+                key={erasingGhost.key}
+                viewBox={`0 0 ${page.width} ${page.height}`}
+                style={{ animation: 'inkfolio-scratch-poof 240ms ease-out forwards' }}
+                className="pointer-events-none absolute inset-0 z-[5] h-full w-full"
+              >
+                {erasingGhost.strokes.map((s) => {
+                  if (s.shape) {
+                    if (s.shape.points && s.shape.points.length >= 2) {
+                      const shapePts = s.shape.points
+                        .map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`)
+                        .join(' ');
+                      return (
+                        <polyline
+                          key={`ghost-${s.id}`}
+                          points={shapePts}
+                          fill="none"
+                          stroke="#ef4444"
+                          strokeWidth={Math.max(3, s.size * 1.5)}
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      );
+                    }
+                    return (
+                      <rect
+                        key={`ghost-${s.id}`}
+                        x={s.bbox.minX}
+                        y={s.bbox.minY}
+                        width={Math.max(1, s.bbox.maxX - s.bbox.minX)}
+                        height={Math.max(1, s.bbox.maxY - s.bbox.minY)}
+                        fill="none"
+                        stroke="#ef4444"
+                        strokeWidth={Math.max(3, s.size * 1.5)}
+                        rx={4}
+                      />
+                    );
+                  }
+                  if (s.points.length === 1) {
+                    const p = s.points[0];
+                    return (
+                      <circle
+                        key={`ghost-${s.id}`}
+                        cx={p.x}
+                        cy={p.y}
+                        r={Math.max(3, s.size * 1.4)}
+                        fill="#ef4444"
+                      />
+                    );
+                  }
+                  if (s.points.length === 0) return null;
+                  const pts = s.points
+                    .map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`)
+                    .join(' ');
+                  return (
+                    <polyline
+                      key={`ghost-${s.id}`}
+                      points={pts}
+                      fill="none"
+                      stroke="#ef4444"
+                      strokeWidth={Math.max(3, s.size * 1.5)}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
                     />
                   );
                 })}
@@ -2995,99 +2724,19 @@ export const PageCanvas = memo(function PageCanvas({
 
             {/* Lasso Selection Box & Floating Action Pill */}
             {activeSelection && (
-              <div
-                onPointerDown={handleSelectionMovePointerDown}
-                style={{
-                  left: activeSelection.bbox.minX * zoom,
-                  top: activeSelection.bbox.minY * zoom,
-                  width: Math.max(24, (activeSelection.bbox.maxX - activeSelection.bbox.minX) * zoom),
-                  height: Math.max(24, (activeSelection.bbox.maxY - activeSelection.bbox.minY) * zoom),
-                  touchAction: 'none',
-                }}
-                className="absolute z-20 cursor-move rounded border-2 border-dashed border-blue-600 bg-blue-500/5"
-              >
-                {/* Floating action bar */}
-                <div
-                  onPointerDown={(e) => e.stopPropagation()}
-                  className="absolute -top-11 left-0 flex items-center gap-1 rounded-xl border border-zinc-200 bg-white/95 px-2 py-1 shadow-lg backdrop-blur-md dark:border-zinc-700 dark:bg-zinc-900/95 whitespace-nowrap"
-                >
-                  {activeSelection.strokeIds.length > 0 && (
-                    <>
-                      {getInkSwatches(colorblindSafePalette).slice(0, 5).map((sw) => (
-                        <button
-                          key={sw.hex}
-                          type="button"
-                          title={t('page.recolorTo', {
-                            color: sw.labelKey ? t(sw.labelKey as TranslationKey) : sw.name,
-                          })}
-                          onClick={() => recolorSelection(sw.hex)}
-                          className="h-4 w-4 rounded-full border border-zinc-300 hover:scale-110 transition-transform"
-                          style={{ backgroundColor: sw.hex }}
-                        />
-                      ))}
-                      <div className="h-4 w-px bg-zinc-200 dark:bg-zinc-700 mx-0.5" />
-                      <button
-                        type="button"
-                        onClick={() => resizeSelectionStrokes(-1)}
-                        title={t('page.thinner')}
-                        className="rounded px-1.5 py-0.5 text-[11px] font-semibold text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
-                      >
-                        -
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => resizeSelectionStrokes(1)}
-                        title={t('page.thicker')}
-                        className="rounded px-1.5 py-0.5 text-[11px] font-semibold text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
-                      >
-                        +
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="lasso-ocr-btn"
-                        onClick={() => setOcrModalOpen(true)}
-                        title={t('lasso.ocr')}
-                        aria-label={t('lasso.ocr')}
-                        className="rounded p-1 text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/60"
-                      >
-                        <MagicWand size={13} />
-                      </button>
-                    </>
-                  )}
-                  <button
-                    type="button"
-                    onClick={copySelection}
-                    title={t('page.copy')}
-                    className="rounded p-1 text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
-                  >
-                    <Copy size={13} />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={duplicateSelection}
-                    title={t('page.duplicateSelection')}
-                    className="rounded p-1 text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
-                  >
-                    <Plus size={13} />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={deleteSelection}
-                    title={t('page.deleteSelection')}
-                    className="rounded p-1 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/50"
-                  >
-                    <Trash size={13} />
-                  </button>
-                </div>
-
-                {/* Bottom-right scale handle */}
-                <div
-                  onPointerDown={handleSelectionScalePointerDown}
-                  style={{ touchAction: 'none' }}
-                  title={t('page.resizeProportional')}
-                  className="absolute -bottom-1.5 -right-1.5 h-3.5 w-3.5 cursor-nwse-resize rounded-full border-2 border-white bg-blue-600 shadow"
-                />
-              </div>
+              <SelectionOverlay
+                selection={activeSelection}
+                zoom={zoom}
+                colorblindSafePalette={colorblindSafePalette}
+                onMovePointerDown={handleSelectionMovePointerDown}
+                onScalePointerDown={handleSelectionScalePointerDown}
+                recolorSelection={recolorSelection}
+                resizeSelectionStrokes={resizeSelectionStrokes}
+                openOcrModal={() => setOcrModalOpen(true)}
+                copySelection={copySelection}
+                duplicateSelection={duplicateSelection}
+                deleteSelection={deleteSelection}
+              />
             )}
 
             {/* Interactive Add Space Horizontal Bar */}
@@ -3162,380 +2811,40 @@ export const PageCanvas = memo(function PageCanvas({
             />
 
             {contextMenu && (
-              <div
-                data-inkfolio-context-menu="true"
-                onContextMenu={(ev) => ev.preventDefault()}
-                onPointerDown={(ev) => ev.stopPropagation()}
-                style={{ left: contextMenu.clientX, top: contextMenu.clientY }}
-                className="fixed z-50 w-60 rounded-xl border border-zinc-200 bg-white/95 p-1.5 text-xs text-zinc-800 shadow-2xl backdrop-blur-md dark:border-zinc-700 dark:bg-zinc-900/95 dark:text-zinc-100"
-              >
-                {contextMenu.imageId ? (
-                  <>
-                    <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
-                      {t('page.imageOptions')}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        selectImageBlock(page.id, contextMenu.imageId!);
-                        setContextMenu(null);
-                      }}
-                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-blue-950/60 dark:hover:text-blue-300"
-                    >
-                      <Lasso size={14} />
-                      <span>{t('page.selectDragImage')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void copyImageBlock(page.id, contextMenu.imageId!);
-                        setContextMenu(null);
-                      }}
-                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                    >
-                      <Copy size={14} />
-                      <span>{t('page.copyImage')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        selectImageBlock(page.id, contextMenu.imageId!);
-                        duplicateSelection();
-                        setContextMenu(null);
-                      }}
-                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                    >
-                      <Plus size={14} />
-                      <span>{t('page.ctxDuplicateImage')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const ib = page.imageBlocks.find((item) => item.id === contextMenu.imageId);
-                        if (ib) {
-                          updateImageBlock(page.id, ib.id, { rotation: ((ib.rotation ?? 0) + 90) % 360 });
-                        }
-                        setContextMenu(null);
-                      }}
-                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                    >
-                      <ArrowClockwise size={14} />
-                      <span>{t('page.rotateImage')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const ib = page.imageBlocks.find((item) => item.id === contextMenu.imageId);
-                        if (ib) {
-                          const cur = ib.opacity ?? 1;
-                          const next = cur > 0.75 ? 0.6 : cur > 0.4 ? 0.3 : 1;
-                          updateImageBlock(page.id, ib.id, { opacity: next });
-                        }
-                        setContextMenu(null);
-                      }}
-                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                    >
-                      <Eye size={14} />
-                      <span>
-                        {t('page.ctxImageOpacity', {
-                          pct: Math.round(
-                            (page.imageBlocks.find((item) => item.id === contextMenu.imageId)?.opacity ?? 1) * 100
-                          ),
-                        })}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const ib = page.imageBlocks.find((item) => item.id === contextMenu.imageId);
-                        if (ib) {
-                          updateImageBlock(page.id, ib.id, { locked: !ib.locked });
-                        }
-                        setContextMenu(null);
-                      }}
-                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                    >
-                      {page.imageBlocks.find((item) => item.id === contextMenu.imageId)?.locked ? (
-                        <>
-                          <LockOpen size={14} />
-                          <span>{t('page.unlockImage')}</span>
-                        </>
-                      ) : (
-                        <>
-                          <Lock size={14} />
-                          <span>{t('page.ctxLockBackground')}</span>
-                        </>
-                      )}
-                    </button>
-                    <div className="my-1 h-px bg-zinc-200 dark:bg-zinc-700" />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        deleteImageBlock(page.id, contextMenu.imageId!);
-                        setContextMenu(null);
-                      }}
-                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/50"
-                    >
-                      <Trash size={14} />
-                      <span>{t('page.deleteImage')}</span>
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    {/* Quick Journal-style Pill Row */}
-                    <div className="mb-1 flex items-center gap-1 rounded-lg bg-zinc-100/90 p-1 dark:bg-zinc-800/90">
-                      <button
-                        type="button"
-                        onClick={() => void handlePasteAtPosition(contextMenu.pageX, contextMenu.pageY)}
-                        title={t('page.ctxPasteHere')}
-                        className="flex flex-1 items-center justify-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium hover:bg-white dark:hover:bg-zinc-700"
-                      >
-                        <Copy size={13} />
-                        <span>{t('page.ctxPaste')}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAddSpaceBar({
-                            originY: contextMenu.pageY,
-                            currentY: contextMenu.pageY,
-                          });
-                          setContextMenu(null);
-                        }}
-                        title={t('page.addSpaceTitle')}
-                        className="flex flex-1 items-center justify-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium hover:bg-white dark:hover:bg-zinc-700"
-                      >
-                        <ArrowsDownUp size={13} />
-                        <span>{t('page.addSpace')}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          splitPageAt(page.id, contextMenu.pageY);
-                          setContextMenu(null);
-                        }}
-                        title={t('page.splitPageTitle')}
-                        className="flex flex-1 items-center justify-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium hover:bg-white dark:hover:bg-zinc-700"
-                      >
-                        <Scissors size={13} />
-                        <span>{t('page.splitPage')}</span>
-                      </button>
-                    </div>
-
-                    {activeSelection && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            copySelection();
-                            setContextMenu(null);
-                          }}
-                          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                        >
-                          <Copy size={14} />
-                          <span>{t('page.ctxCopySelection')}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            duplicateSelection();
-                            setContextMenu(null);
-                          }}
-                          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                        >
-                          <Plus size={14} />
-                          <span>{t('page.ctxDuplicateSelection')}</span>
-                        </button>
-                        <div className="my-1 h-px bg-zinc-200 dark:bg-zinc-700" />
-                      </>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const id = addTextBlock(page.id, {
-                          x: Math.max(20, Math.min(page.width - 280, contextMenu.pageX)),
-                          y: Math.max(20, Math.min(page.height - 100, contextMenu.pageY)),
-                          width: 280,
-                          height: 90,
-                          content: '',
-                          fontSize: 15,
-                          color: '#18181b',
-                          bgColor: 'transparent',
-                        });
-                        setNewlyCreatedTextId(id);
-                        setContextMenu(null);
-                      }}
-                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                    >
-                      <TextT size={14} />
-                      <span>{t('page.ctxAddTextHere')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        contextAnchorRef.current = { x: contextMenu.pageX, y: contextMenu.pageY };
-                        setContextMenu(null);
-                        contextImageInputRef.current?.click();
-                      }}
-                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                    >
-                      <ImageIcon size={14} />
-                      <span>{t('page.ctxInsertImageHere')}</span>
-                    </button>
-
-                    <div className="my-1 h-px bg-zinc-200 dark:bg-zinc-700" />
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setContextMenu(null);
-                        void import('../engine/export')
-                          .then(({ copyPageAsPNG }) => copyPageAsPNG(page, themeId))
-                          .then((ok) => {
-                            showToast(
-                              ok ? t('page.copiedPngToast') : t('page.copyPngFallbackToast')
-                            );
-                          });
-                      }}
-                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                    >
-                      <Copy size={14} />
-                      <span>{t('page.ctxCopyPagePng')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        duplicatePage(page.id);
-                        setContextMenu(null);
-                      }}
-                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                    >
-                      <Copy size={14} />
-                      <span>{t('page.duplicate')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        addPageBefore(page.id);
-                        setContextMenu(null);
-                      }}
-                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                    >
-                      <Plus size={14} />
-                      <span>{t('page.ctxInsertAbove')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        addPage(page.id);
-                        setContextMenu(null);
-                      }}
-                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                    >
-                      <Plus size={14} />
-                      <span>{t('page.insertBelow')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setContextMenu((prev) =>
-                          prev ? { ...prev, showTemplates: !prev.showTemplates } : null
-                        )
-                      }
-                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                    >
-                      <span className="flex items-center gap-2.5">
-                        <Palette size={14} />
-                        <span>{t('page.ctxChangeTemplate')}</span>
-                      </span>
-                      <span className="text-[10px] text-zinc-400">
-                        {contextMenu.showTemplates ? '▲' : '▼'}
-                      </span>
-                    </button>
-                    {contextMenu.showTemplates && (
-                      <div className="mx-1 my-1 grid grid-cols-2 gap-1 rounded-lg bg-zinc-100 p-1 dark:bg-zinc-800">
-                        {PAPER_TEMPLATES.map((tpl) => (
-                          <button
-                            key={tpl.id}
-                            type="button"
-                            onClick={() => {
-                              setPageTemplate(page.id, tpl.id);
-                              setContextMenu(null);
-                            }}
-                            className={`rounded px-2 py-1 text-left text-[11px] ${
-                              page.template === tpl.id
-                                ? 'bg-blue-600 text-white'
-                                : 'hover:bg-white dark:hover:bg-zinc-700'
-                            }`}
-                          >
-                            {t(`paper.${tpl.id}`)}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setContextMenu(null);
-                        setExportOpen(true);
-                      }}
-                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                    >
-                      <Export size={14} />
-                      <span>{t('page.ctxExport')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setContextMenu(null);
-                        void import('../engine/export').then(({ printPages }) =>
-                          printPages([page], t('page.printTitle', { n: pageIndex + 1 }))
-                        );
-                      }}
-                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                    >
-                      <Printer size={14} />
-                      <span>{t('page.ctxPrint')}</span>
-                    </button>
-
-                    <div className="my-1 h-px bg-zinc-200 dark:bg-zinc-700" />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        clearPage(page.id);
-                        setContextMenu(null);
-                      }}
-                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/50"
-                    >
-                      <Eraser size={14} />
-                      <span>{t('page.ctxClearPage')}</span>
-                    </button>
-                    {totalPages > 1 && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          deletePage(page.id);
-                          setContextMenu(null);
-                        }}
-                        className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/50"
-                      >
-                        <Trash size={14} />
-                        <span>{t('page.ctxDeleteThisPage')}</span>
-                      </button>
-                    )}
-                    {clipboard && (
-                      <div className="px-2.5 pt-1 text-[10px] text-zinc-400">
-                        {t('page.clipboardReady', {
-                          count:
-                            clipboard.strokes.length +
-                            clipboard.textBlocks.length +
-                            clipboard.imageBlocks.length,
-                        })}
-                      </div>
-                    )}
-                  </>
-                )}
+              <div data-inkfolio-context-menu="true">
+                <PageContextMenu
+                  contextMenu={contextMenu}
+                  setContextMenu={setContextMenu}
+                  page={page}
+                  pageIndex={pageIndex}
+                  totalPages={totalPages}
+                  themeId={themeId}
+                  activeSelection={activeSelection}
+                  clipboard={clipboard}
+                  selectImageBlock={selectImageBlock}
+                  copyImageBlock={copyImageBlock}
+                  updateImageBlock={updateImageBlock}
+                  deleteImageBlock={deleteImageBlock}
+                  copySelection={copySelection}
+                  duplicateSelection={duplicateSelection}
+                  onPasteAtPosition={(x, y) => void handlePasteAtPosition(x, y)}
+                  onOpenAddSpaceBar={(y) => setAddSpaceBar({ originY: y, currentY: y })}
+                  splitPageAt={splitPageAt}
+                  addTextBlock={addTextBlock}
+                  onTextBlockCreated={setNewlyCreatedTextId}
+                  onPickImageAt={(x, y) => {
+                    contextAnchorRef.current = { x, y };
+                    contextImageInputRef.current?.click();
+                  }}
+                  duplicatePage={duplicatePage}
+                  addPageBefore={addPageBefore}
+                  addPage={addPage}
+                  setPageTemplate={setPageTemplate}
+                  setExportOpen={setExportOpen}
+                  clearPage={clearPage}
+                  deletePage={deletePage}
+                  showToast={showToast}
+                />
               </div>
             )}
           </>

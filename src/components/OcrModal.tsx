@@ -309,7 +309,7 @@ function OcrModalContent() {
             </>
           )}
 
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+          <div className={`grid grid-cols-1 gap-2.5 ${config.provider === 'windows' ? '' : 'sm:grid-cols-3'}`}>
             <div>
               <label className="mb-1 block text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
                 {t('ocr.provider')}
@@ -319,49 +319,60 @@ function OcrModalContent() {
                 onChange={(e) => handleProviderChange(e.target.value as OcrProvider)}
                 className="w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs text-zinc-900 outline-none focus:border-blue-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
               >
+                <option value="windows">{t('ocr.providerWindows')}</option>
                 <option value="ollama">{t('ocr.providerOllama')}</option>
                 <option value="gemini">{t('ocr.providerGemini')}</option>
                 <option value="openai">{t('ocr.providerOpenai')}</option>
               </select>
             </div>
 
+            {config.provider !== 'windows' && (
+              <>
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
+                    {t('ocr.model')}
+                  </label>
+                  <input
+                    type="text"
+                    value={config.model}
+                    onChange={(e) => updateConfig({ model: e.target.value })}
+                    className="w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs text-zinc-900 outline-none focus:border-blue-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
+                    {t('ocr.apiKey')}
+                  </label>
+                  <input
+                    type="password"
+                    value={config.apiKey}
+                    onChange={(e) => updateConfig({ apiKey: e.target.value })}
+                    placeholder={config.provider === 'ollama' ? '(optional)' : 'AIza... / sk-...'}
+                    className="w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs text-zinc-900 outline-none focus:border-blue-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
+                  />
+                </div>
+              </>
+            )}
+          </div>
+
+          {config.provider === 'windows' ? (
+            <div className="rounded-lg border border-emerald-200/80 bg-emerald-50/70 px-3 py-2 text-[11px] text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-200">
+              {t('ocr.windowsOfflineHint')}
+            </div>
+          ) : (
             <div>
               <label className="mb-1 block text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
-                {t('ocr.model')}
+                {t('ocr.endpoint')}
               </label>
               <input
-                type="text"
-                value={config.model}
-                onChange={(e) => updateConfig({ model: e.target.value })}
+                type="url"
+                value={config.endpoint}
+                onChange={(e) => updateConfig({ endpoint: e.target.value })}
                 className="w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs text-zinc-900 outline-none focus:border-blue-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
               />
             </div>
-
-            <div>
-              <label className="mb-1 block text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
-                {t('ocr.apiKey')}
-              </label>
-              <input
-                type="password"
-                value={config.apiKey}
-                onChange={(e) => updateConfig({ apiKey: e.target.value })}
-                placeholder={config.provider === 'ollama' ? '(optional)' : 'AIza... / sk-...'}
-                className="w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs text-zinc-900 outline-none focus:border-blue-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="mb-1 block text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
-              {t('ocr.endpoint')}
-            </label>
-            <input
-              type="url"
-              value={config.endpoint}
-              onChange={(e) => updateConfig({ endpoint: e.target.value })}
-              className="w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs text-zinc-900 outline-none focus:border-blue-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
-            />
-          </div>
+          )}
 
           {/* Background Auto-Indexing & Batch Notebook Indexer */}
           <div className="rounded-xl border border-zinc-200 bg-zinc-50/80 p-3 space-y-2.5 dark:border-zinc-700 dark:bg-zinc-800/40">

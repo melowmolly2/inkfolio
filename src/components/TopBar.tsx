@@ -25,6 +25,7 @@ import {
   Play,
   Plus,
   PushPin,
+  Question,
   SidebarSimple,
   SquaresFour,
   StopCircle,
@@ -67,6 +68,7 @@ export function TopBar({
     hasPdfPages,
     setWebdavModalOpen,
     setOcrModalOpen,
+    setHelpModalOpen,
     zoom,
     setZoom,
     themeId,
@@ -116,6 +118,7 @@ export function TopBar({
         hasPdfPages: Boolean(nb?.pages.some((p) => Boolean(p.pdfAssetId))),
         setWebdavModalOpen: s.setWebdavModalOpen,
         setOcrModalOpen: s.setOcrModalOpen,
+        setHelpModalOpen: s.setHelpModalOpen,
         zoom: s.zoom,
         setZoom: s.setZoom,
         themeId: s.themeId,
@@ -481,6 +484,7 @@ export function TopBar({
 
   return (
     <header
+      data-tour="topbar"
       style={{ paddingTop: 'env(safe-area-inset-top)' }}
       className="relative z-30 min-h-12 shrink-0 flex items-center justify-between gap-2 border-b border-zinc-200 bg-white/85 px-3 py-1 backdrop-blur-md dark:border-zinc-800 dark:bg-zinc-900/85"
     >
@@ -1047,6 +1051,17 @@ export function TopBar({
           <span className="hidden 2xl:inline">{t('webdav.button')}</span>
         </button>
 
+        <button
+          type="button"
+          data-tour="help"
+          onClick={() => setHelpModalOpen(true)}
+          title={t('help.buttonTitle')}
+          aria-label={t('help.button')}
+          className="hidden lg:flex h-8 w-8 items-center justify-center rounded-lg text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800 transition-colors"
+        >
+          <Question size={17} />
+        </button>
+
         {/* Overflow menu for narrow / tablet split-screen widths (< lg) */}
         <div ref={moreMenuRef} className="relative lg:hidden">
           <button
@@ -1156,6 +1171,18 @@ export function TopBar({
               >
                 <CloudArrowUp size={15} />
                 <span>{t('webdav.button')}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  setHelpModalOpen(true);
+                }}
+                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              >
+                <Question size={15} />
+                <span>{t('help.button')}</span>
               </button>
             </div>
           )}

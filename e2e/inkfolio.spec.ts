@@ -313,4 +313,231 @@ test.describe('InkFolio E2E Suite', () => {
 
     expect(errors).toEqual([]);
   });
+
+  test('drawing tools, live scratch-out + undo, 3-level sensitivity, ruler, and toolbar collapse', async ({
+    page,
+  }) => {
+    const errors = trackConsoleErrors(page);
+    await seedEnglishLocale(page);
+
+    await page.goto('/app/');
+    await page.waitForSelector('header');
+    await page.waitForSelector('canvas');
+
+    const pageEl = page.locator('[id^="page-"]').first();
+    const box = await pageEl.boundingBox();
+    expect(box).not.toBeNull();
+
+    // Draw a clear horizontal stroke with ballpoint pen
+    await page.getByTestId('tool-ballpoint-btn').click();
+    const yLine = box!.y + 220;
+    await page.mouse.move(box!.x + 140, yLine);
+    await page.mouse.down();
+    await page.mouse.move(box!.x + 280, yLine, { steps: 10 });
+    await page.mouse.up();
+
+    // Perform a 4-pass back-and-forth scratch-out scribble directly over the line
+    await page.mouse.move(box!.x + 132, yLine - 12);
+    await page.mouse.down();
+    await page.mouse.move(box!.x + 288, yLine - 8, { steps: 8 });
+    await page.mouse.move(box!.x + 134, yLine + 2, { steps: 8 });
+    await page.mouse.move(box!.x + 286, yLine + 8, { steps: 8 });
+    await page.mouse.move(box!.x + 135, yLine + 14, { steps: 8 });
+    await page.mouse.up();
+
+    // Verify scratch-out toast triggered and click its Undo action button
+    await expect(page.getByText(/Scratched out/i)).toBeVisible({ timeout: 5_000 });
+    await page.getByRole('button', { name: 'Undo' }).last().click();
+
+    // Open Gestures & Paper settings and cycle 3-level sensitivity
+    await page.getByTitle('Gestures & Paper settings').click();
+    const strictBtn = page.getByTestId('scratchout-sensitivity-strict');
+    const sensitiveBtn = page.getByTestId('scratchout-sensitivity-sensitive');
+    const balancedBtn = page.getByTestId('scratchout-sensitivity-balanced');
+
+    await strictBtn.click();
+    await expect(strictBtn).toHaveAttribute('aria-pressed', 'true');
+    await sensitiveBtn.click();
+    await expect(sensitiveBtn).toHaveAttribute('aria-pressed', 'true');
+    await balancedBtn.click();
+    await expect(balancedBtn).toHaveAttribute('aria-pressed', 'true');
+    // Close settings popover
+    await page.getByTitle('Gestures & Paper settings').click();
+
+    // Toggle straight ruler on and off
+    const rulerBtn = page.getByTitle('Straight ruler (R)');
+    await rulerBtn.click();
+    await rulerBtn.click();
+
+    // Collapse and re-expand floating toolbar
+    await page.getByTestId('toolbar-collapse-btn').click();
+    await expect(page.getByTestId('toolbar-expand-btn')).toBeVisible();
+    await page.getByTestId('toolbar-expand-btn').click();
+    await expect(page.getByTestId('tool-ballpoint-btn')).toBeVisible();
+
+    expect(errors).toEqual([]);
+  });
+
+  test('markdown + KaTeX text block renders safely against XSS and multi-theme switching works', async ({
+    page,
+  }) => {
+    const errors = trackConsoleErrors(page);
+    await seedEnglishLocale(page);
+
+    let alertTriggered = false;
+    page.on('dialog', async (dialog) => {
+      alertTriggered = true;
+      await dialog.dismiss();
+    });
+
+    await page.goto('/app/');
+    await page.waitForSelector('header');
+    await page.waitForSelector('canvas');
+
+    const pageEl = page.locator('[id^="page-"]').first();
+    const box = await pageEl.boundingBox();
+    expect(box).not.toBeNull();
+
+    // Spawn a text block with Markdown, KaTeX math, and an XSS payload
+    await page.getByTestId('tool-text-btn').click();
+    await page.mouse.click(box!.x + 160, box!.y + 240);
+    const textarea = pageEl.locator('textarea').first();
+    await expect(textarea).toBeVisible();
+    await textarea.fill('**Bold Heading** $E = mc^2$ <img src=x onerror=alert(1)>');
+    // Click outside to commit/blur the editor into rendered markdown
+    await page.mouse.click(box!.x + 40, box!.y + 40);
+
+    await expect(
+      pageEl.locator('.markdown-body strong', { hasText: 'Bold Heading' }).first()
+    ).toBeVisible();
+    await expect(pageEl.locator('.markdown-body .katex').first()).toBeVisible();
+    expect(await pageEl.locator('.markdown-body img[onerror]').count()).toBe(0);
+    expect(alertTriggered).toBe(false);
+
+    // Cycle through multiple themes
+    const themeTrigger = page.locator('header button[title*="Theme" i]').first();
+    for (const [label, expectedAttr] of [
+      [/Warm Sepia/i, 'sepia'],
+      [/Charcoal Dark/i, 'dark'],
+      [/^Nord$/i, 'nord'],
+      [/Light Paper/i, 'light'],
+    ] as const) {
+      await themeTrigger.click();
+      await page.getByRole('button', { name: label }).first().click();
+      await expect(page.locator('html')).toHaveAttribute('data-theme', expectedAttr);
+    }
+
+    expect(errors).toEqual([]);
+  });
+
+  test('sidebar folder creation, notebook tags, add page, and page overview modal', async ({
+    page,
+  }) => {
+    const errors = trackConsoleErrors(page);
+    await seedEnglishLocale(page);
+
+    await page.goto('/app/');
+    await page.waitForSelector('aside');
+    await page.waitForSelector('header');
+
+    // Create a new folder in sidebar
+    await page.getByTitle('New folder').click();
+    const folderInput = page.locator('aside input:visible').first();
+    await expect(folderInput).toBeVisible();
+    await folderInput.fill('E2E Folder');
+    await folderInput.press('Enter');
+    await expect(page.locator('aside').getByRole('button', { name: 'E2E Folder' })).toBeVisible();
+
+    // Add a tag in TopBar
+    await page.getByTitle('Add tag').click();
+    const tagInput = page.locator('header input').first();
+    await expect(tagInput).toBeVisible();
+    await tagInput.fill('math');
+    await tagInput.press('Enter');
+    await expect(page.locator('header').getByText('#math')).toBeVisible();
+
+    // Add a second page via page header and inspect Page Overview modal
+    await page.getByRole('button', { name: 'Add page', exact: true }).first().click();
+    await page.getByTitle('Page overview (Ctrl+G)').click();
+    await expect(page.getByText(/Page Overview/i).first()).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+
+    expect(errors).toEqual([]);
+  });
+
+  test('cloud sync modal (GitHub/WebDAV + E2EE UI) and help modal open and close cleanly', async ({
+    page,
+  }) => {
+    const errors = trackConsoleErrors(page);
+    await seedEnglishLocale(page);
+
+    await page.goto('/app/');
+    await page.waitForSelector('header');
+
+    // Open Cloud Sync modal
+    await page.getByTitle(/Sync notebooks across devices/i).click();
+    const githubTab = page.getByRole('button', { name: /GitHub/i }).last();
+    const webdavTab = page.getByRole('button', { name: /WebDAV/i }).last();
+    await expect(githubTab).toBeVisible();
+    await expect(webdavTab).toBeVisible();
+
+    // Switch between WebDAV and GitHub tabs & confirm E2EE passphrase UI renders
+    await webdavTab.click();
+    await expect(page.getByText(/E2EE|encrypt/i).first()).toBeVisible();
+    await githubTab.click();
+    await expect(page.getByText(/E2EE|encrypt/i).first()).toBeVisible();
+    await page.keyboard.press('Escape');
+
+    // Open Help modal, switch to Gestures & Tips and About tabs (confirm updater button), then close
+    await page.getByTitle('User Guide & Shortcuts (?)').click();
+    await expect(page.getByText(/InkFolio Quick Guide/i)).toBeVisible();
+    await page.getByRole('button', { name: /Gestures & Tips/i }).click();
+    await expect(page.getByText(/Scratch-out to Erase/i)).toBeVisible();
+    await page.getByRole('button', { name: /^About$/i }).click();
+    await expect(page.getByTestId('check-updates-btn')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByText(/InkFolio Quick Guide/i)).toHaveCount(0);
+
+    expect(errors).toEqual([]);
+  });
+
+  test('notebook and scratch-out sensitivity persist in IndexedDB across reload', async ({
+    page,
+  }) => {
+    const errors = trackConsoleErrors(page);
+    await seedEnglishLocale(page);
+
+    await page.goto('/app/');
+    await page.waitForSelector('header');
+
+    // Create a fresh notebook
+    await page.locator('button[title*="New notebook" i]').first().click();
+    await page.locator('form input').first().fill('Persistence Check');
+    await page.locator('form button[type="submit"]').click();
+    await expect(page.locator('header').getByText('Persistence Check')).toBeVisible();
+
+    // Set Scratch-Out sensitivity to Strict
+    await page.getByTitle('Gestures & Paper settings').click();
+    await page.getByTestId('scratchout-sensitivity-strict').click();
+    await expect(page.getByTestId('scratchout-sensitivity-strict')).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+
+    // Wait briefly for debounced IndexedDB persistence
+    await page.waitForTimeout(800);
+    await page.reload();
+    await page.waitForSelector('aside');
+
+    // Verify notebook and sensitivity survived reload
+    await expect(page.locator('aside').getByText('Persistence Check')).toBeVisible();
+    await page.getByTitle('Gestures & Paper settings').click();
+    await expect(page.getByTestId('scratchout-sensitivity-strict')).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+
+    expect(errors).toEqual([]);
+  });
 });

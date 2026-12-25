@@ -50,10 +50,24 @@ jobs:
         with:
           workspaces: src-tauri
 
+      - name: Determine Tauri build args
+        id: build_args
+        shell: bash
+        env:
+          HAS_UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: |
+          EXTRA_ARGS="${{ matrix.args }}"
+          if [ "$HAS_UPDATER_KEY" = "true" ]; then
+            EXTRA_ARGS="$EXTRA_ARGS --config src-tauri/tauri.updater.conf.json"
+          fi
+          echo "args=$EXTRA_ARGS" >> "$GITHUB_OUTPUT"
+
       - run: npm ci
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: v__VERSION__
           releaseName: 'InkFolio v__VERSION__'
@@ -65,7 +79,8 @@ jobs:
             - **Android (arm64)**: `InkFolio_*_android-arm64.apk` — tải về cài đặt trực tiếp trên điện thoại / máy tính bảng Android.
           releaseDraft: false
           prerelease: false
-          args: ${{ matrix.args }}
+          includeUpdaterJson: true
+          args: ${{ steps.build_args.outputs.args }}
 
   build-android:
     name: Build & Sign Android APK (aarch64)

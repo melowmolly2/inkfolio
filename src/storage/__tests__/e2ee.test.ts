@@ -5,6 +5,7 @@ import {
   encryptJsonWithPassphrase,
   isEncryptedEnvelope,
 } from '../e2ee';
+import { syncAllWithGitHub } from '../githubSync';
 import { syncAllWithWebDav } from '../webdavSync';
 import type { Notebook } from '../../types/note';
 
@@ -130,5 +131,103 @@ describe('E2EE (AES-256-GCM + PBKDF2-SHA256)', () => {
     const downRes = await syncAllWithWebDav(cfg, [], { fetchImpl: fakeFetch });
     expect(downRes.downloaded).toBe(1);
     expect(downRes.importedNotebooks[0].title).toBe('Top Secret Thesis Notes');
+  });
+
+  it('decrypts E2EE envelopes on GitHub HTTP 409 conflict recovery', async () => {
+    const passphrase = 'gh-e2ee-recovery-key';
+    const remoteNb: Notebook = {
+      id: 'nb-gh-409',
+      title: 'Remote Encrypted Note',
+      folderId: null,
+      tags: [],
+      coverColor: '#16a34a',
+      defaultTemplate: 'blank',
+      defaultPageSize: 'a4',
+      starred: false,
+      createdAt: 1000,
+      updatedAt: 3000,
+      pages: [
+        {
+          id: 'p-1',
+          width: 794,
+          height: 1123,
+          template: 'blank',
+          lineSpacing: 32,
+          strokes: [],
+          textBlocks: [],
+          imageBlocks: [],
+        },
+      ],
+    };
+    const localNb: Notebook = {
+      ...remoteNb,
+      title: 'Local Diverged Note',
+      updatedAt: 2500,
+    };
+    const remoteEnvelope = await encryptJsonWithPassphrase(
+      JSON.stringify({
+        format: 'inkfolio-v1',
+        exportedAt: 3000,
+        notebook: remoteNb,
+        assets: [],
+      }),
+      passphrase
+    );
+    const remoteB64 = Buffer.from(JSON.stringify(remoteEnvelope), 'utf8').toString('base64');
+
+    let putBody = '';
+    const fakeFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const method = (init?.method ?? 'GET').toUpperCase();
+
+      if (method === 'GET' && url.includes('/contents/inkfolio?ref=')) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (method === 'PUT' && url.includes('nb-gh-409.inkfolio.json')) {
+        const parsed = JSON.parse(String(init?.body ?? '{}')) as { content?: string };
+        if (parsed.content) {
+          putBody = Buffer.from(parsed.content, 'base64').toString('utf8');
+        }
+        return new Response(JSON.stringify({ message: 'SHA conflict' }), { status: 409 });
+      }
+      if (method === 'GET' && url.includes('nb-gh-409.inkfolio.json')) {
+        return new Response(
+          JSON.stringify({
+            name: 'nb-gh-409.inkfolio.json',
+            path: 'inkfolio/nb-gh-409.inkfolio.json',
+            sha: 'sha-remote-new',
+            type: 'file',
+            content: remoteB64,
+            encoding: 'base64',
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    };
+
+    const res = await syncAllWithGitHub(
+      {
+        repo: 'octocat/inkfolio-test',
+        branch: 'main',
+        basePath: 'inkfolio',
+        token: 'ghp_test',
+        rememberToken: false,
+        e2eePassphrase: passphrase,
+      },
+      [localNb],
+      fakeFetch
+    );
+
+    // Uploaded body was encrypted (no plaintext title leak)
+    expect(putBody).not.toContain('Local Diverged Note');
+    expect(isEncryptedEnvelope(JSON.parse(putBody))).toBe(true);
+
+    // Conflict recovery decrypted remote envelope and preserved local conflict copy
+    expect(res.downloaded).toBe(1);
+    const conflictCopy = res.importedNotebooks.find((n) => n.conflictOfNotebookId === 'nb-gh-409');
+    const pulledRemote = res.importedNotebooks.find((n) => n.id === 'nb-gh-409');
+    expect(conflictCopy?.title).toContain('Local Diverged Note');
+    expect(pulledRemote?.title).toBe('Remote Encrypted Note');
   });
 });

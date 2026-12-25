@@ -1,5 +1,3 @@
-import { EXTRA_LOCALES } from './extraLocales';
-
 export type Language =
   | 'vi'
   | 'en'
@@ -236,6 +234,10 @@ const vi = {
   'toolbar.palmRejectionDesc': 'Bút vẽ, ngón tay dùng để cuộn trang',
   'toolbar.scratchOut': 'Gạch xóa (Scratch-out)',
   'toolbar.scratchOutDesc': 'Quệt qua lại lên nét chữ để xóa nhanh',
+  'toolbar.scratchOutSensitivity': 'Độ nhạy gạch xóa',
+  'toolbar.scratchOutStrict': 'Chặt',
+  'toolbar.scratchOutBalanced': 'Cân bằng',
+  'toolbar.scratchOutSensitive': 'Nhạy',
   'toolbar.instantLasso': 'Khoanh tròn để chọn (Instant Lasso)',
   'toolbar.instantLassoDesc': 'Vẽ vòng kín quanh nét cũ để chọn ngay không cần đổi bút',
   'toolbar.holdToShape': 'Giữ tay nắn hình học',
@@ -454,6 +456,8 @@ const vi = {
   'ocr.noStrokes': 'Trang hiện tại chưa có nét viết tay nào để nhận dạng.',
   'ocr.provider': 'Nguồn nhận dạng',
   'ocr.providerOllama': 'Ollama cục bộ (100% offline)',
+  'ocr.providerWindows': 'Windows OCR (Offline, không cần API)',
+  'ocr.windowsOfflineHint': 'Chạy 100% offline bằng bộ nhận diện Windows OCR tích hợp — không cần API key hay máy chủ.',
   'ocr.providerGemini': 'Google Gemini API',
   'ocr.providerOpenai': 'OpenAI / Tương thích',
   'ocr.endpoint': 'Endpoint URL',
@@ -542,6 +546,8 @@ const vi = {
   'swatch.crimson': 'Đỏ son',
   'swatch.forest': 'Xanh lá',
   'swatch.amber': 'Hổ phách',
+  'swatch.teal': 'Xanh ngọc',
+  'swatch.rose': 'Hồng cánh sen',
   'swatch.plum': 'Tím mận',
   'swatch.hlYellow': 'Vàng chanh',
   'swatch.hlMint': 'Bạc hà',
@@ -623,6 +629,79 @@ const vi = {
   'e2ee.missingPassphrase': '"{title}" đã mã hóa E2EE nhưng chưa nhập mật khẩu — bỏ qua tải về.',
   'e2ee.decryptFailed': 'Không giải mã được "{title}" (sai mật khẩu E2EE hoặc dữ liệu lỗi).',
   'conflict.resolvedToast': 'Đã giải quyết xung đột đồng bộ cho "{title}"',
+  'help.button': "Hướng dẫn",
+  'help.buttonTitle': "Hướng dẫn sử dụng & Phím tắt (?)",
+  'help.title': "Hướng dẫn nhanh InkFolio",
+  'help.subtitle': "Mẹo viết tay, cử chỉ thông minh và phím tắt cần nhớ",
+  'help.tabGuide': "Bắt đầu nhanh",
+  'help.tabShortcuts': "Phím tắt",
+  'help.tabGestures': "Cử chỉ & Mẹo",
+  'help.cardWriteTitle': "Bút & Cử chỉ thông minh",
+  'help.cardWriteDesc': "Viết bằng bút bi, bút máy, bút chì hoặc dạ quang. Quệt qua lại 3 nhịp (Scratch-out) để xóa nét, giữ bút ~0.4s (Hold-to-Shape) để tự nắn hình chuẩn.",
+  'help.cardStudyTitle': "Học tập, Toán & OCR",
+  'help.cardStudyDesc': "Dùng băng che (Study Tape) để tự kiểm tra bài, chèn khối Markdown & LaTeX (KaTeX), và chuyển chữ viết tay thành văn bản bằng OCR.",
+  'help.cardCanvasTitle': "PDF, Split View & Bảng vô hạn",
+  'help.cardCanvasDesc': "Nhập PDF để chú thích kèm mục lục, mở 2 sổ song song bằng Split View, vẽ sơ đồ trên Bảng vô hạn và bật thước kẻ (R).",
+  'help.cardSyncTitle': "Lưu trữ & Đồng bộ an toàn",
+  'help.cardSyncDesc': "Đồng bộ trực tiếp với thư mục Obsidian/OneDrive (.inkfolio.json + .md), hoặc WebDAV & GitHub có tùy chọn mã hóa đầu cuối (E2EE).",
+  'help.sectionTools': "Công cụ",
+  'help.sectionNavigation': "Điều hướng & Hiển thị",
+  'help.sectionEditing': "Chỉnh sửa & Vùng chọn",
+  'help.shortcutFitWidth': "Phóng to / thu nhỏ / đặt lại 100%",
+  'help.shortcutSearch': "Tìm kiếm toàn bộ sổ & OCR",
+  'help.shortcutOverview': "Xem lưới tổng quan trang",
+  'help.shortcutSidebar': "Ẩn / hiện thanh thư viện",
+  'help.shortcutFocus': "Chế độ tập trung toàn màn hình",
+  'help.shortcutPrint': "In sổ tay hiện tại",
+  'help.shortcutHelp': "Mở bảng hướng dẫn này",
+  'help.shortcutRuler': "Bật / tắt thước kẻ",
+  'help.shortcutPan': "Giữ để kéo trượt trang",
+  'help.shortcutUndoRedo': "Hoàn tác / Làm lại",
+  'help.shortcutSelection': "Sao chép / Nhân bản / Xóa vùng chọn",
+  'help.gestureScratchTitle': "Gạch xóa (Scratch-out)",
+  'help.gestureScratchDesc': "Quệt qua lại nhanh 3 nhịp lên bất kỳ nét nào để xóa ngay mà không cần đổi sang tẩy.",
+  'help.gestureShapeTitle': "Giữ tay nắn hình (Hold-to-Shape)",
+  'help.gestureShapeDesc': "Vẽ đường thẳng, mũi tên, tròn, vuông, tam giác rồi giữ yên bút ~0.4 giây để tự động nắn thẳng.",
+  'help.gesturePalmTitle': "Chống tỳ tay & Chạm 2 ngón",
+  'help.gesturePalmDesc': "Khi dùng bút stylus, tay tỳ lên màn hình sẽ bị bỏ qua; dùng ngón tay để cuộn và chụm phóng to mượt mà.",
+  'help.gestureLassoTitle': "Khoanh chọn Lasso",
+  'help.gestureLassoDesc': "Khoanh quanh nét vẽ hoặc khung chữ để di chuyển, kéo góc đổi kích thước, đổi màu, nhân bản hoặc chạy OCR riêng vùng đó.",
+  'help.recreateWelcome': "Tạo lại Sổ tay mẫu",
+  'help.recreateWelcomeToast': "Đã tạo lại Sổ tay mẫu InkFolio",
+  'help.replayTour': "Xem lại hướng dẫn lần đầu",
+  'tour.stepCounter': "Bước {current} / {total}",
+  'tour.skip': "Bỏ qua",
+  'tour.prev': "Trước",
+  'tour.next': "Tiếp theo",
+  'tour.done': "Bắt đầu viết",
+  'tour.s1Title': "Chào mừng đến với InkFolio!",
+  'tour.s1Desc': "Bắt đầu viết ngay trên trang giấy mẫu này. Thử quệt qua lại 3 nhịp để xóa nét hoặc giữ bút ~0.4s để tự nắn hình.",
+  'tour.s2Title': "Thanh công cụ nổi",
+  'tour.s2Desc': "Chọn nhanh bút bi, bút máy, dạ quang, tẩy, Lasso, khung chữ LaTeX, Study Tape và thước kẻ — bấm lại công cụ đang chọn để chỉnh cỡ nét & màu.",
+  'tour.s3Title': "Điều khiển trang & Chế độ xem",
+  'tour.s3Desc': "Dùng Vừa chiều rộng (Fit Width), mở 2 sổ song song (Split View), bật Focus mode (F11) hoặc đổi Dark Mode thông minh tại thanh trên.",
+  'tour.s4Title': "Thư viện, PDF & Đồng bộ",
+  'tour.s4Desc': "Quản lý thư mục, tạo sổ thường hoặc Bảng vô hạn, nhập file PDF để chú thích và kết nối đồng bộ Obsidian / WebDAV / GitHub.",
+  'tour.s5Title': "Cần xem lại hướng dẫn?",
+  'help.tabAbout': "Thông tin",
+  'help.aboutTagline': "Sổ tay viết tay siêu nhẹ, ưu tiên ngoại tuyến — tích hợp Markdown, LaTeX & PDF.",
+  'help.aboutDeveloper': "Nhà phát triển",
+  'help.aboutStack': "Nền tảng",
+  'help.aboutPrivacy': "Dữ liệu của bạn được lưu cục bộ trên thiết bị (IndexedDB / thư mục sync) và không thu thập thông tin cá nhân. Hỗ trợ mã hóa đầu cuối E2EE khi đồng bộ đám mây.",
+  'help.aboutGithub': "Mã nguồn GitHub",
+  'help.aboutIssues': "Báo lỗi & Góp ý",
+  'help.aboutWebsite': "Trang chủ",
+  'updater.title': 'Cập nhật ứng dụng',
+  'updater.checkBtn': 'Kiểm tra cập nhật',
+  'updater.checking': 'Đang kiểm tra bản mới...',
+  'updater.upToDate': 'Bạn đang dùng phiên bản mới nhất (v{version})',
+  'updater.available': 'Đã có phiên bản mới v{version}!',
+  'updater.downloading': 'Đang tải bản cập nhật ({pct}%)...',
+  'updater.installRestart': 'Cài đặt & Khởi động lại',
+  'updater.openRelease': 'Xem bản phát hành trên GitHub',
+  'updater.error': 'Không thể kiểm tra cập nhật: {error}',
+  'updater.toastAvailable': 'Đã có InkFolio v{version}',
+  'tour.s5Desc': "Bấm nút (?) ở góc trên bên phải hoặc nhấn phím ? bất cứ lúc nào để mở Hướng dẫn nhanh, Bảng phím tắt hoặc tạo lại Sổ tay mẫu.",
 } as const;
 
 export type TranslationKey = keyof typeof vi;
@@ -772,6 +851,10 @@ const en: Record<TranslationKey, string> = {
   'toolbar.palmRejectionDesc': 'Stylus draws while fingers scroll the page',
   'toolbar.scratchOut': 'Scratch-out to erase',
   'toolbar.scratchOutDesc': 'Scribble over strokes to erase quickly',
+  'toolbar.scratchOutSensitivity': 'Scratch-out sensitivity',
+  'toolbar.scratchOutStrict': 'Strict',
+  'toolbar.scratchOutBalanced': 'Balanced',
+  'toolbar.scratchOutSensitive': 'Sensitive',
   'toolbar.instantLasso': 'Instant Lasso',
   'toolbar.instantLassoDesc': 'Circle existing ink to select without switching tools',
   'toolbar.holdToShape': 'Hold to snap shape',
@@ -982,6 +1065,8 @@ const en: Record<TranslationKey, string> = {
   'ocr.noStrokes': 'No handwritten strokes on the active page to recognize.',
   'ocr.provider': 'Recognition Provider',
   'ocr.providerOllama': 'Local Ollama (100% offline)',
+  'ocr.providerWindows': 'Windows OCR (Offline)',
+  'ocr.windowsOfflineHint': 'Runs 100% offline using built-in Windows OCR — no API key or server required.',
   'ocr.providerGemini': 'Google Gemini API',
   'ocr.providerOpenai': 'OpenAI / Compatible',
   'ocr.endpoint': 'Endpoint URL',
@@ -1070,6 +1155,8 @@ const en: Record<TranslationKey, string> = {
   'swatch.crimson': 'Crimson',
   'swatch.forest': 'Forest Green',
   'swatch.amber': 'Amber',
+  'swatch.teal': 'Teal',
+  'swatch.rose': 'Rose',
   'swatch.plum': 'Plum',
   'swatch.hlYellow': 'Lemon Yellow',
   'swatch.hlMint': 'Mint Green',
@@ -1151,21 +1238,166 @@ const en: Record<TranslationKey, string> = {
   'e2ee.hint': 'Encrypts notebook packages locally with AES-256-GCM + PBKDF2 before uploading. Lost passphrases cannot be recovered.',
   'e2ee.missingPassphrase': '"{title}" is E2EE-encrypted but no passphrase is set — skipped download.',
   'e2ee.decryptFailed': 'Failed to decrypt "{title}" (wrong E2EE passphrase or corrupted data).',
+  'help.button': "Guide",
+  'help.buttonTitle': "User Guide & Shortcuts (?)",
+  'help.title': "InkFolio Quick Guide",
+  'help.subtitle': "Handwriting tips, smart gestures & keyboard shortcuts",
+  'help.tabGuide': "Quick Start",
+  'help.tabShortcuts': "Shortcuts",
+  'help.tabGestures': "Gestures & Tips",
+  'help.cardWriteTitle': "Smart Pens & Gestures",
+  'help.cardWriteDesc': "Write with ballpoint, fountain, pencil, or highlighter. Scribble back and forth 3 times (Scratch-out) to erase, or hold ~0.4s (Hold-to-Shape) to snap neat shapes.",
+  'help.cardStudyTitle': "Study, Math & OCR",
+  'help.cardStudyDesc': "Use Study Tape masks to quiz yourself, insert Markdown & LaTeX (KaTeX) blocks, and convert handwriting to text with OCR.",
+  'help.cardCanvasTitle': "PDF, Split View & Infinite Canvas",
+  'help.cardCanvasDesc': "Import PDFs to annotate with outline navigation, open two notebooks side-by-side in Split View, map ideas on Infinite Canvas, and toggle the Ruler (R).",
+  'help.cardSyncTitle': "Local-First & Cloud Sync",
+  'help.cardSyncDesc': "Sync directly with an Obsidian/OneDrive folder (.inkfolio.json + .md), or connect WebDAV & GitHub with optional end-to-end encryption (E2EE).",
+  'help.sectionTools': "Tools",
+  'help.sectionNavigation': "View & Navigation",
+  'help.sectionEditing': "Editing & Selection",
+  'help.shortcutFitWidth': "Zoom in / out / reset 100%",
+  'help.shortcutSearch': "Search all notebooks & OCR",
+  'help.shortcutOverview': "Toggle page grid overview",
+  'help.shortcutSidebar': "Toggle library sidebar",
+  'help.shortcutFocus': "Toggle Focus mode",
+  'help.shortcutPrint': "Print current notebook",
+  'help.shortcutHelp': "Open this guide",
+  'help.shortcutRuler': "Toggle ruler overlay",
+  'help.shortcutPan': "Hold to pan canvas",
+  'help.shortcutUndoRedo': "Undo / Redo",
+  'help.shortcutSelection': "Copy / Duplicate / Delete selection",
+  'help.gestureScratchTitle': "Scratch-out to Erase",
+  'help.gestureScratchDesc': "Scribble back and forth 3 times over any stroke to erase it instantly without switching to the eraser.",
+  'help.gestureShapeTitle': "Hold-to-Shape",
+  'help.gestureShapeDesc': "Draw a line, arrow, circle, rectangle, or triangle and hold still for ~0.4s to snap into a clean vector shape.",
+  'help.gesturePalmTitle': "Palm Rejection & Touch",
+  'help.gesturePalmDesc': "When a stylus is active, palm contact is ignored while fingers scroll and pinch-to-zoom smoothly.",
+  'help.gestureLassoTitle': "Lasso Selection",
+  'help.gestureLassoDesc': "Circle strokes or text blocks to move, resize, recolor, duplicate, or run OCR on just that selection.",
+  'help.recreateWelcome': "Create Welcome Notebook",
+  'help.recreateWelcomeToast': "Created a fresh InkFolio Welcome Notebook",
+  'help.replayTour': "Replay Welcome Tour",
+  'tour.stepCounter': "Step {current} / {total}",
+  'tour.skip': "Skip",
+  'tour.prev': "Back",
+  'tour.next': "Next",
+  'tour.done': "Start Writing",
+  'tour.s1Title': "Welcome to InkFolio!",
+  'tour.s1Desc': "Start writing right on this sample page. Try scribbling back and forth 3 times to erase or holding ~0.4s to snap shapes.",
+  'tour.s2Title': "Floating Toolbar",
+  'tour.s2Desc': "Switch between pens, highlighter, eraser, Lasso, Markdown/LaTeX text, Study Tape, and ruler — tap the active tool to adjust size & color.",
+  'tour.s3Title': "Page Controls & Views",
+  'tour.s3Desc': "Use Fit Width, open two notebooks in Split View, enter Focus mode (F11), or switch Smart Dark Mode from the top bar.",
+  'tour.s4Title': "Library, PDF & Sync",
+  'tour.s4Desc': "Organize folders, create standard or Infinite Canvas notebooks, import PDFs to annotate, and sync with Obsidian, WebDAV, or GitHub.",
+  'tour.s5Title': "Need a Refresher?",
+  'help.tabAbout': "About",
+  'help.aboutTagline': "A lightweight, offline-first handwriting notebook with Markdown, LaTeX & PDF.",
+  'help.aboutDeveloper': "Developer",
+  'help.aboutStack': "Built with",
+  'help.aboutPrivacy': "Your notes stay local on your device (IndexedDB / sync folder) with zero telemetry. Optional end-to-end encryption (E2EE) is available for cloud sync.",
+  'help.aboutGithub': "GitHub Repository",
+  'help.aboutIssues': "Issues & Feedback",
+  'help.aboutWebsite': "Website",
+  'updater.title': 'Software Updates',
+  'updater.checkBtn': 'Check for updates',
+  'updater.checking': 'Checking for updates...',
+  'updater.upToDate': 'You are on the latest version (v{version})',
+  'updater.available': 'New version v{version} is available!',
+  'updater.downloading': 'Downloading update ({pct}%)...',
+  'updater.installRestart': 'Install & Restart',
+  'updater.openRelease': 'View Release on GitHub',
+  'updater.error': 'Could not check for updates: {error}',
+  'updater.toastAvailable': 'InkFolio v{version} is available',
+  'tour.s5Desc': "Click the (?) button in the top-right corner or press ? anytime to open the Quick Guide, Shortcuts, or recreate the Welcome Notebook.",
 };
 
-export const TRANSLATIONS: Record<Language, Record<TranslationKey, string>> = {
+const LOCALE_LOADERS: Record<
+  Exclude<Language, 'vi' | 'en'>,
+  () => Promise<Record<TranslationKey, string>>
+> = {
+  es: () => import('./locales/es').then((m) => m.es),
+  pt: () => import('./locales/pt').then((m) => m.pt),
+  fr: () => import('./locales/fr').then((m) => m.fr),
+  de: () => import('./locales/de').then((m) => m.de),
+  it: () => import('./locales/it').then((m) => m.it),
+  ru: () => import('./locales/ru').then((m) => m.ru),
+  ja: () => import('./locales/ja').then((m) => m.ja),
+  ko: () => import('./locales/ko').then((m) => m.ko),
+  zh: () => import('./locales/zh').then((m) => m.zh),
+  'zh-TW': () => import('./locales/zh-TW').then((m) => m.zhTW),
+  id: () => import('./locales/id').then((m) => m.id),
+  th: () => import('./locales/th').then((m) => m.th),
+  hi: () => import('./locales/hi').then((m) => m.hi),
+  tr: () => import('./locales/tr').then((m) => m.tr),
+};
+
+const loadedLocales: Partial<Record<Language, Record<TranslationKey, string>>> = {
   vi,
   en,
-  ...EXTRA_LOCALES,
 };
+const inFlightLocales = new Map<Language, Promise<Record<TranslationKey, string>>>();
+let localeRevision = 0;
+const localeListeners = new Set<() => void>();
+
+function notifyLocaleLoaded(): void {
+  localeRevision++;
+  for (const listener of localeListeners) {
+    listener();
+  }
+}
+
+export function subscribeLocaleLoaded(listener: () => void): () => void {
+  localeListeners.add(listener);
+  return () => {
+    localeListeners.delete(listener);
+  };
+}
+
+export function getLocaleRevision(): number {
+  return localeRevision;
+}
+
+export function isLocaleLoaded(lang: Language): boolean {
+  return Boolean(loadedLocales[lang]);
+}
+
+export async function loadLocale(lang: Language): Promise<Record<TranslationKey, string>> {
+  const existing = loadedLocales[lang];
+  if (existing) return existing;
+
+  const inflight = inFlightLocales.get(lang);
+  if (inflight) return inflight;
+
+  const loader = LOCALE_LOADERS[lang as Exclude<Language, 'vi' | 'en'>];
+  if (!loader) return en;
+
+  const promise = loader()
+    .then((dict) => {
+      loadedLocales[lang] = dict;
+      inFlightLocales.delete(lang);
+      notifyLocaleLoaded();
+      return dict;
+    })
+    .catch((err) => {
+      inFlightLocales.delete(lang);
+      throw err;
+    });
+
+  inFlightLocales.set(lang, promise);
+  return promise;
+}
+
+export const TRANSLATIONS: Partial<Record<Language, Record<TranslationKey, string>>> = loadedLocales;
 
 export function translate(
   lang: Language,
   key: TranslationKey,
   params?: Record<string, string | number>
 ): string {
-  const dict = TRANSLATIONS[lang] ?? TRANSLATIONS.vi;
-  let str = dict[key] ?? TRANSLATIONS.en[key] ?? TRANSLATIONS.vi[key] ?? key;
+  const dict = loadedLocales[lang] ?? en;
+  let str = dict[key] ?? en[key] ?? vi[key] ?? key;
   if (params) {
     for (const [k, v] of Object.entries(params)) {
       str = str.replaceAll(`{${k}}`, String(v));

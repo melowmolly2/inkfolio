@@ -228,3 +228,12 @@
   opacity: 0.85;
   margin-bottom: 0.4em;
 }
+
+@keyframes inkfolio-scratch-poof {
+  0% {
+    opacity: 0.85;
+  }
+  100% {
+    opacity: 0;
+  }
+}

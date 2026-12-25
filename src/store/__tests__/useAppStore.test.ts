@@ -983,4 +983,47 @@ describe('useAppStore', () => {
     expect(useAppStore.getState().notebooks.some((n) => n.id === conflict4.id)).toBe(false);
     expect(useAppStore.getState().notebooks.find((n) => n.id === orig.id)).toBeDefined();
   });
+
+  it('shifts tapeBlocks on addSpaceAt and moves them properly on splitPageAt', () => {
+    const store = useAppStore.getState();
+    store.createNotebook({
+      title: 'Study Tape Layout Test',
+      folderId: null,
+      coverColor: '#f59e0b',
+      template: 'ruled',
+      pageSize: 'a4',
+    });
+    const pageId = useAppStore.getState().activePageId!;
+    const upperTapeId = store.addTapeBlock(pageId, {
+      x: 100,
+      y: 120,
+      width: 140,
+      height: 30,
+      color: '#f59e0b',
+      revealed: false,
+    });
+    const lowerTapeId = store.addTapeBlock(pageId, {
+      x: 100,
+      y: 420,
+      width: 160,
+      height: 36,
+      color: '#3b82f6',
+      revealed: false,
+    });
+
+    // Insert space at y=300 by +80px: upper stays at 120, lower shifts to 500
+    store.addSpaceAt(pageId, 300, 80);
+    let p1 = useAppStore.getState().notebooks[0].pages[0];
+    expect(p1.tapeBlocks?.find((tp) => tp.id === upperTapeId)?.y).toBe(120);
+    expect(p1.tapeBlocks?.find((tp) => tp.id === lowerTapeId)?.y).toBe(500);
+
+    // Split page at y=350: upper stays on page 1, lower moves to page 2 shifted up to y=48
+    const newPageId = store.splitPageAt(pageId, 350);
+    expect(newPageId).toBeTruthy();
+    const pages = useAppStore.getState().notebooks[0].pages;
+    expect(pages).toHaveLength(2);
+    expect(pages[0].tapeBlocks?.map((tp) => tp.id)).toEqual([upperTapeId]);
+    expect(pages[1].tapeBlocks?.map((tp) => tp.id)).toEqual([lowerTapeId]);
+    expect(pages[1].tapeBlocks?.[0].y).toBe(48);
+  });
 });

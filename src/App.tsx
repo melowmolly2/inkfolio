@@ -25,6 +25,7 @@ import {
 import { getTheme } from './engine/themes';
 import { clampZoom, computeWheelZoom } from './engine/zoom';
 import { computeNotebookContentHash, isTauriRuntime } from './storage/localSync';
+import { checkForAppUpdate } from './storage/updater';
 import { loadGitHubConfig, syncAllWithGitHub } from './storage/githubSync';
 import { loadWebDavConfig, syncAllWithWebDav } from './storage/webdavSync';
 import {
@@ -61,6 +62,12 @@ const SplitViewPane = lazy(() =>
 );
 const WebDavSyncModal = lazy(() =>
   import('./components/WebDavSyncModal').then((m) => ({ default: m.WebDavSyncModal }))
+);
+const HelpModal = lazy(() =>
+  import('./components/HelpModal').then((m) => ({ default: m.HelpModal }))
+);
+const OnboardingTour = lazy(() =>
+  import('./components/OnboardingTour').then((m) => ({ default: m.OnboardingTour }))
 );
 
 interface WebKitGestureEvent extends UIEvent {
@@ -110,6 +117,9 @@ export function App() {
     exportOpen,
     webdavModalOpen,
     ocrModalOpen,
+    helpModalOpen,
+    onboardingOpen,
+    setHelpModalOpen,
     conflictModalNotebookId,
     pdfOutlineOpen,
   } = useAppStore(
@@ -155,6 +165,9 @@ export function App() {
         exportOpen: s.exportOpen,
         webdavModalOpen: s.webdavModalOpen,
         ocrModalOpen: s.ocrModalOpen,
+        helpModalOpen: s.helpModalOpen,
+        onboardingOpen: s.onboardingOpen,
+        setHelpModalOpen: s.setHelpModalOpen,
         conflictModalNotebookId: s.conflictModalNotebookId,
         pdfOutlineOpen: s.pdfOutlineOpen,
       };
@@ -186,16 +199,39 @@ export function App() {
   const zoomScrollRafRef = useRef<number | null>(null);
   const gestureStartZoomRef = useRef(1);
 
-  useEffect(() => {
-    void init();
-  }, [init]);
-
-  // Background cloud auto-sync (GitHub & WebDAV) when enabled in Cloud Sync settings
   const tRef = useRef(t);
   useEffect(() => {
     tRef.current = t;
   }, [t]);
 
+  useEffect(() => {
+    void init();
+  }, [init]);
+
+  // Silent non-blocking update check on Tauri desktop after startup
+  useEffect(() => {
+    if (!initialized || !isTauriRuntime() || typeof window === 'undefined') return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      const version = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.2.0';
+      void checkForAppUpdate(version).then((res) => {
+        if (cancelled || res.status !== 'available') return;
+        useAppStore.getState().showToast(
+          tRef.current('updater.toastAvailable', { version: res.version }),
+          {
+            label: tRef.current('updater.checkBtn'),
+            onClick: () => useAppStore.getState().setHelpModalOpen(true),
+          }
+        );
+      });
+    }, 6000);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [initialized]);
+
+  // Background cloud auto-sync (GitHub & WebDAV) when enabled in Cloud Sync settings
   useEffect(() => {
     if (!initialized || typeof window === 'undefined') return;
 
@@ -449,7 +485,8 @@ export function App() {
     const el = scrollRef.current;
     const page = activeNb?.pages[0];
     if (!el || !page) return;
-    const available = Math.max(320, el.clientWidth - (focusMode ? 24 : 64));
+    const horizontalInset = focusMode ? 10 : 18;
+    const available = Math.max(320, el.clientWidth - horizontalInset);
     setZoom(available / page.width);
   }, [activeNb, focusMode, setZoom]);
 
@@ -571,6 +608,11 @@ export function App() {
 
       if (e.key === 'Escape' && !e.defaultPrevented) {
         const st = useAppStore.getState();
+        if (st.helpModalOpen) {
+          e.preventDefault();
+          st.setHelpModalOpen(false);
+          return;
+        }
         if (st.conflictModalNotebookId) {
           e.preventDefault();
           st.setConflictModalNotebookId(null);
@@ -604,6 +646,11 @@ export function App() {
         if (st.searchOpen) {
           e.preventDefault();
           st.setSearchOpen(false);
+          return;
+        }
+        if (st.onboardingOpen) {
+          e.preventDefault();
+          st.setOnboardingOpen(false);
           return;
         }
       }
@@ -663,6 +710,12 @@ export function App() {
       }
 
       if (mod) return;
+
+      if (e.key === '?') {
+        e.preventDefault();
+        setHelpModalOpen(!useAppStore.getState().helpModalOpen);
+        return;
+      }
 
       switch (e.key.toLowerCase()) {
         case 'p':
@@ -735,6 +788,7 @@ export function App() {
     setNewNotebookOpen,
     setPageOverviewOpen,
     setSearchOpen,
+    setHelpModalOpen,
     setSidebarOpen,
     setZoom,
     sidebarOpen,
@@ -941,11 +995,16 @@ export function App() {
         <div className="relative flex flex-1 min-w-0 overflow-hidden">
           <main
             ref={scrollRef}
+            data-tour="canvas"
             style={{ backgroundColor: activeTheme.deskBg }}
             className="relative h-full flex-1 min-w-0 overflow-auto inkfolio-scroll"
           >
             {activeNb ? (
-              <div className="mx-auto flex min-w-fit flex-col items-center gap-7 px-6 pt-6 pb-28">
+              <div
+                className={`mx-auto flex min-w-fit flex-col items-center gap-7 pt-6 pb-28 ${
+                  focusMode ? 'px-1' : 'px-2'
+                }`}
+              >
                 {activeNb.pages.map((page, idx) => (
                   <div key={page.id} id={`page-${page.id}`}>
                     <PageCanvas
@@ -1050,6 +1109,8 @@ export function App() {
         {exportOpen && <ExportModal />}
         {webdavModalOpen && <WebDavSyncModal />}
         {ocrModalOpen && <OcrModal />}
+        {helpModalOpen && <HelpModal />}
+        {onboardingOpen && <OnboardingTour />}
         {conflictModalNotebookId && <ConflictDiffModal />}
       </Suspense>
       <ToastHost />

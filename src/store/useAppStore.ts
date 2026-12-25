@@ -7,8 +7,6 @@ import {
 import { wouldCreateFolderCycle } from '../engine/folders';
 import { createStampStrokes, type StampKind } from '../engine/stamps';
 import {
-  computeBBox,
-  computeShapeBBox,
   hitTestStroke,
   splitStrokeByEraser,
 } from '../engine/strokeRenderer';
@@ -18,6 +16,7 @@ import {
   detectInitialLanguage,
   getLocaleCode,
   isSupportedLanguage,
+  loadLocale,
   translate,
   type Language,
   type TranslationKey,
@@ -40,7 +39,6 @@ import {
   deleteNotebookFromDB,
   getAllFolders,
   getAllNotebooks,
-  getAsset,
   getMeta,
   pruneOrphanAssets,
   saveAsset,
@@ -53,16 +51,9 @@ import {
   clearNotebookTombstone,
   computeNotebookContentHash,
   getLocalServerSyncStatus,
-  importNotebookBackupJSON,
-  importNotebooksFromFolder,
   importNotebooksViaLocalServer,
-  isDirectoryPickerSupported,
   loadLocalTombstones,
-  pickFolderViaLocalServer,
-  pickSyncFolder,
   recordNotebookTombstone,
-  syncNotebookToFolder,
-  syncNotebookViaLocalServer,
 } from '../storage/localSync';
 import { createSeedData } from '../storage/seed';
 import type {
@@ -79,6 +70,7 @@ import type {
   PenPreset,
   PenTool,
   RulerState,
+  ScratchOutSensitivity,
   SelectionState,
   Stroke,
   TapeBlock,
@@ -90,16 +82,29 @@ import {
   DEFAULT_PEN_PRESETS,
   DEFAULT_RULER_STATE,
   DEFAULT_TOOL_CONFIGS,
-  FOLDER_SYNC_DEBOUNCE_MS,
   MAX_HISTORY,
   clonePages,
   collectNotebookAssetIds,
   collectReferencedAssetIds,
-  computeUnionBBox,
   fitImageDimensions,
 } from './storeHelpers';
+import {
+  bindSaveSchedulerStore,
+  cancelPendingNotebookSave,
+  flushPendingNotebookSaves,
+  isPointerDrawingActive,
+  scheduleNotebookSave,
+  setPointerDrawingActive,
+} from './saveScheduler';
+import { createImportActions } from './importActions';
+import { createSelectionActions } from './selectionActions';
 
-export { fitImageDimensions };
+export {
+  fitImageDimensions,
+  flushPendingNotebookSaves,
+  isPointerDrawingActive,
+  setPointerDrawingActive,
+};
 
 interface HistoryStack {
   past: Page[][];
@@ -144,6 +149,7 @@ interface AppState {
   palmRejection: boolean;
   pressureEnabled: boolean;
   scratchOutEnabled: boolean;
+  scratchOutSensitivity: ScratchOutSensitivity;
   instantLassoEnabled: boolean;
   holdToShapeEnabled: boolean;
   zoom: number;
@@ -167,6 +173,8 @@ interface AppState {
   pdfOutlineOpen: boolean;
   webdavModalOpen: boolean;
   ocrModalOpen: boolean;
+  helpModalOpen: boolean;
+  onboardingOpen: boolean;
 
   selection: SelectionState | null;
   clipboard: ClipboardData | null;
@@ -192,6 +200,7 @@ interface AppState {
   togglePalmRejection: () => void;
   togglePressureEnabled: () => void;
   toggleScratchOut: () => void;
+  setScratchOutSensitivity: (level: ScratchOutSensitivity) => void;
   toggleInstantLasso: () => void;
   toggleHoldToShape: () => void;
   setZoom: (zoom: number) => void;
@@ -220,6 +229,9 @@ interface AppState {
   setPdfOutlineOpen: (open: boolean) => void;
   setWebdavModalOpen: (open: boolean) => void;
   setOcrModalOpen: (open: boolean) => void;
+  setHelpModalOpen: (open: boolean) => void;
+  setOnboardingOpen: (open: boolean) => void;
+  createWelcomeNotebook: () => void;
   conflictModalNotebookId: string | null;
   setConflictModalNotebookId: (id: string | null) => void;
   resolveConflictNotebook: (
@@ -324,7 +336,12 @@ interface AppState {
     opts?: {
       recordHistory?: boolean;
       silent?: boolean;
-      targetIds?: { strokeIds: Set<string>; textIds: Set<string>; imageIds: Set<string> };
+      targetIds?: {
+        strokeIds: Set<string>;
+        textIds: Set<string>;
+        imageIds: Set<string>;
+        tapeIds?: Set<string>;
+      };
     }
   ) => void;
   splitPageAt: (pageId: string, splitY: number) => string | null;
@@ -352,189 +369,13 @@ interface AppState {
   snapshotHistory: () => void;
 }
 
-const saveTimers = new Map<string, number>();
-const saveIdleHandles = new Map<string, number>();
-const folderSyncTimers = new Map<string, number>();
-let pointerDrawingActive = false;
-let getStoreRef: (() => AppState) | null = null;
 let toastTimer: number | null = null;
 let toastSeq = 1;
-
-export function setPointerDrawingActive(active: boolean): void {
-  pointerDrawingActive = active;
-}
-
-export function isPointerDrawingActive(): boolean {
-  return pointerDrawingActive;
-}
-
-export function flushPendingNotebookSaves(opts?: { includeFolderSync?: boolean }): void {
-  const includeFolderSync = opts?.includeFolderSync !== false;
-  if (
-    !getStoreRef ||
-    (saveTimers.size === 0 &&
-      saveIdleHandles.size === 0 &&
-      (!includeFolderSync || folderSyncTimers.size === 0))
-  ) {
-    return;
-  }
-  const state = getStoreRef();
-  const notebooks = state.notebooks;
-  const pendingIds = new Set<string>([
-    ...saveTimers.keys(),
-    ...saveIdleHandles.keys(),
-    ...(includeFolderSync ? folderSyncTimers.keys() : []),
-  ]);
-
-  for (const nbId of pendingIds) {
-    const hadDbSave = saveTimers.has(nbId) || saveIdleHandles.has(nbId);
-    const timer = saveTimers.get(nbId);
-    if (timer !== undefined) {
-      window.clearTimeout(timer);
-      saveTimers.delete(nbId);
-    }
-    const idleHandle = saveIdleHandles.get(nbId);
-    if (idleHandle !== undefined) {
-      if (typeof window.cancelIdleCallback === 'function') {
-        window.cancelIdleCallback(idleHandle);
-      }
-      saveIdleHandles.delete(nbId);
-    }
-    let hadFolderSync = false;
-    if (includeFolderSync) {
-      hadFolderSync = folderSyncTimers.has(nbId);
-      const folderTimer = folderSyncTimers.get(nbId);
-      if (folderTimer !== undefined) {
-        window.clearTimeout(folderTimer);
-        folderSyncTimers.delete(nbId);
-      }
-    }
-    const latest = notebooks.find((n) => n.id === nbId);
-    if (latest) {
-      if (hadDbSave) {
-        void saveNotebook(latest);
-      }
-      if (includeFolderSync && (hadFolderSync || hadDbSave)) {
-        if (state.syncDirPath) {
-          void syncNotebookViaLocalServer(latest, state.folders).catch(() => undefined);
-        } else if (state.syncDirHandle) {
-          void syncNotebookToFolder(state.syncDirHandle, latest, state.folders).catch(() => undefined);
-        }
-      } else if (!includeFolderSync && hadDbSave && (state.syncDirPath || state.syncDirHandle) && !folderSyncTimers.has(nbId)) {
-        const ft = window.setTimeout(() => {
-          folderSyncTimers.delete(nbId);
-          if (!getStoreRef) return;
-          const s = getStoreRef();
-          const nb = s.notebooks.find((n) => n.id === nbId);
-          if (!nb) return;
-          if (s.syncDirPath) {
-            void syncNotebookViaLocalServer(nb, s.folders).catch(() => undefined);
-          } else if (s.syncDirHandle) {
-            void syncNotebookToFolder(s.syncDirHandle, nb, s.folders).catch(() => undefined);
-          }
-        }, FOLDER_SYNC_DEBOUNCE_MS);
-        folderSyncTimers.set(nbId, ft);
-      }
-    }
-  }
-}
-
-function scheduleNotebookSave(notebook: Notebook, getState: () => AppState, setState: (p: Partial<AppState>) => void) {
-  const existingTimer = saveTimers.get(notebook.id);
-  if (existingTimer !== undefined) {
-    window.clearTimeout(existingTimer);
-    saveTimers.delete(notebook.id);
-  }
-  const existingIdle = saveIdleHandles.get(notebook.id);
-  if (existingIdle !== undefined) {
-    if (typeof window.cancelIdleCallback === 'function') {
-      window.cancelIdleCallback(existingIdle);
-    }
-    saveIdleHandles.delete(notebook.id);
-  }
-
-  const runFolderSync = async () => {
-    if (pointerDrawingActive) {
-      scheduleFolderSync();
-      return;
-    }
-    const latest = getState().notebooks.find((n) => n.id === notebook.id);
-    if (!latest) return;
-    const dirPath = getState().syncDirPath;
-    const dir = getState().syncDirHandle;
-    if (dirPath) {
-      setState({ syncStatus: 'syncing' });
-      try {
-        await syncNotebookViaLocalServer(latest, getState().folders);
-        setState({ syncStatus: 'synced' });
-      } catch {
-        setState({ syncStatus: 'error' });
-      }
-    } else if (dir) {
-      setState({ syncStatus: 'syncing' });
-      try {
-        await syncNotebookToFolder(dir, latest, getState().folders);
-        setState({ syncStatus: 'synced' });
-      } catch {
-        setState({ syncStatus: 'error' });
-      }
-    }
-  };
-
-  const scheduleFolderSync = () => {
-    const existingFolderTimer = folderSyncTimers.get(notebook.id);
-    if (existingFolderTimer !== undefined) {
-      window.clearTimeout(existingFolderTimer);
-      folderSyncTimers.delete(notebook.id);
-    }
-    const dirPath = getState().syncDirPath;
-    const dir = getState().syncDirHandle;
-    if (!dirPath && !dir) return;
-    const ft = window.setTimeout(() => {
-      folderSyncTimers.delete(notebook.id);
-      void runFolderSync();
-    }, FOLDER_SYNC_DEBOUNCE_MS);
-    folderSyncTimers.set(notebook.id, ft);
-  };
-
-  const runPersist = async () => {
-    if (pointerDrawingActive) {
-      scheduleNotebookSave(notebook, getState, setState);
-      return;
-    }
-    const latest = getState().notebooks.find((n) => n.id === notebook.id);
-    if (!latest) return;
-    await saveNotebook(latest);
-    scheduleFolderSync();
-  };
-
-  const timer = window.setTimeout(() => {
-    saveTimers.delete(notebook.id);
-    if (pointerDrawingActive) {
-      scheduleNotebookSave(notebook, getState, setState);
-      return;
-    }
-    if (typeof window.requestIdleCallback === 'function') {
-      const idleHandle = window.requestIdleCallback(
-        () => {
-          saveIdleHandles.delete(notebook.id);
-          void runPersist();
-        },
-        { timeout: 1500 }
-      );
-      saveIdleHandles.set(notebook.id, idleHandle);
-    } else {
-      void runPersist();
-    }
-  }, 1500);
-
-  saveTimers.set(notebook.id, timer);
-}
 
 let initInFlight: Promise<void> | null = null;
 
 export const useAppStore = create<AppState>((set, get) => {
-  getStoreRef = get;
+  bindSaveSchedulerStore(get);
   const applyThemeDom = (themeId: ThemeId) => {
     const theme = getTheme(themeId);
     if (typeof document !== 'undefined') {
@@ -601,6 +442,7 @@ export const useAppStore = create<AppState>((set, get) => {
     palmRejection: true,
     pressureEnabled: true,
     scratchOutEnabled: true,
+    scratchOutSensitivity: 'balanced',
     instantLassoEnabled: true,
     holdToShapeEnabled: true,
     zoom: 1,
@@ -624,6 +466,8 @@ export const useAppStore = create<AppState>((set, get) => {
     pdfOutlineOpen: false,
     webdavModalOpen: false,
     ocrModalOpen: false,
+    helpModalOpen: false,
+    onboardingOpen: false,
     conflictModalNotebookId: null,
 
     selection: null,
@@ -667,6 +511,7 @@ export const useAppStore = create<AppState>((set, get) => {
         savedPalm,
         savedPressure,
         savedScratch,
+        savedScratchSens,
         savedInstantLasso,
         savedShape,
         savedPresets,
@@ -686,6 +531,7 @@ export const useAppStore = create<AppState>((set, get) => {
         getMeta<boolean>('palmRejection'),
         getMeta<boolean>('pressureEnabled'),
         getMeta<boolean>('scratchOutEnabled'),
+        getMeta<ScratchOutSensitivity>('scratchOutSensitivity'),
         getMeta<boolean>('instantLassoEnabled'),
         getMeta<boolean>('holdToShapeEnabled'),
         getMeta<PenPreset[]>('penPresets'),
@@ -701,6 +547,7 @@ export const useAppStore = create<AppState>((set, get) => {
       const language: Language = isSupportedLanguage(savedLanguage)
         ? savedLanguage
         : detectInitialLanguage();
+      await loadLocale(language).catch(() => undefined);
       if (typeof document !== 'undefined') {
         document.documentElement.lang = getLocaleCode(language);
         document.title = translate(language, 'app.docTitle');
@@ -769,8 +616,18 @@ export const useAppStore = create<AppState>((set, get) => {
       const restoredEraserMode: EraserMode =
         savedEraserMode && validEraserModes.includes(savedEraserMode) ? savedEraserMode : 'stroke';
 
+      let shouldShowOnboarding = false;
+      try {
+        shouldShowOnboarding =
+          typeof localStorage !== 'undefined' &&
+          localStorage.getItem('inkfolio:onboarding_done') !== '1';
+      } catch {
+        // Ignore storage failures in restricted contexts
+      }
+
       set({
         initialized: true,
+        onboardingOpen: shouldShowOnboarding,
         folders,
         notebooks,
         activeNotebookId: activeNb?.id ?? null,
@@ -787,6 +644,12 @@ export const useAppStore = create<AppState>((set, get) => {
         palmRejection: savedPalm ?? true,
         pressureEnabled: savedPressure ?? true,
         scratchOutEnabled: savedScratch ?? true,
+        scratchOutSensitivity:
+          savedScratchSens === 'strict' ||
+          savedScratchSens === 'balanced' ||
+          savedScratchSens === 'sensitive'
+            ? savedScratchSens
+            : 'balanced',
         instantLassoEnabled: savedInstantLasso ?? true,
         holdToShapeEnabled: savedShape ?? true,
         penPresets: savedPresets && savedPresets.length > 0 ? savedPresets : DEFAULT_PEN_PRESETS,
@@ -930,6 +793,11 @@ export const useAppStore = create<AppState>((set, get) => {
       void setMeta('scratchOutEnabled', next);
     },
 
+    setScratchOutSensitivity: (level: ScratchOutSensitivity) => {
+      set({ scratchOutSensitivity: level });
+      void setMeta('scratchOutSensitivity', level);
+    },
+
     toggleInstantLasso: () => {
       const next = !get().instantLassoEnabled;
       set({ instantLassoEnabled: next });
@@ -999,10 +867,18 @@ export const useAppStore = create<AppState>((set, get) => {
       } catch {
         // Ignore storage errors
       }
-      if (typeof document !== 'undefined') {
-        document.documentElement.lang = getLocaleCode(language);
-        document.title = translate(language, 'app.docTitle');
-      }
+      const applyDocMeta = () => {
+        if (typeof document !== 'undefined') {
+          document.documentElement.lang = getLocaleCode(language);
+          document.title = translate(language, 'app.docTitle');
+        }
+      };
+      applyDocMeta();
+      void loadLocale(language)
+        .then(() => {
+          if (get().language === language) applyDocMeta();
+        })
+        .catch(() => undefined);
       void setMeta('language', language);
     },
 
@@ -1101,6 +977,48 @@ export const useAppStore = create<AppState>((set, get) => {
     setPdfOutlineOpen: (open) => set({ pdfOutlineOpen: open }),
     setWebdavModalOpen: (open) => set({ webdavModalOpen: open }),
     setOcrModalOpen: (open) => set({ ocrModalOpen: open }),
+    setHelpModalOpen: (open) => set({ helpModalOpen: open }),
+    setOnboardingOpen: (open) => {
+      if (!open) {
+        try {
+          if (typeof localStorage !== 'undefined') {
+            localStorage.setItem('inkfolio:onboarding_done', '1');
+          }
+        } catch {
+          // Ignore storage failures
+        }
+      }
+      set({ onboardingOpen: open });
+    },
+    createWelcomeNotebook: () => {
+      const lang = get().language;
+      const seed = createSeedData(lang);
+      const base = seed.notebooks[0];
+      if (!base) return;
+      const now = Date.now();
+      const nb: Notebook = {
+        ...base,
+        id: `nb-${crypto.randomUUID()}`,
+        folderId: null,
+        createdAt: now,
+        updatedAt: now,
+        pages: base.pages.map((p) => ({
+          ...p,
+          id: `page-${crypto.randomUUID()}`,
+        })),
+      };
+      set((s) => ({
+        notebooks: [nb, ...s.notebooks],
+        openTabIds: [...s.openTabIds, nb.id],
+        activeNotebookId: nb.id,
+        activePageId: nb.pages[0]?.id ?? null,
+        selection: null,
+        helpModalOpen: false,
+      }));
+      void saveNotebook(nb);
+      scheduleNotebookSave(nb, get, set);
+      get().showToast(translate(lang, 'help.recreateWelcomeToast'));
+    },
     setConflictModalNotebookId: (id) => set({ conflictModalNotebookId: id }),
 
     resolveConflictNotebook: (conflictId, opts) => {
@@ -1493,18 +1411,7 @@ export const useAppStore = create<AppState>((set, get) => {
       const activeNb = remaining.find((n) => n.id === activeId);
 
       // Cancel any pending debounced/idle save for the deleted notebook
-      const timer = saveTimers.get(notebookId);
-      if (timer !== undefined) {
-        window.clearTimeout(timer);
-        saveTimers.delete(notebookId);
-      }
-      const idleHandle = saveIdleHandles.get(notebookId);
-      if (idleHandle !== undefined) {
-        if (typeof window.cancelIdleCallback === 'function') {
-          window.cancelIdleCallback(idleHandle);
-        }
-        saveIdleHandles.delete(notebookId);
-      }
+      cancelPendingNotebookSave(notebookId);
 
       set((s) => {
         const nextHistory = { ...s.historyByNotebook };
@@ -2035,463 +1942,7 @@ export const useAppStore = create<AppState>((set, get) => {
       recordHistory = true
     ) => get().eraseStrokesAtPoints(pageId, [{ x, y }], radius, mode, recordHistory),
 
-    setSelection: (selection) => set({ selection }),
-    clearSelection: () => set({ selection: null }),
-
-    moveSelection: (dx, dy, recordHistory = true) => {
-      const sel = get().selection;
-      if (!sel) return;
-      mutateActiveNotebookPages((pages) => {
-        return pages.map((p) => {
-          if (p.id !== sel.pageId) return p;
-          const sSet = new Set(sel.strokeIds);
-          const tSet = new Set(sel.textIds);
-          const iSet = new Set(sel.imageIds);
-
-          const strokes = p.strokes.map((s) => {
-            if (!sSet.has(s.id)) return s;
-            const points = s.points.map((pt) => ({ ...pt, x: pt.x + dx, y: pt.y + dy }));
-            const shape = s.shape
-              ? {
-                  ...s.shape,
-                  points: s.shape.points.map((pt) => ({ x: pt.x + dx, y: pt.y + dy })),
-                  cx: s.shape.cx !== undefined ? s.shape.cx + dx : undefined,
-                  cy: s.shape.cy !== undefined ? s.shape.cy + dy : undefined,
-                }
-              : undefined;
-            return {
-              ...s,
-              points,
-              shape,
-              bbox: {
-                minX: s.bbox.minX + dx,
-                minY: s.bbox.minY + dy,
-                maxX: s.bbox.maxX + dx,
-                maxY: s.bbox.maxY + dy,
-              },
-            };
-          });
-
-          const textBlocks = p.textBlocks.map((tb) =>
-            tSet.has(tb.id) ? { ...tb, x: tb.x + dx, y: tb.y + dy } : tb
-          );
-          const imageBlocks = p.imageBlocks.map((ib) =>
-            iSet.has(ib.id) ? { ...ib, x: ib.x + dx, y: ib.y + dy } : ib
-          );
-          return { ...p, strokes, textBlocks, imageBlocks };
-        });
-      }, recordHistory);
-
-      set({
-        selection: {
-          ...sel,
-          bbox: {
-            minX: sel.bbox.minX + dx,
-            minY: sel.bbox.minY + dy,
-            maxX: sel.bbox.maxX + dx,
-            maxY: sel.bbox.maxY + dy,
-          },
-        },
-      });
-    },
-
-    scaleSelection: (scaleX, scaleY, anchorX, anchorY, recordHistory = true) => {
-      const sel = get().selection;
-      if (!sel) return;
-      let nextBBox: BBox | null = null;
-      mutateActiveNotebookPages((pages) => {
-        return pages.map((p) => {
-          if (p.id !== sel.pageId) return p;
-          const sSet = new Set(sel.strokeIds);
-          const tSet = new Set(sel.textIds);
-          const iSet = new Set(sel.imageIds);
-
-          const tx = (v: number) => anchorX + (v - anchorX) * scaleX;
-          const ty = (v: number) => anchorY + (v - anchorY) * scaleY;
-
-          const strokes = p.strokes.map((s) => {
-            if (!sSet.has(s.id)) return s;
-            const points = s.points.map((pt) => ({ ...pt, x: tx(pt.x), y: ty(pt.y) }));
-            const shape = s.shape
-              ? {
-                  ...s.shape,
-                  points: s.shape.points.map((pt) => ({ x: tx(pt.x), y: ty(pt.y) })),
-                  cx: s.shape.cx !== undefined ? tx(s.shape.cx) : undefined,
-                  cy: s.shape.cy !== undefined ? ty(s.shape.cy) : undefined,
-                  rx: s.shape.rx !== undefined ? Math.max(4, s.shape.rx * Math.abs(scaleX)) : undefined,
-                  ry: s.shape.ry !== undefined ? Math.max(4, s.shape.ry * Math.abs(scaleY)) : undefined,
-                }
-              : undefined;
-            const bbox = shape ? computeShapeBBox(shape, 10) : computeBBox(points, 8);
-            return { ...s, points, shape, bbox };
-          });
-
-          const textBlocks = p.textBlocks.map((tb) =>
-            tSet.has(tb.id)
-              ? {
-                  ...tb,
-                  x: tx(tb.x),
-                  y: ty(tb.y),
-                  width: Math.max(120, tb.width * Math.abs(scaleX)),
-                  height: Math.max(50, tb.height * Math.abs(scaleY)),
-                }
-              : tb
-          );
-
-          const imageBlocks = p.imageBlocks.map((ib) =>
-            iSet.has(ib.id)
-              ? {
-                  ...ib,
-                  x: tx(ib.x),
-                  y: ty(ib.y),
-                  width: Math.max(48, ib.width * Math.abs(scaleX)),
-                  height: Math.max(48, ib.height * Math.abs(scaleY)),
-                }
-              : ib
-          );
-
-          const updatedPage = { ...p, strokes, textBlocks, imageBlocks };
-          nextBBox = computeUnionBBox(updatedPage, sel.strokeIds, sel.textIds, sel.imageIds);
-          return updatedPage;
-        });
-      }, recordHistory);
-
-      if (nextBBox) {
-        set({ selection: { ...sel, bbox: nextBBox } });
-      }
-    },
-
-    recolorSelection: (color) => {
-      const sel = get().selection;
-      if (!sel) return;
-      const sSet = new Set(sel.strokeIds);
-      const tSet = new Set(sel.textIds);
-      mutateActiveNotebookPages((pages) =>
-        pages.map((p) =>
-          p.id !== sel.pageId
-            ? p
-            : {
-                ...p,
-                strokes: p.strokes.map((s) => (sSet.has(s.id) ? { ...s, color } : s)),
-                textBlocks: p.textBlocks.map((tb) => (tSet.has(tb.id) ? { ...tb, color } : tb)),
-              }
-        )
-      );
-    },
-
-    resizeSelectionStrokes: (deltaSize) => {
-      const sel = get().selection;
-      if (!sel) return;
-      const sSet = new Set(sel.strokeIds);
-      mutateActiveNotebookPages((pages) =>
-        pages.map((p) =>
-          p.id !== sel.pageId
-            ? p
-            : {
-                ...p,
-                strokes: p.strokes.map((s) =>
-                  sSet.has(s.id)
-                    ? { ...s, size: Math.max(1.2, Math.min(24, s.size + deltaSize)) }
-                    : s
-                ),
-              }
-        )
-      );
-    },
-
-    duplicateSelection: () => {
-      const sel = get().selection;
-      if (!sel) return;
-      const newStrokeIds: string[] = [];
-      const newTextIds: string[] = [];
-      const newImageIds: string[] = [];
-      let newBBox: BBox | null = null;
-      const offset = 24;
-
-      mutateActiveNotebookPages((pages) =>
-        pages.map((p) => {
-          if (p.id !== sel.pageId) return p;
-          const dupStrokes: Stroke[] = p.strokes
-            .filter((s) => sel.strokeIds.includes(s.id))
-            .map((s) => {
-              const id = `stroke-${crypto.randomUUID()}`;
-              newStrokeIds.push(id);
-              return {
-                ...s,
-                id,
-                points: s.points.map((pt) => ({ ...pt, x: pt.x + offset, y: pt.y + offset })),
-                shape: s.shape
-                  ? {
-                      ...s.shape,
-                      points: s.shape.points.map((pt) => ({ x: pt.x + offset, y: pt.y + offset })),
-                      cx: s.shape.cx !== undefined ? s.shape.cx + offset : undefined,
-                      cy: s.shape.cy !== undefined ? s.shape.cy + offset : undefined,
-                    }
-                  : undefined,
-                bbox: {
-                  minX: s.bbox.minX + offset,
-                  minY: s.bbox.minY + offset,
-                  maxX: s.bbox.maxX + offset,
-                  maxY: s.bbox.maxY + offset,
-                },
-              };
-            });
-
-          const dupTexts: TextBlock[] = p.textBlocks
-            .filter((tb) => sel.textIds.includes(tb.id))
-            .map((tb) => {
-              const id = `txt-${crypto.randomUUID()}`;
-              newTextIds.push(id);
-              return { ...tb, id, x: tb.x + offset, y: tb.y + offset };
-            });
-
-          const dupImages: ImageBlock[] = p.imageBlocks
-            .filter((ib) => sel.imageIds.includes(ib.id))
-            .map((ib) => {
-              const id = `ib-${crypto.randomUUID()}`;
-              newImageIds.push(id);
-              return { ...ib, id, x: ib.x + offset, y: ib.y + offset };
-            });
-
-          const updatedPage = {
-            ...p,
-            strokes: [...p.strokes, ...dupStrokes],
-            textBlocks: [...p.textBlocks, ...dupTexts],
-            imageBlocks: [...p.imageBlocks, ...dupImages],
-          };
-          newBBox = computeUnionBBox(updatedPage, newStrokeIds, newTextIds, newImageIds);
-          return updatedPage;
-        })
-      );
-
-      if (newBBox && (newStrokeIds.length > 0 || newTextIds.length > 0 || newImageIds.length > 0)) {
-        set({
-          selection: {
-            pageId: sel.pageId,
-            strokeIds: newStrokeIds,
-            textIds: newTextIds,
-            imageIds: newImageIds,
-            bbox: newBBox,
-          },
-        });
-      }
-    },
-
-    deleteSelection: () => {
-      const sel = get().selection;
-      if (!sel) return;
-      const sSet = new Set(sel.strokeIds);
-      const tSet = new Set(sel.textIds);
-      const iSet = new Set(sel.imageIds);
-      mutateActiveNotebookPages((pages) =>
-        pages.map((p) =>
-          p.id !== sel.pageId
-            ? p
-            : {
-                ...p,
-                strokes: p.strokes.filter((s) => !sSet.has(s.id)),
-                textBlocks: p.textBlocks.filter((tb) => !tSet.has(tb.id)),
-                imageBlocks: p.imageBlocks.filter((ib) => !iSet.has(ib.id)),
-              }
-        )
-      );
-      set({ selection: null });
-    },
-
-    copySelection: () => {
-      const sel = get().selection;
-      if (!sel) return;
-      const nb = get().notebooks.find((n) => n.id === get().activeNotebookId);
-      const page = nb?.pages.find((p) => p.id === sel.pageId);
-      if (!page) return;
-      const strokes = structuredClone(page.strokes.filter((s) => sel.strokeIds.includes(s.id)));
-      const textBlocks = structuredClone(page.textBlocks.filter((t) => sel.textIds.includes(t.id)));
-      const imageBlocks = structuredClone(
-        page.imageBlocks.filter((ib) => sel.imageIds.includes(ib.id))
-      );
-      const copiedAt = Date.now();
-      set({ clipboard: { strokes, textBlocks, imageBlocks, copiedAt, markerSynced: false } });
-
-      // Clear stale OS clipboard image so internal Ctrl+C -> Ctrl+V pastes this selection reliably
-      if (
-        strokes.length + textBlocks.length > 0 &&
-        typeof navigator !== 'undefined' &&
-        navigator.clipboard?.writeText
-      ) {
-        void navigator.clipboard
-          .writeText(`inkfolio:selection:${copiedAt}`)
-          .then(() => {
-            set((s) =>
-              s.clipboard && s.clipboard.copiedAt === copiedAt
-                ? { clipboard: { ...s.clipboard, markerSynced: true } }
-                : s
-            );
-          })
-          .catch(() => {});
-      }
-
-      get().showToast(translate(get().language, 'toast.selectionCopied'));
-    },
-
-    pasteClipboard: (targetPageId, anchor) => {
-      const clip = get().clipboard;
-      if (
-        !clip ||
-        (clip.strokes.length === 0 && clip.textBlocks.length === 0 && clip.imageBlocks.length === 0)
-      ) {
-        return;
-      }
-      const pageId = targetPageId ?? get().activePageId;
-      if (!pageId) return;
-      const newStrokeIds: string[] = [];
-      const newTextIds: string[] = [];
-      const newImageIds: string[] = [];
-      let newBBox: BBox | null = null;
-
-      let srcMinX = Infinity;
-      let srcMinY = Infinity;
-      for (const s of clip.strokes) {
-        srcMinX = Math.min(srcMinX, s.bbox.minX);
-        srcMinY = Math.min(srcMinY, s.bbox.minY);
-      }
-      for (const tb of clip.textBlocks) {
-        srcMinX = Math.min(srcMinX, tb.x);
-        srcMinY = Math.min(srcMinY, tb.y);
-      }
-      for (const ib of clip.imageBlocks) {
-        srcMinX = Math.min(srcMinX, ib.x);
-        srcMinY = Math.min(srcMinY, ib.y);
-      }
-
-      const dx = anchor && Number.isFinite(srcMinX) ? Math.max(-srcMinX, anchor.x - srcMinX) : 28;
-      const dy = anchor && Number.isFinite(srcMinY) ? Math.max(-srcMinY, anchor.y - srcMinY) : 28;
-
-      mutateActiveNotebookPages((pages) =>
-        pages.map((p) => {
-          if (p.id !== pageId) return p;
-          const pastedStrokes = clip.strokes.map((s) => {
-            const id = `stroke-${crypto.randomUUID()}`;
-            newStrokeIds.push(id);
-            return {
-              ...s,
-              id,
-              points: s.points.map((pt) => ({ ...pt, x: pt.x + dx, y: pt.y + dy })),
-              shape: s.shape
-                ? {
-                    ...s.shape,
-                    points: s.shape.points.map((pt) => ({ x: pt.x + dx, y: pt.y + dy })),
-                    cx: s.shape.cx !== undefined ? s.shape.cx + dx : undefined,
-                    cy: s.shape.cy !== undefined ? s.shape.cy + dy : undefined,
-                  }
-                : undefined,
-              bbox: {
-                minX: s.bbox.minX + dx,
-                minY: s.bbox.minY + dy,
-                maxX: s.bbox.maxX + dx,
-                maxY: s.bbox.maxY + dy,
-              },
-            };
-          });
-          const pastedTexts = clip.textBlocks.map((tb) => {
-            const id = `txt-${crypto.randomUUID()}`;
-            newTextIds.push(id);
-            return { ...tb, id, x: tb.x + dx, y: tb.y + dy };
-          });
-          const pastedImages = clip.imageBlocks.map((ib) => {
-            const id = `ib-${crypto.randomUUID()}`;
-            newImageIds.push(id);
-            return { ...ib, id, x: ib.x + dx, y: ib.y + dy };
-          });
-          const updated = {
-            ...p,
-            strokes: [...p.strokes, ...pastedStrokes],
-            textBlocks: [...p.textBlocks, ...pastedTexts],
-            imageBlocks: [...p.imageBlocks, ...pastedImages],
-          };
-          newBBox = computeUnionBBox(updated, newStrokeIds, newTextIds, newImageIds);
-          return updated;
-        })
-      );
-
-      if (newBBox) {
-        set({
-          activeTool: 'lasso',
-          selection: {
-            pageId,
-            strokeIds: newStrokeIds,
-            textIds: newTextIds,
-            imageIds: newImageIds,
-            bbox: newBBox,
-          },
-        });
-        const pastedBox: BBox = newBBox;
-        const activeNb = get().notebooks.find((n) => n.id === get().activeNotebookId);
-        const pastedPage = activeNb?.pages.find((p) => p.id === pageId);
-        if (
-          activeNb?.defaultPageSize === 'infinite' &&
-          pastedPage &&
-          (pastedBox.maxX >= pastedPage.width - INFINITE_EDGE_MARGIN ||
-            pastedBox.maxY >= pastedPage.height - INFINITE_BOTTOM_MARGIN)
-        ) {
-          get().expandInfinitePage(
-            pageId,
-            pastedBox.maxX + INFINITE_EXPAND_PAD,
-            pastedBox.maxY + INFINITE_BOTTOM_PAD
-          );
-        }
-      }
-    },
-
-    selectImageBlock: (pageId, imageId) => {
-      const nb = get().notebooks.find((n) => n.id === get().activeNotebookId);
-      const page = nb?.pages.find((p) => p.id === pageId);
-      const img = page?.imageBlocks.find((ib) => ib.id === imageId);
-      if (!img) return;
-      set({
-        activePageId: pageId,
-        selection: {
-          pageId,
-          strokeIds: [],
-          textIds: [],
-          imageIds: [img.id],
-          bbox: {
-            minX: img.x,
-            minY: img.y,
-            maxX: img.x + img.width,
-            maxY: img.y + img.height,
-          },
-        },
-      });
-    },
-
-    copyImageBlock: async (pageId, imageId) => {
-      const nb = get().notebooks.find((n) => n.id === get().activeNotebookId);
-      const page = nb?.pages.find((p) => p.id === pageId);
-      const img = page?.imageBlocks.find((ib) => ib.id === imageId);
-      if (!img) return;
-      const cloned = structuredClone(img);
-      const copiedAt = Date.now();
-      set({
-        clipboard: { strokes: [], textBlocks: [], imageBlocks: [cloned], copiedAt, markerSynced: false },
-      });
-
-      if (
-        typeof navigator !== 'undefined' &&
-        navigator.clipboard?.write &&
-        typeof ClipboardItem !== 'undefined'
-      ) {
-        try {
-          const asset = await getAsset(img.assetId);
-          if (asset?.blob && asset.blob.type.startsWith('image/')) {
-            const mime = asset.blob.type === 'image/png' ? 'image/png' : asset.blob.type;
-            await navigator.clipboard.write([new ClipboardItem({ [mime]: asset.blob })]);
-          }
-        } catch {
-          // Fallback silently when OS clipboard image write is restricted
-        }
-      }
-      get().showToast(translate(get().language, 'toast.imageCopied'));
-    },
+    ...createSelectionActions(get, set, mutateActiveNotebookPages),
 
     addSpaceAt: (pageId, splitY, deltaY = 120, opts) => {
       const recordHistory = opts?.recordHistory ?? true;
@@ -2508,6 +1959,8 @@ export const useAppStore = create<AppState>((set, get) => {
             targetIds ? targetIds.textIds.has(tb.id) : tb.y >= splitY - 4;
           const shouldMoveImage = (ib: ImageBlock) =>
             targetIds ? targetIds.imageIds.has(ib.id) : ib.y >= splitY - 4;
+          const shouldMoveTape = (tp: TapeBlock) =>
+            targetIds?.tapeIds ? targetIds.tapeIds.has(tp.id) : tp.y >= splitY - 4;
 
           let minMovedY = Infinity;
           for (const s of p.strokes) {
@@ -2518,6 +1971,9 @@ export const useAppStore = create<AppState>((set, get) => {
           }
           for (const ib of p.imageBlocks) {
             if (shouldMoveImage(ib)) minMovedY = Math.min(minMovedY, ib.y);
+          }
+          for (const tp of p.tapeBlocks ?? []) {
+            if (shouldMoveTape(tp)) minMovedY = Math.min(minMovedY, tp.y);
           }
 
           const effectiveDelta =
@@ -2569,12 +2025,24 @@ export const useAppStore = create<AppState>((set, get) => {
             maxContentY = Math.max(maxContentY, ny + ib.height + 40);
             return { ...ib, y: ny };
           });
+          const tapeBlocks = p.tapeBlocks
+            ? p.tapeBlocks.map((tp) => {
+                if (!shouldMoveTape(tp)) {
+                  maxContentY = Math.max(maxContentY, tp.y + tp.height);
+                  return tp;
+                }
+                const ny = tp.y + effectiveDelta;
+                maxContentY = Math.max(maxContentY, ny + tp.height + 40);
+                return { ...tp, y: ny };
+              })
+            : undefined;
           return {
             ...p,
             height: Math.min(2800, Math.max(p.height, Math.ceil(maxContentY))),
             strokes,
             textBlocks,
             imageBlocks,
+            ...(tapeBlocks ? { tapeBlocks } : {}),
           };
         }), recordHistory
       );
@@ -2614,10 +2082,18 @@ export const useAppStore = create<AppState>((set, get) => {
           else rawMovedImages.push(ib);
         }
 
+        const keptTapes: TapeBlock[] = [];
+        const rawMovedTapes: TapeBlock[] = [];
+        for (const tp of src.tapeBlocks ?? []) {
+          if (tp.y + tp.height / 2 < splitY) keptTapes.push(tp);
+          else rawMovedTapes.push(tp);
+        }
+
         let minMovedY = Infinity;
         for (const s of rawMovedStrokes) minMovedY = Math.min(minMovedY, s.bbox.minY);
         for (const tb of rawMovedTexts) minMovedY = Math.min(minMovedY, tb.y);
         for (const ib of rawMovedImages) minMovedY = Math.min(minMovedY, ib.y);
+        for (const tp of rawMovedTapes) minMovedY = Math.min(minMovedY, tp.y);
 
         const shiftUp = Number.isFinite(minMovedY) ? minMovedY - 48 : 0;
 
@@ -2652,11 +2128,17 @@ export const useAppStore = create<AppState>((set, get) => {
           maxMovedBottom = Math.max(maxMovedBottom, ny + ib.height);
           return { ...ib, y: ny };
         });
+        const movedTapes: TapeBlock[] = rawMovedTapes.map((tp) => {
+          const ny = tp.y - shiftUp;
+          maxMovedBottom = Math.max(maxMovedBottom, ny + tp.height);
+          return { ...tp, y: ny };
+        });
 
         let maxKeptBottom = 0;
         for (const s of keptStrokes) maxKeptBottom = Math.max(maxKeptBottom, s.bbox.maxY);
         for (const tb of keptTexts) maxKeptBottom = Math.max(maxKeptBottom, tb.y + tb.height);
         for (const ib of keptImages) maxKeptBottom = Math.max(maxKeptBottom, ib.y + ib.height);
+        for (const tp of keptTapes) maxKeptBottom = Math.max(maxKeptBottom, tp.y + tp.height);
 
         const updatedSrc: Page = {
           ...src,
@@ -2664,6 +2146,7 @@ export const useAppStore = create<AppState>((set, get) => {
           strokes: keptStrokes,
           textBlocks: keptTexts,
           imageBlocks: keptImages,
+          ...(src.tapeBlocks ? { tapeBlocks: keptTapes } : {}),
         };
 
         createdPageId = `page-${crypto.randomUUID()}`;
@@ -2676,6 +2159,7 @@ export const useAppStore = create<AppState>((set, get) => {
           strokes: movedStrokes,
           textBlocks: movedTexts,
           imageBlocks: movedImages,
+          ...(movedTapes.length > 0 ? { tapeBlocks: movedTapes } : {}),
         };
 
         const next = [...pages];
@@ -2888,469 +2372,7 @@ export const useAppStore = create<AppState>((set, get) => {
       );
     },
 
-    importPdfIntoNewNotebook: async (file) => {
-      const lang = get().language;
-      get().showToast(translate(lang, 'toast.pdfReading'));
-      const { importPdfFile } = await import('../engine/pdfImport');
-      const { pages, title } = await importPdfFile(file);
-      const now = Date.now();
-      const nb: Notebook = {
-        id: `nb-${crypto.randomUUID()}`,
-        title,
-        folderId: null,
-        tags: ['pdf'],
-        coverColor: '#dc2626',
-        defaultTemplate: 'blank',
-        defaultPageSize: 'a4',
-        starred: false,
-        createdAt: now,
-        updatedAt: now,
-        pages,
-      };
-      set((s) => ({
-        notebooks: [nb, ...s.notebooks],
-        activeNotebookId: nb.id,
-        activePageId: nb.pages[0]?.id ?? null,
-        selection: null,
-      }));
-      await saveNotebook(nb);
-      scheduleNotebookSave(nb, get, set);
-      await setMeta('activeNotebookId', nb.id);
-      get().showToast(translate(get().language, 'toast.pdfImported', { count: pages.length }));
-    },
-
-    appendPdfToCurrentNotebook: async (file) => {
-      if (!get().activeNotebookId) {
-        await get().importPdfIntoNewNotebook(file);
-        return;
-      }
-      const lang = get().language;
-      get().showToast(translate(lang, 'toast.pdfAppending'));
-      const { importPdfFile } = await import('../engine/pdfImport');
-      const { pages } = await importPdfFile(file);
-      mutateActiveNotebookPages((existing) => [...existing, ...pages]);
-      if (pages[0]) set({ activePageId: pages[0].id });
-      get().showToast(translate(get().language, 'toast.pdfAppended', { count: pages.length }));
-    },
-
-    importJsonBackup: async (file) => {
-      const rawNb = await importNotebookBackupJSON(file);
-      const nb: Notebook = {
-        ...rawNb,
-        updatedAt: Math.max(rawNb.updatedAt, Date.now()),
-      };
-      clearNotebookTombstone(nb.id);
-      set((s) => {
-        const exists = s.notebooks.some((n) => n.id === nb.id);
-        const notebooks = exists
-          ? s.notebooks.map((n) => (n.id === nb.id ? nb : n))
-          : [nb, ...s.notebooks];
-        return {
-          notebooks,
-          activeNotebookId: nb.id,
-          activePageId: nb.pages[0]?.id ?? null,
-        };
-      });
-      await saveNotebook(nb);
-      scheduleNotebookSave(nb, get, set);
-      get().showToast(translate(get().language, 'toast.notebookImported', { title: nb.title }));
-    },
-
-    importExternalFile: async (file) => {
-      const lower = file.name.toLowerCase();
-      if (lower.endsWith('.pdf')) {
-        await get().importPdfIntoNewNotebook(file);
-        return;
-      }
-
-      const addOrFocusNotebook = async (nb: Notebook) => {
-        clearNotebookTombstone(nb.id);
-        set((s) => {
-          const exists = s.notebooks.some((n) => n.id === nb.id);
-          const notebooks = exists
-            ? s.notebooks.map((n) => (n.id === nb.id ? nb : n))
-            : [nb, ...s.notebooks];
-          return {
-            notebooks,
-            activeNotebookId: nb.id,
-            activePageId: nb.pages[0]?.id ?? null,
-            selection: null,
-          };
-        });
-        await saveNotebook(nb);
-        scheduleNotebookSave(nb, get, set);
-        await setMeta('activeNotebookId', nb.id);
-      };
-
-      if (lower.endsWith('.ink')) {
-        if (file.size > 150 * 1024 * 1024) {
-          throw new Error(translate(get().language, 'toast.inkTooLargeWeb'));
-        }
-        get().showToast(
-          translate(get().language, 'toast.importingFormat', { format: 'MS Journal', name: file.name })
-        );
-        const buf = new Uint8Array(await file.arrayBuffer());
-        const { importMsJournalInkBuffer } = await import('../engine/formats/msJournalInk');
-        const nb = await importMsJournalInkBuffer(buf, file.name);
-        await addOrFocusNotebook(nb);
-        const totalStrokes = nb.pages.reduce((acc, p) => acc + p.strokes.length, 0);
-        get().showToast(
-          translate(get().language, 'toast.importedFormatPagesStrokes', {
-            format: 'MS Journal',
-            title: nb.title,
-            pages: nb.pages.length,
-            strokes: totalStrokes,
-          })
-        );
-        return;
-      }
-
-      if (lower.endsWith('.xopp') || lower.endsWith('.xoj')) {
-        const buf = new Uint8Array(await file.arrayBuffer());
-        const { importXoppBuffer } = await import('../engine/formats/xournalpp');
-        const nb = await importXoppBuffer(buf, file.name);
-        await addOrFocusNotebook(nb);
-        get().showToast(
-          translate(get().language, 'toast.importedFormatPages', {
-            format: 'Xournal++',
-            title: nb.title,
-            pages: nb.pages.length,
-          })
-        );
-        return;
-      }
-
-      if (lower.endsWith('.excalidraw')) {
-        const { importExcalidrawJson } = await import('../engine/formats/excalidraw');
-        const nb = importExcalidrawJson(await file.text(), file.name);
-        await addOrFocusNotebook(nb);
-        get().showToast(
-          translate(get().language, 'toast.importedFormatTitle', {
-            format: 'Excalidraw',
-            title: nb.title,
-          })
-        );
-        return;
-      }
-
-      if (lower.endsWith('.inkml')) {
-        const { importInkMLString } = await import('../engine/formats/inkml');
-        const nb = importInkMLString(await file.text(), file.name);
-        await addOrFocusNotebook(nb);
-        get().showToast(
-          translate(get().language, 'toast.importedFormatTitle', {
-            format: 'InkML',
-            title: nb.title,
-          })
-        );
-        return;
-      }
-
-      if (lower.endsWith('.note')) {
-        get().showToast(
-          translate(get().language, 'toast.importingFormat', { format: 'Notability', name: file.name })
-        );
-        const buf = new Uint8Array(await file.arrayBuffer());
-        const { importNotabilityNoteBuffer } = await import('../engine/formats/notability');
-        const nb = importNotabilityNoteBuffer(buf, file.name);
-        await addOrFocusNotebook(nb);
-        const totalStrokes = nb.pages.reduce((acc, p) => acc + p.strokes.length, 0);
-        get().showToast(
-          translate(get().language, 'toast.importedFormatPagesStrokes', {
-            format: 'Notability',
-            title: nb.title,
-            pages: nb.pages.length,
-            strokes: totalStrokes,
-          })
-        );
-        return;
-      }
-
-      if (lower.endsWith('.goodnotes')) {
-        get().showToast(
-          translate(get().language, 'toast.importingFormat', { format: 'GoodNotes', name: file.name })
-        );
-        const buf = new Uint8Array(await file.arrayBuffer());
-        const { importGoodNotesBuffer } = await import('../engine/formats/goodnotes');
-        const nb = importGoodNotesBuffer(buf, file.name);
-        await addOrFocusNotebook(nb);
-        const totalStrokes = nb.pages.reduce((acc, p) => acc + p.strokes.length, 0);
-        get().showToast(
-          translate(get().language, 'toast.importedFormatPagesStrokes', {
-            format: 'GoodNotes',
-            title: nb.title,
-            pages: nb.pages.length,
-            strokes: totalStrokes,
-          })
-        );
-        return;
-      }
-
-      if (lower.endsWith('.sdocx')) {
-        get().showToast(
-          translate(get().language, 'toast.importingFormat', { format: 'Samsung Notes', name: file.name })
-        );
-        const buf = new Uint8Array(await file.arrayBuffer());
-        const { importSamsungNotesBuffer } = await import('../engine/formats/samsungNotes');
-        const nb = importSamsungNotesBuffer(buf, file.name);
-        await addOrFocusNotebook(nb);
-        const totalStrokes = nb.pages.reduce((acc, p) => acc + p.strokes.length, 0);
-        get().showToast(
-          translate(get().language, 'toast.importedFormatPagesStrokes', {
-            format: 'Samsung Notes',
-            title: nb.title,
-            pages: nb.pages.length,
-            strokes: totalStrokes,
-          })
-        );
-        return;
-      }
-
-      if (lower.endsWith('.canvas')) {
-        const { importObsidianCanvasJson } = await import('../engine/formats/obsidianCanvas');
-        const nb = importObsidianCanvasJson(await file.text(), file.name);
-        await addOrFocusNotebook(nb);
-        const count = (nb.pages[0]?.textBlocks.length ?? 0) + (nb.pages[0]?.strokes.length ?? 0);
-        get().showToast(
-          translate(get().language, 'toast.importedFormatItems', {
-            format: 'Obsidian Canvas',
-            title: nb.title,
-            count,
-          })
-        );
-        return;
-      }
-
-      if (lower.endsWith('.svg')) {
-        const { importSvgString } = await import('../engine/formats/svgImport');
-        const nb = importSvgString(await file.text(), file.name);
-        await addOrFocusNotebook(nb);
-        const totalStrokes = nb.pages.reduce((acc, p) => acc + p.strokes.length, 0);
-        get().showToast(
-          translate(get().language, 'toast.importedFormatVector', {
-            format: 'SVG',
-            title: nb.title,
-            count: totalStrokes,
-          })
-        );
-        return;
-      }
-
-      if (lower.endsWith('.md') || lower.endsWith('.markdown')) {
-        const { importMarkdownString } = await import('../engine/formats/markdownImport');
-        const nb = importMarkdownString(await file.text(), file.name);
-        await addOrFocusNotebook(nb);
-        get().showToast(
-          translate(get().language, 'toast.importedFormatPages', {
-            format: 'Markdown',
-            title: nb.title,
-            pages: nb.pages.length,
-          })
-        );
-        return;
-      }
-
-      if (lower.endsWith('.json')) {
-        const text = await file.text();
-        try {
-          const obj = JSON.parse(text) as { type?: string };
-          if (obj.type === 'excalidraw') {
-            const { importExcalidrawJson } = await import('../engine/formats/excalidraw');
-            const nb = importExcalidrawJson(text, file.name);
-            await addOrFocusNotebook(nb);
-            get().showToast(
-              translate(get().language, 'toast.importedFormatTitle', {
-                format: 'Excalidraw',
-                title: nb.title,
-              })
-            );
-            return;
-          }
-        } catch {
-          // Let importJsonBackup raise clear error if invalid JSON
-        }
-        await get().importJsonBackup(file);
-        return;
-      }
-
-      get().showToast(translate(get().language, 'toast.unsupportedFormat', { name: file.name }));
-    },
-
-    importExternalFiles: async (files) => {
-      if (files.length === 0) return;
-      if (files.length === 1) {
-        try {
-          await get().importExternalFile(files[0]);
-        } catch (err) {
-          get().showToast(
-            translate(get().language, 'toast.importError', {
-              name: files[0].name,
-              message: (err as Error).message,
-            })
-          );
-        }
-        return;
-      }
-
-      let success = 0;
-      for (const f of files) {
-        try {
-          await get().importExternalFile(f);
-          success++;
-        } catch {
-          // Continue importing remaining files
-        }
-      }
-      get().showToast(
-        translate(get().language, 'toast.importBatchDone', { success, total: files.length })
-      );
-    },
-
-    importExternalPath: async (filePath) => {
-      const name = filePath.split(/[/\\]/).pop() || 'so-tay';
-      const lower = name.toLowerCase();
-      if (lower.endsWith('.ink')) {
-        get().showToast(
-          translate(get().language, 'toast.importingFormat', { format: 'SQLite', name })
-        );
-        const { importMsJournalInkFromTauriPath } = await import('../engine/formats/msJournalInk');
-        const { notebook, omittedRasters } = await importMsJournalInkFromTauriPath(filePath);
-        set((s) => ({
-          notebooks: [notebook, ...s.notebooks],
-          activeNotebookId: notebook.id,
-          activePageId: notebook.pages[0]?.id ?? null,
-          selection: null,
-        }));
-        await saveNotebook(notebook);
-        scheduleNotebookSave(notebook, get, set);
-        await setMeta('activeNotebookId', notebook.id);
-        const totalStrokes = notebook.pages.reduce((acc, p) => acc + p.strokes.length, 0);
-        const lang = get().language;
-        const warn =
-          omittedRasters > 0
-            ? translate(lang, 'toast.importedOmittedRasters', { count: omittedRasters })
-            : '';
-        get().showToast(
-          translate(lang, 'toast.importedFormatPagesStrokes', {
-            format: 'MS Journal',
-            title: notebook.title,
-            pages: notebook.pages.length,
-            strokes: totalStrokes,
-          }) + warn
-        );
-        return;
-      }
-
-      const { invoke } = await import('@tauri-apps/api/core');
-      const rawBytes = await invoke<number[]>('read_local_file_bytes', { path: filePath });
-      const file = new File([new Uint8Array(rawBytes)], name);
-      await get().importExternalFile(file);
-    },
-
-    importExternalPaths: async (paths) => {
-      if (paths.length === 0) return;
-      if (paths.length === 1) {
-        try {
-          await get().importExternalPath(paths[0]);
-        } catch (err) {
-          const name = paths[0].split(/[/\\]/).pop() || paths[0];
-          get().showToast(
-            translate(get().language, 'toast.importError', {
-              name,
-              message: (err as Error).message,
-            })
-          );
-        }
-        return;
-      }
-      let success = 0;
-      for (const p of paths) {
-        try {
-          await get().importExternalPath(p);
-          success++;
-        } catch {
-          // Continue remaining paths
-        }
-      }
-      get().showToast(
-        translate(get().language, 'toast.importBatchDone', { success, total: paths.length })
-      );
-    },
-
-    connectLocalSyncFolder: async () => {
-      try {
-        let useLocalServer = get().localServerSyncAvailable;
-        if (!useLocalServer) {
-          const probe = await getLocalServerSyncStatus();
-          useLocalServer = probe.available;
-          if (useLocalServer) {
-            set({ localServerSyncAvailable: true });
-          }
-        }
-
-        if (useLocalServer) {
-          const picked = await pickFolderViaLocalServer();
-          if (picked.cancelled || !picked.syncDir) return;
-
-          set({ syncDirPath: picked.syncDir, syncStatus: 'syncing' });
-
-          const existingMap = new Map(get().notebooks.map((n) => [n.id, n]));
-          const imported = await importNotebooksViaLocalServer(existingMap);
-          if (imported.length > 0) {
-            const importedMap = new Map(imported.map((n) => [n.id, n]));
-            set((s) => {
-              const merged = s.notebooks.map((n) => importedMap.get(n.id) ?? n);
-              for (const n of imported) {
-                if (!existingMap.has(n.id)) merged.unshift(n);
-              }
-              return { notebooks: merged.sort((a, b) => b.updatedAt - a.updatedAt) };
-            });
-          }
-
-          for (const nb of get().notebooks) {
-            await syncNotebookViaLocalServer(nb, get().folders);
-          }
-
-          set({ syncStatus: 'synced' });
-          const folderName = picked.syncDir.split(/[\\/]/).filter(Boolean).pop() || picked.syncDir;
-          get().showToast(translate(get().language, 'toast.folderLinked', { name: folderName }));
-          return;
-        }
-
-        if (!isDirectoryPickerSupported()) {
-          get().showToast(translate(get().language, 'toast.folderUnsupported'));
-          return;
-        }
-
-        const dir = await pickSyncFolder();
-        set({ syncDirHandle: dir, syncStatus: 'syncing' });
-
-        const existingMap = new Map(get().notebooks.map((n) => [n.id, n]));
-        const imported = await importNotebooksFromFolder(dir, existingMap);
-
-        if (imported.length > 0) {
-          const importedMap = new Map(imported.map((n) => [n.id, n]));
-          set((s) => {
-            const merged = s.notebooks.map((n) => importedMap.get(n.id) ?? n);
-            for (const n of imported) {
-              if (!existingMap.has(n.id)) merged.unshift(n);
-            }
-            return { notebooks: merged };
-          });
-        }
-
-        const active = get().notebooks.find((n) => n.id === get().activeNotebookId);
-        if (active) {
-          await syncNotebookToFolder(dir, active, get().folders);
-        }
-        set({ syncStatus: 'synced' });
-        get().showToast(translate(get().language, 'toast.folderConnected'));
-      } catch (err) {
-        if ((err as { name?: string })?.name === 'AbortError') return;
-        set({ syncStatus: 'error' });
-        get().showToast(translate(get().language, 'toast.folderConnectError'));
-      }
-    },
+    ...createImportActions(get, set, mutateActiveNotebookPages),
 
     snapshotHistory: () => {
       const state = get();
