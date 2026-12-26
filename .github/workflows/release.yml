@@ -177,20 +177,27 @@ jobs:
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     steps:
-      - name: Check WINGET_TOKEN
+      - name: Check WinGet readiness
         id: check-token
+        shell: bash
         env:
           WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
         run: |
-          if [ -n "$WINGET_TOKEN" ]; then
-            echo "configured=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "configured=false" >> "$GITHUB_OUTPUT"
+          if [ -z "$WINGET_TOKEN" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
             echo "::notice::WINGET_TOKEN is not set; skipping WinGet submission."
+            exit 0
+          fi
+          STATUS=$(curl -s -o /dev/null -w "%{http_code}" -H "User-Agent: inkfolio-release" "https://api.github.com/repos/microsoft/winget-pkgs/contents/manifests/m/melowmolly2/InkFolio")
+          if [ "$STATUS" = "200" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Package melowmolly2.InkFolio is not merged in microsoft/winget-pkgs yet (HTTP $STATUS); skipping automatic WinGet submission until the initial PR is merged."
           fi
 
       - name: Submit new version to WinGet
-        if: steps.check-token.outputs.configured == 'true'
+        if: steps.check-token.outputs.ready == 'true'
         uses: vedantmgoyal9/winget-releaser@main
         with:
           identifier: melowmolly2.InkFolio

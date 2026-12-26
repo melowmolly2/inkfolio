@@ -8,7 +8,9 @@ import {
 import { ImageBlockOverlay } from './canvas/ImageBlockOverlay';
 import { PageContextMenu, type PageContextMenuState } from './canvas/PageContextMenu';
 import { PageHeaderBar } from './canvas/PageHeaderBar';
+import { RemotePeersOverlay } from './canvas/RemotePeersOverlay';
 import { SelectionOverlay } from './canvas/SelectionOverlay';
+import { emitCollabCursor } from '../storage/collabTypes';
 import {
   computeCanvasTileRect,
   type CanvasTileRect,
@@ -247,6 +249,9 @@ export const PageCanvas = memo(function PageCanvas({
     currentY: number;
   } | null>(null);
   const [erasingGhost, setErasingGhost] = useState<{ key: string; strokes: Stroke[] } | null>(null);
+  const remotePeers = useAppStore((s) => s.remotePeers);
+  const activeNotebookId = useAppStore((s) => s.activeNotebookId);
+  const collabActive = useAppStore((s) => Boolean(s.collabInfo));
   const erasingGhostTimerRef = useRef<number | null>(null);
   useEffect(() => {
     return () => {
@@ -1399,6 +1404,10 @@ export const PageCanvas = memo(function PageCanvas({
       if (d.mode === 'erase') {
         scheduleEraseFlush();
       } else if (d.mode === 'draw' && !d.snappedShape && d.tool !== 'highlighter') {
+        if (collabActive && activeNotebookId && d.points.length > 0) {
+          const tip = d.points[d.points.length - 1];
+          emitCollabCursor(activeNotebookId, page.id, tip.x, tip.y, d.points);
+        }
         drawIncrementalPenPoints(false);
         // Transient 1-2 point predicted stroke tip updated only on pointermove (never pointerrawupdate)
         // and skipped during brief CPU contention spikes (> 18ms frame delta) to keep main thread fluid
@@ -1459,10 +1468,13 @@ export const PageCanvas = memo(function PageCanvas({
       }
     },
     [
+      activeNotebookId,
       clearDwellTimer,
+      collabActive,
       darkMode,
       drawIncrementalPenPoints,
       isActivePage,
+      page.id,
       pressureEnabled,
       ruler,
       scheduleDwellCheck,
@@ -2529,6 +2541,14 @@ export const PageCanvas = memo(function PageCanvas({
             )}
 
             {/* Scratch-out visual fade-out feedback */}
+            <RemotePeersOverlay
+              pageId={page.id}
+              pageWidth={page.width}
+              pageHeight={page.height}
+              zoom={zoom}
+              peers={remotePeers}
+            />
+
             {erasingGhost && (
               <svg
                 key={erasingGhost.key}

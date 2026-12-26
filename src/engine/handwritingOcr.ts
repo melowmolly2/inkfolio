@@ -1,7 +1,7 @@
 import type { BBox, Stroke } from '../types/note';
 import { renderStroke } from './strokeRenderer';
 
-export type OcrProvider = 'windows' | 'gemini' | 'openai' | 'ollama';
+export type OcrProvider = 'windows' | 'local-math' | 'gemini' | 'openai' | 'ollama';
 export type OcrMode = 'text' | 'math';
 
 export interface OcrConfig {
@@ -20,6 +20,11 @@ export const OCR_PROVIDER_PRESETS: Record<OcrProvider, { endpoint: string; model
   windows: {
     endpoint: 'native://windows-ocr',
     model: 'Windows.Media.Ocr',
+    requiresKey: false,
+  },
+  'local-math': {
+    endpoint: 'local://onnx-math',
+    model: 'onnx-community/texify-ONNX',
     requiresKey: false,
   },
   gemini: {
@@ -73,6 +78,7 @@ export function loadOcrConfig(): OcrConfig {
     const parsed = JSON.parse(raw) as Partial<OcrConfig>;
     const provider: OcrProvider =
       parsed.provider === 'windows' ||
+      parsed.provider === 'local-math' ||
       parsed.provider === 'gemini' ||
       parsed.provider === 'openai' ||
       parsed.provider === 'ollama'
@@ -112,7 +118,7 @@ export function saveOcrConfig(config: OcrConfig): void {
 }
 
 export function isOcrConfigReady(config: OcrConfig): boolean {
-  if (config.provider === 'windows') return true;
+  if (config.provider === 'windows' || config.provider === 'local-math') return true;
   if (!config.endpoint.trim() || !config.model.trim()) return false;
   if (OCR_PROVIDER_PRESETS[config.provider].requiresKey && !config.apiKey.trim()) {
     return false;
@@ -256,7 +262,8 @@ export async function runHandwritingOcr(
   config: OcrConfig,
   mode: OcrMode,
   language: string,
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  onProgress?: (p: import('./offlineMathOcr').MathOcrProgress) => void
 ): Promise<string> {
   if (config.provider === 'windows') {
     const { invoke } = await import('@tauri-apps/api/core');
@@ -265,6 +272,15 @@ export async function runHandwritingOcr(
       languageHint: language,
     });
     return normalizeOcrOutput(raw, mode);
+  }
+
+  if (config.provider === 'local-math') {
+    const { runOfflineMathOcr } = await import('./offlineMathOcr');
+    const raw = await runOfflineMathOcr(base64Png, {
+      modelId: config.model,
+      onProgress,
+    });
+    return normalizeOcrOutput(raw, 'math');
   }
 
   const prompt = buildOcrPrompt(mode, language);

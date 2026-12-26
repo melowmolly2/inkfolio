@@ -477,17 +477,20 @@ test.describe('InkFolio E2E Suite', () => {
 
     // Open Cloud Sync modal
     await page.getByTitle(/Sync notebooks across devices/i).click();
-    const githubTab = page.getByRole('button', { name: /GitHub/i }).last();
-    const webdavTab = page.getByRole('button', { name: /WebDAV/i }).last();
+    const cloudDialog = page.getByTestId('cloud-sync-modal');
+    await expect(cloudDialog).toBeVisible();
+    const githubTab = cloudDialog.getByRole('button', { name: /^GitHub$/i });
+    const webdavTab = cloudDialog.getByRole('button', { name: /^WebDAV$/i });
     await expect(githubTab).toBeVisible();
     await expect(webdavTab).toBeVisible();
 
     // Switch between WebDAV and GitHub tabs & confirm E2EE passphrase UI renders
     await webdavTab.click();
-    await expect(page.getByText(/E2EE|encrypt/i).first()).toBeVisible();
+    await expect(cloudDialog.getByText(/E2EE|encrypt/i).first()).toBeVisible();
     await githubTab.click();
-    await expect(page.getByText(/E2EE|encrypt/i).first()).toBeVisible();
+    await expect(cloudDialog.getByText(/E2EE|encrypt/i).first()).toBeVisible();
     await page.keyboard.press('Escape');
+    await expect(cloudDialog).toHaveCount(0);
 
     // Open Help modal, switch to Gestures & Tips and About tabs (confirm updater button), then close
     await page.getByTitle('User Guide & Shortcuts (?)').click();
@@ -539,5 +542,60 @@ test.describe('InkFolio E2E Suite', () => {
     );
 
     expect(errors).toEqual([]);
+  });
+
+  test('offline math OCR option renders and two-tab E2EE collab syncs markdown block live', async ({
+    browser,
+  }) => {
+    const context = await browser.newContext();
+    const page1 = await context.newPage();
+    const page2 = await context.newPage();
+    const errors1 = trackConsoleErrors(page1);
+    const errors2 = trackConsoleErrors(page2);
+    await seedEnglishLocale(page1);
+    await seedEnglishLocale(page2);
+
+    await page1.goto('/app/');
+    await page1.waitForSelector('header');
+    await page1.waitForSelector('canvas');
+
+    // Verify Offline Math OCR option appears inside OCR modal
+    await page1.locator('button[title*="handwritten" i]').first().click();
+    const providerSelect = page1.locator('select').last();
+    await expect(providerSelect.locator('option[value="local-math"]')).toHaveCount(1);
+    await page1.keyboard.press('Escape');
+
+    // Host a live E2EE collab room from Tab 1
+    await page1.getByTestId('topbar-collab-btn').click();
+    await page1.getByTestId('collab-start-btn').click();
+    const inviteInput = page1.getByTestId('collab-invite-url');
+    await expect(inviteInput).toBeVisible();
+    const inviteUrl = await inviteInput.inputValue();
+    expect(inviteUrl).toContain('#collab=');
+    await page1.keyboard.press('Escape');
+
+    // Join from Tab 2 using the #collab=... invite fragment
+    await page2.goto(inviteUrl);
+    await page2.waitForSelector('header');
+    await page2.waitForSelector('canvas');
+
+    // Tab 1 creates a text block -> Tab 2 must receive it live over Yjs + AES-256-GCM BroadcastChannel
+    const pageEl1 = page1.locator('[id^="page-"]').first();
+    const box1 = await pageEl1.boundingBox();
+    expect(box1).not.toBeNull();
+    await page1.getByTestId('tool-text-btn').click();
+    await page1.mouse.click(box1!.x + 150, box1!.y + 240);
+    const ta1 = pageEl1.locator('textarea').first();
+    await expect(ta1).toBeVisible();
+    await ta1.fill('Collab Live Sync E2EE');
+    await page1.mouse.click(box1!.x + 30, box1!.y + 30);
+
+    await expect(
+      page2.locator('[id^="page-"]').first().getByText('Collab Live Sync E2EE').first()
+    ).toBeVisible({ timeout: 10_000 });
+
+    expect(errors1).toEqual([]);
+    expect(errors2).toEqual([]);
+    await context.close();
   });
 });

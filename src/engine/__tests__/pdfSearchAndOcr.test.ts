@@ -158,6 +158,9 @@ describe('handwritingOcr helpers', () => {
     expect(
       isOcrConfigReady({ provider: 'windows', endpoint: 'native://windows-ocr', model: 'Windows.Media.Ocr', apiKey: '' })
     ).toBe(true);
+    expect(
+      isOcrConfigReady({ provider: 'local-math', endpoint: 'local://onnx-math', model: 'onnx-community/texify-ONNX', apiKey: '' })
+    ).toBe(true);
 
     const ls = new Map<string, string>();
     vi.stubGlobal('localStorage', {
@@ -184,6 +187,14 @@ describe('handwritingOcr helpers', () => {
       apiKey: '',
     });
     expect(loadOcrConfig().provider).toBe('windows');
+
+    saveOcrConfig({
+      provider: 'local-math',
+      endpoint: 'local://onnx-math',
+      model: 'onnx-community/texify-ONNX',
+      apiKey: '',
+    });
+    expect(loadOcrConfig().provider).toBe('local-math');
     vi.unstubAllGlobals();
   });
 });

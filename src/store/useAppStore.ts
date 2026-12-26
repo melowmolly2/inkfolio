@@ -56,6 +56,7 @@ import {
   recordNotebookTombstone,
 } from '../storage/localSync';
 import { createSeedData } from '../storage/seed';
+import type { CollabSessionInfo, RemotePeerState } from '../storage/collabTypes';
 import type {
   ActiveTool,
   AudioRecording,
@@ -174,6 +175,9 @@ interface AppState {
   webdavModalOpen: boolean;
   ocrModalOpen: boolean;
   helpModalOpen: boolean;
+  collabModalOpen: boolean;
+  collabInfo: CollabSessionInfo | null;
+  remotePeers: RemotePeerState[];
   onboardingOpen: boolean;
 
   selection: SelectionState | null;
@@ -230,6 +234,10 @@ interface AppState {
   setWebdavModalOpen: (open: boolean) => void;
   setOcrModalOpen: (open: boolean) => void;
   setHelpModalOpen: (open: boolean) => void;
+  setCollabModalOpen: (open: boolean) => void;
+  setCollabInfo: (info: CollabSessionInfo | null) => void;
+  setRemotePeers: (peers: RemotePeerState[]) => void;
+  applyCollabNotebookUpdate: (notebookId: string, pages: Page[], title?: string) => void;
   setOnboardingOpen: (open: boolean) => void;
   createWelcomeNotebook: () => void;
   conflictModalNotebookId: string | null;
@@ -467,6 +475,9 @@ export const useAppStore = create<AppState>((set, get) => {
     webdavModalOpen: false,
     ocrModalOpen: false,
     helpModalOpen: false,
+    collabModalOpen: false,
+    collabInfo: null,
+    remotePeers: [],
     onboardingOpen: false,
     conflictModalNotebookId: null,
 
@@ -978,6 +989,24 @@ export const useAppStore = create<AppState>((set, get) => {
     setWebdavModalOpen: (open) => set({ webdavModalOpen: open }),
     setOcrModalOpen: (open) => set({ ocrModalOpen: open }),
     setHelpModalOpen: (open) => set({ helpModalOpen: open }),
+    setCollabModalOpen: (open) => set({ collabModalOpen: open }),
+    setCollabInfo: (info) => set({ collabInfo: info }),
+    setRemotePeers: (peers) => set({ remotePeers: peers }),
+    applyCollabNotebookUpdate: (notebookId, pages, title) => {
+      const state = get();
+      const target = state.notebooks.find((n) => n.id === notebookId);
+      if (!target) return;
+      const updatedNb: Notebook = {
+        ...target,
+        ...(title ? { title } : {}),
+        pages,
+        updatedAt: Date.now(),
+      };
+      set({
+        notebooks: state.notebooks.map((n) => (n.id === notebookId ? updatedNb : n)),
+      });
+      scheduleNotebookSave(updatedNb, get, set);
+    },
     setOnboardingOpen: (open) => {
       if (!open) {
         try {

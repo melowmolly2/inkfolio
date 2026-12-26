@@ -31,6 +31,7 @@ import {
   StopCircle,
   Tag,
   Trash,
+  UsersThree,
   X,
 } from '@phosphor-icons/react';
 import { APP_THEMES, getTheme } from '../engine/themes';
@@ -69,6 +70,8 @@ export function TopBar({
     setWebdavModalOpen,
     setOcrModalOpen,
     setHelpModalOpen,
+    setCollabModalOpen,
+    collabInfo,
     zoom,
     setZoom,
     themeId,
@@ -119,6 +122,8 @@ export function TopBar({
         setWebdavModalOpen: s.setWebdavModalOpen,
         setOcrModalOpen: s.setOcrModalOpen,
         setHelpModalOpen: s.setHelpModalOpen,
+        setCollabModalOpen: s.setCollabModalOpen,
+        collabInfo: s.collabInfo,
         zoom: s.zoom,
         setZoom: s.setZoom,
         themeId: s.themeId,
@@ -1043,6 +1048,26 @@ export function TopBar({
 
         <button
           type="button"
+          data-testid="topbar-collab-btn"
+          onClick={() => setCollabModalOpen(true)}
+          title={t('collab.buttonTitle')}
+          className={`hidden lg:flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors ${
+            collabInfo
+              ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300'
+              : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800'
+          }`}
+        >
+          <UsersThree size={16} weight={collabInfo ? 'fill' : 'regular'} />
+          <span className="hidden 2xl:inline">{t('collab.button')}</span>
+          {collabInfo && (
+            <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-emerald-600 px-1 text-[10px] font-bold text-white">
+              {collabInfo.peerCount}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
           onClick={() => setWebdavModalOpen(true)}
           title={t('webdav.buttonTitle')}
           className="hidden lg:flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800 transition-colors"
@@ -1159,6 +1184,22 @@ export function TopBar({
                   <FolderSimple size={15} />
                 )}
                 <span>{syncDirHandle || syncDirPath ? t('topbar.synced') : t('topbar.folder')}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  setCollabModalOpen(true);
+                }}
+                className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium transition-colors ${
+                  collabInfo
+                    ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
+                    : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800'
+                }`}
+              >
+                <UsersThree size={15} weight={collabInfo ? 'fill' : 'regular'} />
+                <span>{t('collab.button')}</span>
               </button>
 
               <button

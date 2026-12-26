@@ -172,6 +172,10 @@ function CloudSyncModalContent() {
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={t('webdav.title')}
+      data-testid="cloud-sync-modal"
       onClick={() => {
         if (!syncing) setWebdavModalOpen(false);
       }}
@@ -179,9 +183,9 @@ function CloudSyncModalContent() {
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl dark:border-zinc-700 dark:bg-zinc-900"
+        className="flex max-h-[90vh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl dark:border-zinc-700 dark:bg-zinc-900"
       >
-        <div className="flex items-center justify-between border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
+        <div className="flex shrink-0 items-center justify-between border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
           <div className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
             <CloudArrowUp size={18} className="text-blue-600" />
             {t('webdav.title')}
@@ -198,7 +202,7 @@ function CloudSyncModalContent() {
           </button>
         </div>
 
-        <div className="border-b border-zinc-200 px-4 pt-3 pb-2.5 dark:border-zinc-800">
+        <div className="shrink-0 border-b border-zinc-200 px-4 pt-3 pb-2.5 dark:border-zinc-800">
           <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-zinc-100 p-1 dark:bg-zinc-800/80">
             <button
               type="button"
@@ -229,7 +233,7 @@ function CloudSyncModalContent() {
           </div>
         </div>
 
-        <div className="space-y-3 p-4">
+        <div className="flex-1 space-y-3 overflow-y-auto p-4">
           {tab === 'github' ? (
             <>
               <p className="text-xs text-zinc-500 dark:text-zinc-400">{t('github.hint')}</p>

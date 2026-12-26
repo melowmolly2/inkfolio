@@ -13,6 +13,13 @@ import {
   type OcrMode,
   type OcrProvider,
 } from '../engine/handwritingOcr';
+import {
+  clearOfflineMathModelCache,
+  DEFAULT_OFFLINE_MATH_MODEL,
+  OFFLINE_MATH_MODEL_OPTIONS,
+  preloadOfflineMathModel,
+  type MathOcrProgress,
+} from '../engine/offlineMathOcr';
 import { renderMarkdownWithMath } from '../engine/markdownMath';
 import { useT } from '../i18n';
 import { useAppStore } from '../store/useAppStore';
@@ -61,6 +68,8 @@ function OcrModalContent() {
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [resultText, setResultText] = useState(activePage?.ocrText ?? '');
+  const [mathProgress, setMathProgress] = useState<MathOcrProgress | null>(null);
+  const [preloadingMath, setPreloadingMath] = useState(false);
   const [batchState, setBatchState] = useState<{ running: boolean; done: number; total: number }>({
     running: false,
     done: 0,
@@ -169,9 +178,21 @@ function OcrModalContent() {
     if (!rendered) return;
     setRunning(true);
     setError(null);
+    setMathProgress(null);
     try {
       saveOcrConfig(config);
-      const output = await runHandwritingOcr(rendered.base64, config, mode, lang);
+      const output = await runHandwritingOcr(
+        rendered.base64,
+        config,
+        mode,
+        lang,
+        fetch,
+        config.provider === 'local-math'
+          ? (p) => {
+              if (mountedRef.current) setMathProgress(p);
+            }
+          : undefined
+      );
       if (!mountedRef.current) return;
       setResultText(output);
     } catch (err) {
@@ -180,8 +201,37 @@ function OcrModalContent() {
     } finally {
       if (mountedRef.current) {
         setRunning(false);
+        setMathProgress(null);
       }
     }
+  };
+
+  const handlePreloadMathModel = async () => {
+    setPreloadingMath(true);
+    setError(null);
+    setMathProgress({ status: 'initiate', file: config.model || DEFAULT_OFFLINE_MATH_MODEL, progress: 0 });
+    try {
+      await preloadOfflineMathModel({
+        modelId: config.model || DEFAULT_OFFLINE_MATH_MODEL,
+        onProgress: (p) => {
+          if (mountedRef.current) setMathProgress(p);
+        },
+      });
+    } catch (err) {
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      if (mountedRef.current) {
+        setPreloadingMath(false);
+        setMathProgress(null);
+      }
+    }
+  };
+
+  const handleClearMathCache = async () => {
+    await clearOfflineMathModelCache();
+    showToast(t('ocr.localMathCleared'));
   };
 
   const handleInsertBlock = () => {
@@ -309,7 +359,7 @@ function OcrModalContent() {
             </>
           )}
 
-          <div className={`grid grid-cols-1 gap-2.5 ${config.provider === 'windows' ? '' : 'sm:grid-cols-3'}`}>
+          <div className={`grid grid-cols-1 gap-2.5 ${config.provider === 'windows' || config.provider === 'local-math' ? '' : 'sm:grid-cols-3'}`}>
             <div>
               <label className="mb-1 block text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
                 {t('ocr.provider')}
@@ -320,13 +370,14 @@ function OcrModalContent() {
                 className="w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs text-zinc-900 outline-none focus:border-blue-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
               >
                 <option value="windows">{t('ocr.providerWindows')}</option>
+                <option value="local-math">{t('ocr.providerLocalMath')}</option>
                 <option value="ollama">{t('ocr.providerOllama')}</option>
                 <option value="gemini">{t('ocr.providerGemini')}</option>
                 <option value="openai">{t('ocr.providerOpenai')}</option>
               </select>
             </div>
 
-            {config.provider !== 'windows' && (
+            {config.provider !== 'windows' && config.provider !== 'local-math' && (
               <>
                 <div>
                   <label className="mb-1 block text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
@@ -359,6 +410,58 @@ function OcrModalContent() {
           {config.provider === 'windows' ? (
             <div className="rounded-lg border border-emerald-200/80 bg-emerald-50/70 px-3 py-2 text-[11px] text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-200">
               {t('ocr.windowsOfflineHint')}
+            </div>
+          ) : config.provider === 'local-math' ? (
+            <div className="space-y-2 rounded-lg border border-blue-200/80 bg-blue-50/70 p-3 text-[11px] text-blue-900 dark:border-blue-900/60 dark:bg-blue-950/30 dark:text-blue-200">
+              <p>{t('ocr.localMathHint')}</p>
+              <div>
+                <label className="mb-1 block font-medium">{t('ocr.localMathModel')}</label>
+                <select
+                  value={config.model || DEFAULT_OFFLINE_MATH_MODEL}
+                  onChange={(e) => updateConfig({ model: e.target.value })}
+                  className="w-full rounded-lg border border-blue-200 bg-white px-2.5 py-1.5 text-xs text-zinc-900 outline-none dark:border-blue-800 dark:bg-zinc-900 dark:text-zinc-100"
+                >
+                  {OFFLINE_MATH_MODEL_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                <button
+                  type="button"
+                  disabled={running || preloadingMath}
+                  onClick={() => void handlePreloadMathModel()}
+                  className="rounded-lg bg-blue-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-blue-700 disabled:opacity-45"
+                >
+                  {preloadingMath
+                    ? t('ocr.localMathDownloading', { pct: Math.round(mathProgress?.progress ?? 0) })
+                    : t('ocr.localMathPreload')}
+                </button>
+                <button
+                  type="button"
+                  disabled={running || preloadingMath}
+                  onClick={() => void handleClearMathCache()}
+                  className="rounded-lg border border-blue-300 bg-white px-2.5 py-1 text-[11px] font-medium text-blue-800 hover:bg-blue-100 disabled:opacity-45 dark:border-blue-800 dark:bg-zinc-900 dark:text-blue-300"
+                >
+                  {t('ocr.localMathClearCache')}
+                </button>
+              </div>
+              {mathProgress && (
+                <div className="space-y-1">
+                  <div className="flex justify-between text-[10px] opacity-80">
+                    <span className="truncate">{mathProgress.file || mathProgress.status}</span>
+                    <span>{Math.round(mathProgress.progress ?? 0)}%</span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-blue-200 dark:bg-blue-900">
+                    <div
+                      className="h-full bg-blue-600 transition-all"
+                      style={{ width: `${Math.min(100, Math.round(mathProgress.progress ?? 0))}%` }}
+                    />
+                  </div>
+                </div>
+              )}
             </div>
           ) : (
             <div>

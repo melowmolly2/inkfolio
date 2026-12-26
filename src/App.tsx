@@ -24,6 +24,7 @@ import {
 } from './engine/handwritingOcr';
 import { getTheme } from './engine/themes';
 import { clampZoom, computeWheelZoom } from './engine/zoom';
+import { parseCollabInviteLink } from './storage/collabCrypto';
 import { computeNotebookContentHash, isTauriRuntime } from './storage/localSync';
 import { checkForAppUpdate } from './storage/updater';
 import { loadGitHubConfig, syncAllWithGitHub } from './storage/githubSync';
@@ -65,6 +66,9 @@ const WebDavSyncModal = lazy(() =>
 );
 const HelpModal = lazy(() =>
   import('./components/HelpModal').then((m) => ({ default: m.HelpModal }))
+);
+const CollabModal = lazy(() =>
+  import('./components/CollabModal').then((m) => ({ default: m.CollabModal }))
 );
 const OnboardingTour = lazy(() =>
   import('./components/OnboardingTour').then((m) => ({ default: m.OnboardingTour }))
@@ -118,6 +122,7 @@ export function App() {
     webdavModalOpen,
     ocrModalOpen,
     helpModalOpen,
+    collabModalOpen,
     onboardingOpen,
     setHelpModalOpen,
     conflictModalNotebookId,
@@ -166,6 +171,7 @@ export function App() {
         webdavModalOpen: s.webdavModalOpen,
         ocrModalOpen: s.ocrModalOpen,
         helpModalOpen: s.helpModalOpen,
+        collabModalOpen: s.collabModalOpen,
         onboardingOpen: s.onboardingOpen,
         setHelpModalOpen: s.setHelpModalOpen,
         conflictModalNotebookId: s.conflictModalNotebookId,
@@ -213,7 +219,7 @@ export function App() {
     if (!initialized || !isTauriRuntime() || typeof window === 'undefined') return;
     let cancelled = false;
     const timer = window.setTimeout(() => {
-      const version = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.2.0';
+      const version = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.3.0';
       void checkForAppUpdate(version).then((res) => {
         if (cancelled || res.status !== 'available') return;
         useAppStore.getState().showToast(
@@ -230,6 +236,69 @@ export function App() {
       window.clearTimeout(timer);
     };
   }, [initialized]);
+
+  // Auto-join realtime E2EE collaboration session when opened with #collab=... invite fragment
+  useEffect(() => {
+    if (!initialized || typeof window === 'undefined') return;
+    const parsed = parseCollabInviteLink(window.location.hash);
+    if (!parsed) return;
+    let cancelled = false;
+    void import('./storage/collabSession').then(({ startCollabSession }) => {
+      if (cancelled) return;
+      const st = useAppStore.getState();
+      const targetNb =
+        st.notebooks.find((n) => n.id === st.activeNotebookId) ?? st.notebooks[0];
+      if (!targetNb) return;
+      const session = startCollabSession({
+        roomId: parsed.roomId,
+        key: parsed.key,
+        notebookId: targetNb.id,
+        relayUrl: parsed.relayUrl,
+        callbacks: {
+          onRemoteUpdate: (pages, title) => {
+            useAppStore.getState().applyCollabNotebookUpdate(targetNb.id, pages, title);
+          },
+          onPeersChange: (peers) => {
+            useAppStore.getState().setRemotePeers(peers);
+            const cur = useAppStore.getState().collabInfo;
+            if (cur) useAppStore.getState().setCollabInfo({ ...cur, peerCount: peers.length + 1 });
+          },
+          onStatusChange: (status) => {
+            const cur = useAppStore.getState().collabInfo;
+            if (cur) useAppStore.getState().setCollabInfo({ ...cur, status });
+          },
+        },
+      });
+      useAppStore.getState().setCollabInfo(session.getInfo());
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [initialized]);
+
+  // Push local edits of the active collab notebook into Yjs CRDT lazily when a session is active
+  const collabNotebookId = useAppStore((s) => s.collabInfo?.notebookId ?? null);
+  useEffect(() => {
+    if (!collabNotebookId) return;
+    let unsub: (() => void) | null = null;
+    let cancelled = false;
+    void import('./storage/collabSession').then(({ getActiveCollabSession }) => {
+      if (cancelled) return;
+      let lastRef: unknown = null;
+      unsub = useAppStore.subscribe((state) => {
+        const session = getActiveCollabSession();
+        if (!session || session.notebookId !== collabNotebookId) return;
+        const nb = state.notebooks.find((n) => n.id === collabNotebookId);
+        if (!nb || nb.pages === lastRef) return;
+        lastRef = nb.pages;
+        session.syncFromLocalNotebook(nb);
+      });
+    });
+    return () => {
+      cancelled = true;
+      unsub?.();
+    };
+  }, [collabNotebookId]);
 
   // Background cloud auto-sync (GitHub & WebDAV) when enabled in Cloud Sync settings
   useEffect(() => {
@@ -608,6 +677,11 @@ export function App() {
 
       if (e.key === 'Escape' && !e.defaultPrevented) {
         const st = useAppStore.getState();
+        if (st.collabModalOpen) {
+          e.preventDefault();
+          st.setCollabModalOpen(false);
+          return;
+        }
         if (st.helpModalOpen) {
           e.preventDefault();
           st.setHelpModalOpen(false);
@@ -1110,6 +1184,7 @@ export function App() {
         {webdavModalOpen && <WebDavSyncModal />}
         {ocrModalOpen && <OcrModal />}
         {helpModalOpen && <HelpModal />}
+        {collabModalOpen && <CollabModal />}
         {onboardingOpen && <OnboardingTour />}
         {conflictModalNotebookId && <ConflictDiffModal />}
       </Suspense>

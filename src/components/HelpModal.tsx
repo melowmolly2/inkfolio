@@ -28,7 +28,7 @@ import { useAppStore } from '../store/useAppStore';
 
 type HelpTab = 'guide' | 'shortcuts' | 'gestures' | 'about';
 
-const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.2.0';
+const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.3.0';
 
 export function HelpModal() {
   const open = useAppStore((s) => s.helpModalOpen);
