@@ -242,6 +242,16 @@ function parseObjectBase(objectType: number, data: Uint8Array): RawSamsungStroke
     reader.readDouble(); // bRight
     reader.readDouble(); // bBottom
 
+    const MAX_SAMSUNG_COORD = 50_000;
+    if (
+      !Number.isFinite(bLeft) ||
+      !Number.isFinite(bTop) ||
+      Math.abs(bLeft) > MAX_SAMSUNG_COORD ||
+      Math.abs(bTop) > MAX_SAMSUNG_COORD
+    ) {
+      return null;
+    }
+
     reader.readInt32(); // timestamp
     reader.readByte(); // resizable
 
@@ -287,7 +297,7 @@ function parseObjects(reader: BinaryReader, count: number, out: RawSamsungStroke
         const objData = reader.readBytes(binarySize);
         const parsed = parseObjectBase(objectType, objData);
         if (parsed) out.push(parsed);
-      } else if (binarySize > 0) {
+      } else if (binarySize !== 0) {
         break;
       }
       if (objectType === OBJECT_TYPE_CONTAINER && childCount > 0) {

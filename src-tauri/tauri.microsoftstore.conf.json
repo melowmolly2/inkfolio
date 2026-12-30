@@ -11,5 +11,10 @@
         "displayLanguageSelector": false
       }
     }
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": []
+    }
   }
 }

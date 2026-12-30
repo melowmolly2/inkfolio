@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { zipSync } from 'fflate';
 import type { Notebook, StrokePoint } from '../../../types/note';
@@ -52,7 +50,7 @@ function encodeBplist00(objects: TestPlistVal[], topIndex = 0): Uint8Array {
     } else if (val instanceof Uint8Array) {
       encodedObjs.push(concat([encodeLenHeader(0x40, val.length), val]));
     } else if ('uid' in val && !Array.isArray(val)) {
-      const u = val.uid;
+      const u = (val as { uid: number }).uid;
       encodedObjs.push(new Uint8Array([0x81, (u >> 8) & 0xff, u & 0xff]));
     } else if (Array.isArray(val)) {
       const refs = new Uint8Array(val.length * 2);
@@ -248,25 +246,122 @@ describe('External handwriting formats', () => {
     expect(strokes[0].points[0].pressure).toBeCloseTo(0.65, 2);
   });
 
-  const journalDir = 'C:\\Users\\Acer\\Documents\\Microsoft.MicrosoftJournal_8wekyb3d8bbwe!App\\Journals';
-  const puzzlePath = path.join(journalDir, 'puzzlehunt.ink');
-  const testPath = path.join(journalDir, 'test.ink');
+  it('imports portable SQLite Microsoft Journal (.ink) with BLOB owner_id, multi-style strokes, PDF/content rasters, and snapshot fallback', async () => {
+    const initSqlJs = (await import('sql.js')).default;
+    const SQL = await initSqlJs();
+    const db = new SQL.Database();
+    try {
+      db.run(`
+        CREATE TABLE metadata (color TEXT);
+        CREATE TABLE pages (id BLOB, page_order INTEGER, page_type_id INTEGER, style_id TEXT);
+        CREATE TABLE blobs (owner_id BLOB, ordinal INTEGER, bytes BLOB);
+        CREATE TABLE pdf_pages (page_id BLOB, pdf_page_id BLOB, x REAL, y REAL, width REAL, height REAL);
+        CREATE TABLE content_objects (page_id BLOB, id BLOB, x REAL, y REAL, width REAL, height REAL);
+      `);
+      db.run(`INSERT INTO metadata (color) VALUES ('#FF1e40af')`);
 
-  it.skipIf(!fs.existsSync(puzzlePath))('imports real Microsoft Journal puzzlehunt.ink (66 strokes)', async () => {
-    const buf = new Uint8Array(fs.readFileSync(puzzlePath));
-    const nb = await importMsJournalInkBuffer(buf, 'puzzlehunt.ink');
-    expect(nb.title).toBe('puzzlehunt');
-    expect(nb.pages).toHaveLength(1);
-    expect(nb.pages[0].strokes).toHaveLength(66);
-    expect(nb.pages[0].strokes[0].color).toBe('#0030ab');
+      const page1Id = new Uint8Array([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]);
+      const page2Id = new Uint8Array([0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18]);
+      const pdfPageId = new Uint8Array([0xaa, 0xbb, 0xcc, 0xdd]);
+      const contentObjId = new Uint8Array([0x21, 0x22, 0x23, 0x24]);
+
+      // Minimal valid PNG header (>8 bytes)
+      const fakePng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x00]);
+
+      // Build clean ink payload with 2 styles (pen + highlighter) and 2 strokes
+      const clean = new Uint8Array(18 + 1 + 2 * 46 + 1 + 1 + 2 * (7 + 28));
+      const view = new DataView(clean.buffer);
+      let pos = 18;
+      clean[pos++] = 2; // 2 styles
+      // Style 0: ballpoint #0030ab
+      clean[pos] = 0x00;
+      clean[pos + 1] = 255;
+      clean[pos + 2] = 0x00;
+      clean[pos + 3] = 0x30;
+      clean[pos + 4] = 0xab;
+      view.setFloat32(pos + 5, 2.0, true);
+      pos += 46;
+      // Style 1: highlighter #fde047
+      clean[pos] = 0x02;
+      clean[pos + 1] = 180;
+      clean[pos + 2] = 0xfd;
+      clean[pos + 3] = 0xe0;
+      clean[pos + 4] = 0x47;
+      view.setFloat32(pos + 5, 16.0, true);
+      pos += 46;
+      clean[pos++] = 0; // 0 xforms
+      clean[pos++] = 2; // 2 strokes
+      for (let s = 0; s < 2; s++) {
+        clean[pos++] = s + 1;
+        clean[pos++] = s;
+        clean[pos++] = 0;
+        clean[pos++] = 3;
+        clean[pos++] = 10;
+        clean[pos++] = 10;
+        clean[pos++] = 1;
+        view.setFloat32(pos, 100 + s * 40, true);
+        view.setFloat32(pos + 4, 180 + s * 30, true);
+        view.setFloat32(pos + 8, 0.7, true);
+        pos += 28;
+      }
+
+      db.run(`INSERT INTO pages VALUES (?, 0, 1, 'C07_DOT')`, [page1Id]);
+      db.run(`INSERT INTO pages VALUES (?, 1, 2, 'BLANK')`, [page2Id]);
+      db.run(`INSERT INTO blobs VALUES (?, 2, ?)`, [page1Id, clean]);
+      db.run(`INSERT INTO blobs VALUES (?, 0, ?)`, [pdfPageId, fakePng]);
+      db.run(`INSERT INTO blobs VALUES (?, 1, ?)`, [contentObjId, fakePng]);
+      db.run(`INSERT INTO blobs VALUES (?, 0, ?)`, [page2Id, fakePng]);
+      db.run(`INSERT INTO pdf_pages VALUES (?, ?, 0, 0, 644, 912)`, [page1Id, pdfPageId]);
+      db.run(`INSERT INTO content_objects VALUES (?, ?, 40, 50, 200, 150)`, [page1Id, contentObjId]);
+
+      const sqliteBytes = db.export();
+      const nb = await importMsJournalInkBuffer(sqliteBytes, 'portable_sample.ink');
+      expect(nb.title).toBe('portable_sample');
+      expect(nb.coverColor).toBe('#1e40af');
+      expect(nb.pages).toHaveLength(2);
+      expect(nb.pages[0].template).toBe('dot');
+      expect(nb.pages[0].strokes).toHaveLength(2);
+      expect(nb.pages[0].strokes[0].color).toBe('#0030ab');
+      expect(nb.pages[0].strokes.some((s) => s.tool === 'highlighter')).toBe(true);
+      expect(nb.pages[0].imageBlocks).toHaveLength(2);
+      // Page 2 has no strokes/pdf/objects -> falls back to ordinal 0 PNG snapshot via BLOB owner_id lookup
+      expect(nb.pages[1].imageBlocks).toHaveLength(1);
+    } finally {
+      db.close();
+    }
   });
 
-  it.skipIf(!fs.existsSync(testPath))('imports real Microsoft Journal test.ink (257 multi-style strokes)', async () => {
-    const buf = new Uint8Array(fs.readFileSync(testPath));
-    const nb = await importMsJournalInkBuffer(buf, 'test.ink');
-    expect(nb.pages).toHaveLength(1);
-    expect(nb.pages[0].strokes).toHaveLength(257);
-    expect(nb.pages[0].strokes.some((s) => s.tool === 'highlighter')).toBe(true);
+  it('consumes 10-byte 64-bit varints in MS Journal ink blobs without desynchronizing', () => {
+    // 10-byte LEB128 varint encoding uint64 max / int64 -1 (0xff * 9 + 0x01)
+    const tenByteVarint = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01];
+    const clean = new Uint8Array(18 + 1 + 46 + 1 + 1 + 6 + tenByteVarint.length + 28);
+    const view = new DataView(clean.buffer);
+    let pos = 18;
+    clean[pos++] = 1; // 1 style
+    clean[pos + 1] = 255;
+    clean[pos + 2] = 0x16;
+    clean[pos + 3] = 0xa3;
+    clean[pos + 4] = 0x4a;
+    view.setFloat32(pos + 5, 2.0, true);
+    pos += 46;
+    clean[pos++] = 0; // 0 xforms
+    clean[pos++] = 1; // 1 stroke
+    clean[pos++] = 1; // id
+    clean[pos++] = 0; // styleIdx
+    clean[pos++] = 0; // xformIdx
+    clean[pos++] = 3; // pointFormat
+    clean[pos++] = 10; // dur
+    for (const b of tenByteVarint) clean[pos++] = b; // 10-byte ts
+    clean[pos++] = 1; // ptCount = 1
+    view.setFloat32(pos, 175, true);
+    view.setFloat32(pos + 4, 260, true);
+    view.setFloat32(pos + 8, 0.8, true);
+
+    const strokes = parseMsJournalInkBlob(clean);
+    expect(strokes).toHaveLength(1);
+    expect(strokes[0].points[0].x).toBeCloseTo(175, 1);
+    expect(strokes[0].points[0].y).toBeCloseTo(260, 1);
+    expect(strokes[0].points[0].pressure).toBeCloseTo(0.8, 2);
   });
 
   it('parses Notability (.note) bplist00 archive preserving cubic Bezier strokes, highlighter, and text', () => {
@@ -520,55 +615,491 @@ describe('External handwriting formats', () => {
     expect(mdNb.pages[0].textBlocks.some((b) => b.fontFamily === 'mono')).toBe(true);
   });
 
-  const scratchSampleDir =
-    'C:\\Users\\Acer\\.gemini\\antigravity\\brain\\0e1558c0-68d6-418b-bd1c-f48028327392\\scratch\\format-samples';
+  it('blocks GoodNotes bv41 LZ4 budget bypass with compSize=0, decSize=32MB and short-decoding streams', () => {
+    const varint = (v: number): number[] => {
+      const out: number[] = [];
+      let val = v;
+      while (true) {
+        const b = val & 0x7f;
+        val >>= 7;
+        if (val > 0) out.push(b | 0x80);
+        else {
+          out.push(b);
+          break;
+        }
+      }
+      return out;
+    };
+    const fBytes = (num: number, bytes: Uint8Array) => [
+      ...varint((num << 3) | 2),
+      ...varint(bytes.length),
+      ...bytes,
+    ];
+    const makeGoodNotesZip = (bv4Payloads: Uint8Array[]) => {
+      const parts: number[] = [];
+      for (const payload of bv4Payloads) {
+        const strokeMsg = new Uint8Array(fBytes(2, payload));
+        const topRecord = new Uint8Array(fBytes(7, strokeMsg));
+        parts.push(...varint(topRecord.length), ...topRecord);
+      }
+      return zipSync({
+        'schema.pb': new Uint8Array([0x08, 25]),
+        'notes/PAGE-0001': new Uint8Array(parts),
+      });
+    };
 
-  it.skipIf(!fs.existsSync(scratchSampleDir))('imports all 7 real downloaded public sample files cleanly', () => {
-    const gn = importGoodNotesBuffer(
-      new Uint8Array(fs.readFileSync(path.join(scratchSampleDir, 'sample_goodnotes.goodnotes'))),
-      'Test4.goodnotes'
-    );
-    expect(gn.pages).toHaveLength(2);
-    expect(gn.pages[1].strokes.length).toBe(5);
+    // Case 1: Crafted stream of N bv41 headers with decSize=32MB and compSize=0
+    const blockCount = 16;
+    const crafted = new Uint8Array(blockCount * 12 + 4);
+    const view = new DataView(crafted.buffer);
+    for (let i = 0; i < blockCount; i++) {
+      const off = i * 12;
+      crafted.set([0x62, 0x76, 0x34, 0x31], off); // 'bv41'
+      view.setUint32(off + 4, 32 * 1024 * 1024, true); // decSize = 32 MB
+      view.setUint32(off + 8, 0, true); // compSize = 0
+    }
+    crafted.set([0x62, 0x76, 0x34, 0x24], blockCount * 12); // 'bv4$'
 
-    const nbJvns = importNotabilityNoteBuffer(
-      new Uint8Array(fs.readFileSync(path.join(scratchSampleDir, 'sample_jvns.note'))),
-      'sample_jvns.note'
-    );
-    expect(nbJvns.pages[0].strokes.length).toBe(4);
+    const zipZeroComp = makeGoodNotesZip([crafted]);
+    // With a tight notebook LZ4 budget, decSize > limit throws immediately
+    expect(() =>
+      importGoodNotesBuffer(zipZeroComp, 'bomb.goodnotes', { maxLz4Bytes: 1024 * 1024 })
+    ).toThrow(/giới hạn giải nén LZ4/i);
+    // With default budget (128 MB), impossible compSize=0 && decSize>0 is rejected before allocating
+    const skippedNb = importGoodNotesBuffer(zipZeroComp, 'bomb.goodnotes');
+    expect(skippedNb.pages[0].strokes).toHaveLength(0);
 
-    const nbReal = importNotabilityNoteBuffer(
-      new Uint8Array(fs.readFileSync(path.join(scratchSampleDir, 'sample_notability_real.note'))),
-      'sample_notability_real.note'
-    );
-    const totalRealStrokes = nbReal.pages.reduce((acc, p) => acc + p.strokes.length, 0);
-    expect(totalRealStrokes).toBe(596);
+    // Case 2: Valid ratio (compSize=200, decSize=32768) that decodes to 0 bytes still charges decSize to budget
+    const shortBlock = new Uint8Array(12 + 200 + 4);
+    const sView = new DataView(shortBlock.buffer);
+    shortBlock.set([0x62, 0x76, 0x34, 0x31], 0);
+    sView.setUint32(4, 32_768, true);
+    sView.setUint32(8, 200, true);
+    shortBlock.set([0x62, 0x76, 0x34, 0x24], 212);
 
-    const sd1 = importSamsungNotesBuffer(
-      new Uint8Array(fs.readFileSync(path.join(scratchSampleDir, 'sample_samsung_1.sdocx'))),
-      'sample_samsung_1.sdocx'
-    );
-    expect(sd1.title).toBe('ThisIsTheTitle');
-    expect(sd1.pages[0].strokes).toHaveLength(1);
+    const zipShortDecode = makeGoodNotesZip([shortBlock, shortBlock, shortBlock, shortBlock]);
+    expect(() =>
+      importGoodNotesBuffer(zipShortDecode, 'short.goodnotes', { maxLz4Bytes: 65_536 })
+    ).toThrow(/giới hạn giải nén LZ4/i);
+  });
 
-    const sdRich = importSamsungNotesBuffer(
-      new Uint8Array(fs.readFileSync(path.join(scratchSampleDir, 'sample_samsung_rich.sdocx'))),
-      'sample_samsung_rich.sdocx'
+  it('fixes SVG self-closing <defs/>, <text x="0" y="0">, percentage dimensions, named colors, and rotated <ellipse>', () => {
+    const svgWithSelfClosingDefs = `<svg viewBox="0 0 200 200">
+      <defs/>
+      <path d="M 10 10 L 90 90" stroke="#2563eb" fill="none" />
+      <rect x="20" y="20" width="50" height="40" stroke="constructor" fill="#16a34a" />
+      <ellipse cx="100" cy="100" rx="40" ry="20" transform="rotate(30 100 100)" stroke="#dc2626" fill="none" />
+      <g transform="translate(50, 60)">
+        <text x="0" y="0" fill="constructor">OriginLabel</text>
+      </g>
+      <defs><linearGradient id="g1"/></defs>
+    </svg>`;
+    const nb = importSvgString(svgWithSelfClosingDefs, 'defs.svg');
+    // Geometry between <defs/> and <defs>...</defs> must survive
+    expect(nb.pages[0].strokes).toHaveLength(3);
+    // stroke="constructor" must fall through to fill="#16a34a", never returning Object Function
+    expect(nb.pages[0].strokes[1].color).toBe('#16a34a');
+    // Rotated ellipse preserves rotation (~Math.PI / 6)
+    expect(nb.pages[0].strokes[2].shape?.kind).toBe('ellipse');
+    expect(nb.pages[0].strokes[2].shape?.rotation).toBeCloseTo(Math.PI / 6, 4);
+    // <text x="0" y="0"> inside translate(50, 60) matches x=50, not x=70, and fill="constructor" falls back to #18181b
+    const textAtOrigin = nb.pages[0].textBlocks[0];
+    expect(textAtOrigin.content).toBe('OriginLabel');
+    expect(textAtOrigin.color).toBe('#18181b');
+    const svgTranslated50 = importSvgString(
+      `<svg viewBox="0 0 200 200"><text x="50" y="60">Ref</text></svg>`,
+      'ref.svg'
     );
-    expect(sdRich.title).toBe('Eg walker O(n^2) case');
-    expect(sdRich.pages[0].strokes).toHaveLength(47);
+    expect(textAtOrigin.x).toBeCloseTo(svgTranslated50.pages[0].textBlocks[0].x, 4);
+    expect(textAtOrigin.y).toBeCloseTo(svgTranslated50.pages[0].textBlocks[0].y, 4);
 
-    const cv = importObsidianCanvasJson(
-      fs.readFileSync(path.join(scratchSampleDir, 'sample_obsidian.canvas'), 'utf-8'),
-      'sample.canvas'
-    );
-    expect(cv.pages[0].textBlocks.length).toBeGreaterThanOrEqual(4);
-    expect(cv.pages[0].strokes.some((s) => s.shape?.kind === 'arrow')).toBe(true);
+    // Responsive width="100%" height="100%" without viewBox falls back to geometry bbox (not 100x100)
+    const responsiveSvg = `<svg width="100%" height="100%">
+      <path d="M 0 0 L 400 0 L 400 400" stroke="#18181b" fill="none" />
+    </svg>`;
+    const respNb = importSvgString(responsiveSvg, 'responsive.svg');
+    const respPts = respNb.pages[0].strokes[0].points;
+    const maxPtX = Math.max(...respPts.map((p) => p.x));
+    expect(maxPtX).toBeLessThanOrEqual(respNb.pages[0].width);
+    expect(maxPtX).toBeGreaterThan(respNb.pages[0].width * 0.5);
+  });
 
-    const sv = importSvgString(
-      fs.readFileSync(path.join(scratchSampleDir, 'sample_letter_a.svg'), 'utf-8'),
-      'letter_a.svg'
+  it('round-trips Excalidraw diamond, doubleArrow, dashed strokes and guards non-finite fields', () => {
+    const now = 1_700_000_000_000;
+    const nb: Notebook = {
+      id: 'nb-exc-v14',
+      title: 'Excalidraw V14',
+      folderId: null,
+      tags: [],
+      coverColor: '#2563eb',
+      defaultTemplate: 'blank',
+      defaultPageSize: 'a4',
+      starred: false,
+      createdAt: now,
+      updatedAt: now,
+      pages: [
+        {
+          id: 'p1',
+          width: 794,
+          height: 1123,
+          template: 'blank',
+          lineSpacing: 32,
+          textBlocks: [],
+          imageBlocks: [],
+          strokes: [
+            {
+              id: 's-dia',
+              tool: 'ballpoint',
+              color: '#16a34a',
+              size: 2,
+              opacity: 1,
+              points: [],
+              bbox: { minX: 40, minY: 40, maxX: 160, maxY: 120 },
+              shape: {
+                kind: 'diamond',
+                points: [
+                  { x: 100, y: 40 },
+                  { x: 160, y: 80 },
+                  { x: 100, y: 120 },
+                  { x: 40, y: 80 },
+                ],
+                dashed: true,
+              },
+            },
+            {
+              id: 's-dbl',
+              tool: 'ballpoint',
+              color: '#2563eb',
+              size: 2.5,
+              opacity: 1,
+              points: [],
+              bbox: { minX: 20, minY: 180, maxX: 220, maxY: 180 },
+              shape: {
+                kind: 'doubleArrow',
+                points: [
+                  { x: 20, y: 180 },
+                  { x: 220, y: 180 },
+                ],
+                dashed: true,
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    const json = exportNotebookToExcalidrawJson(nb);
+    const reimported = importExcalidrawJson(json, 'v14.excalidraw');
+    const dia = reimported.pages[0].strokes.find((s) => s.shape?.kind === 'diamond');
+    expect(dia).toBeDefined();
+    expect(dia?.shape?.dashed).toBe(true);
+    expect(dia?.shape?.points).toHaveLength(4);
+    const dbl = reimported.pages[0].strokes.find((s) => s.shape?.kind === 'doubleArrow');
+    expect(dbl).toBeDefined();
+    expect(dbl?.shape?.dashed).toBe(true);
+
+    // Malformed non-finite numeric fields (passed via JSON null/strings/objects after parse) must never yield NaN
+    const malformedJson = JSON.stringify({
+      type: 'excalidraw',
+      version: 2,
+      elements: [
+        {
+          id: 'f1',
+          type: 'freedraw',
+          x: 10,
+          y: 20,
+          width: 50,
+          height: 50,
+          opacity: null,
+          strokeWidth: -5,
+          points: [[0, 0], [10, 10]],
+          pressures: [null, 'bad'],
+        },
+        {
+          id: 't1',
+          type: 'text',
+          x: 10,
+          y: 80,
+          width: 0,
+          height: 0,
+          fontSize: -10,
+          text: 'Safe',
+        },
+      ],
+    });
+    const safeNb = importExcalidrawJson(malformedJson, 'malformed.excalidraw');
+    expect(Number.isFinite(safeNb.pages[0].strokes[0].opacity)).toBe(true);
+    expect(Number.isFinite(safeNb.pages[0].strokes[0].size)).toBe(true);
+    expect(Number.isFinite(safeNb.pages[0].strokes[0].points[0].pressure)).toBe(true);
+    expect(Number.isFinite(safeNb.pages[0].textBlocks[0].fontSize)).toBe(true);
+  });
+
+  it('handles Xournal++ zero coords, attribute boundaries, single quotes, and prototype color names', async () => {
+    const fakePngB64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    const xoppXml = `<?xml version="1.0" standalone="no"?>
+      <xournal creator="test" fileversion="4">
+        <title>EdgeXopp</title>
+        <page width="595" height="842">
+          <background type="solid" color="white" style="plain"/>
+          <layer>
+            <text opacity="0.5" x="0" y="0" size='14' color="constructor">TopLeft</text>
+            <image left="0" top="0" right="595" bottom="842">${fakePngB64}</image>
+          </layer>
+        </page>
+      </xournal>`;
+    const nb = await importXoppBuffer(new TextEncoder().encode(xoppXml), 'edge.xopp');
+    const tb = nb.pages[0].textBlocks[0];
+    expect(tb.x).toBe(0);
+    expect(tb.y).toBe(0);
+    expect(tb.color).toBe('#18181b');
+    const ib = nb.pages[0].imageBlocks[0];
+    expect(ib.x).toBe(0);
+    expect(ib.y).toBe(0);
+    expect(ib.width).toBeCloseTo(595 * (96 / 72), 1);
+    expect(ib.height).toBeCloseTo(842 * (96 / 72), 1);
+  });
+
+  it('ignores Notability __MACOSX/._Session.plist forks and clamps non-positive pageWidthInDocumentCoordsKey', () => {
+    const dict = (pairs: [number, number][]) => {
+      const o: Record<string, TestPlistVal> = {};
+      pairs.forEach(([k, v], i) => {
+        o[String(i)] = [k, v] as unknown as TestPlistVal;
+      });
+      return o;
+    };
+    const objs: TestPlistVal[] = [
+      dict([[1, 2], [3, 4]]),
+      '$top',
+      dict([[5, 6]]),
+      '$objects',
+      [],
+      'root',
+      dict([[7, 8]]),
+      'richText',
+      dict([[9, 10]]),
+      'reflowState',
+      dict([[11, 12]]),
+      'pageWidthInDocumentCoordsKey',
+      -200, // non-positive width should fall back to 679
+    ];
+    objs[4] = objs.map((_, idx) => ({ uid: idx }));
+    const plistBytes = encodeBplist00(objs, 0);
+
+    // Place AppleDouble resource fork BEFORE the real Session.plist
+    const zipBytes = zipSync({
+      '__MACOSX/MyNote/._Session.plist': new Uint8Array([0x00, 0x05, 0x16, 0x07]),
+      'MyNote/Session.plist': plistBytes,
+    });
+    const nb = importNotabilityNoteBuffer(zipBytes, 'MyNote.note');
+    expect(nb.pages).toHaveLength(1);
+    expect(nb.pages[0].height).toBeGreaterThan(0);
+  });
+
+  it('guards bplist against null-prototype dict keys and malformed UIDs, Obsidian Canvas bad colors, Samsung Notes NaN/negative size, and Markdown code-fence # comments', () => {
+    // 1. bplist: dict whose key is another dict (null prototype) + out-of-bounds UID
+    const dict = (pairs: [number, number][]) => {
+      const o: Record<string, TestPlistVal> = {};
+      pairs.forEach(([k, v], i) => {
+        o[String(i)] = [k, v] as unknown as TestPlistVal;
+      });
+      return o;
+    };
+    const plistWithDictKey = encodeBplist00(
+      [
+        dict([[1, 2], [3, 4]]), // 0: root dict -> key 1 (a dict!), key 3 ('ok') -> 'val'
+        dict([]), // 1: empty dict used as key
+        'ignored', // 2
+        'ok', // 3
+        'val', // 4
+      ],
+      0
     );
-    expect(sv.pages[0].strokes.length).toBeGreaterThan(0);
+    const parsed = parseBinaryPlist(plistWithDictKey) as Record<string, unknown>;
+    expect(parsed.ok).toBe('val');
+
+    // Oversized UID (marker 0x8f => byteCount = 16 > 8) should return null instead of { __uid: NaN }
+    const badUidHeader = new TextEncoder().encode('bplist00');
+    const badUidBody = new Uint8Array([0x8f, 0x01, 0x02]);
+    const offsetTable = new Uint8Array([8]);
+    const trailer = new Uint8Array(32);
+    const trView = new DataView(trailer.buffer);
+    trailer[6] = 1;
+    trailer[7] = 1;
+    trView.setBigUint64(8, 1n, false);
+    trView.setBigUint64(16, 0n, false);
+    trView.setBigUint64(24, BigInt(badUidHeader.length + badUidBody.length), false);
+    const badUidPlist = new Uint8Array(badUidHeader.length + badUidBody.length + 1 + 32);
+    badUidPlist.set(badUidHeader, 0);
+    badUidPlist.set(badUidBody, badUidHeader.length);
+    badUidPlist.set(offsetTable, badUidHeader.length + badUidBody.length);
+    badUidPlist.set(trailer, badUidHeader.length + badUidBody.length + 1);
+    expect(parseBinaryPlist(badUidPlist)).toBeNull();
+
+    // 2. Obsidian Canvas prototype color & numeric color
+    const badCanvas = JSON.stringify({
+      nodes: [
+        { id: 'n1', type: 'text', x: 0, y: 0, width: 120, height: 80, text: 'A', color: 'constructor' },
+        { id: 'n2', type: 'text', x: 200, y: 0, width: 120, height: 80, text: 'B', color: 1 },
+      ],
+      edges: [
+        { id: 'e1', fromNode: 'n1', toNode: 'n2', color: 'toString' },
+      ],
+    });
+    const canvasNb = importObsidianCanvasJson(badCanvas, 'bad.canvas');
+    for (const s of canvasNb.pages[0].strokes) {
+      expect(typeof s.color).toBe('string');
+      expect(s.color).toMatch(/^#/);
+    }
+
+    // 3. Samsung Notes: NaN bLeft/bTop and negative binarySize must not poison page
+    const strokePayload = new Uint8Array(76);
+    strokePayload[16] = 1;
+    const spView = new DataView(strokePayload.buffer);
+    spView.setUint32(34, 4, true);
+    spView.setUint16(60, 0x50, true);
+    spView.setUint16(62, 0x20, true);
+    const varOff = 84;
+    const badObj = new Uint8Array(varOff + strokePayload.length);
+    const oView = new DataView(badObj.buffer);
+    oView.setInt32(0, badObj.length, true);
+    oView.setInt16(4, 0, true);
+    oView.setInt32(6, varOff, true);
+    badObj[10] = 2;
+    badObj[13] = 4;
+    oView.setFloat64(32, Number.NaN, true); // NaN bLeft
+    oView.setFloat64(40, Number.POSITIVE_INFINITY, true); // Inf bTop
+    badObj.set(strokePayload, varOff);
+
+    const layerOff = 64;
+    const pageBuf = new Uint8Array(layerOff + 4 + 4 + 12 + 4 + 3 + 4 + badObj.length + 3 + 4 + 32);
+    const pView = new DataView(pageBuf.buffer);
+    pView.setInt32(0, layerOff, true);
+    pView.setInt32(22, 1440, true);
+    pView.setInt32(26, 2036, true);
+    pView.setInt16(layerOff, 1, true);
+    let cur = layerOff + 4 + 4 + 12;
+    pView.setInt32(cur, 2, true); // 2 objects: NaN stroke + negative binarySize container
+    cur += 4;
+    pageBuf[cur++] = 1;
+    pView.setInt16(cur, 0, true);
+    cur += 2;
+    pView.setInt32(cur, badObj.length, true);
+    cur += 4;
+    pageBuf.set(badObj, cur);
+    cur += badObj.length;
+    pageBuf[cur++] = 11; // OBJECT_TYPE_CONTAINER
+    pView.setInt16(cur, 5, true); // childCount > 0
+    cur += 2;
+    pView.setInt32(cur, -100, true); // negative binarySize
+
+    const sdNb = importSamsungNotesBuffer(zipSync({ 'p1.page': pageBuf }), 'bad.sdocx');
+    expect(sdNb.pages[0].strokes).toHaveLength(0);
+
+    // 4. Markdown: # comment inside fenced bash code block must not become notebook title
+    const mdNoH1 = 'Intro paragraph\n\n```bash\n# install deps\nnpm ci\n```\n';
+    const mdNb = importMarkdownString(mdNoH1, 'deploy-guide.md');
+    expect(mdNb.title).toBe('deploy-guide');
+  });
+
+  it('preserves diamond/polygon/doubleArrow in Excalidraw, circle/ellipse in InkML, and rotated ellipse/arrowheads in XOPP', async () => {
+    const now = 1_700_000_000_000;
+    const shapeNb: Notebook = {
+      id: 'nb-shapes-fmt',
+      title: 'Shapes Roundtrip',
+      folderId: null,
+      tags: [],
+      coverColor: '#2563eb',
+      defaultTemplate: 'blank',
+      defaultPageSize: 'a4',
+      starred: false,
+      createdAt: now,
+      updatedAt: now,
+      pages: [
+        {
+          id: 'p-1',
+          width: 794,
+          height: 1123,
+          template: 'blank',
+          lineSpacing: 32,
+          textBlocks: [],
+          imageBlocks: [],
+          strokes: [
+            {
+              id: 's-diamond',
+              tool: 'ballpoint',
+              color: '#16a34a',
+              size: 2,
+              opacity: 1,
+              points: [],
+              bbox: { minX: 40, minY: 40, maxX: 140, maxY: 120 },
+              shape: {
+                kind: 'polygon',
+                points: [
+                  { x: 90, y: 40 },
+                  { x: 140, y: 80 },
+                  { x: 90, y: 120 },
+                  { x: 40, y: 80 },
+                ],
+                dashed: true,
+                fillOpacity: 0.14,
+              },
+            },
+            {
+              id: 's-darrow',
+              tool: 'ballpoint',
+              color: '#2563eb',
+              size: 3,
+              opacity: 1,
+              points: [],
+              bbox: { minX: 20, minY: 200, maxX: 220, maxY: 200 },
+              shape: {
+                kind: 'doubleArrow',
+                points: [
+                  { x: 20, y: 200 },
+                  { x: 220, y: 200 },
+                ],
+              },
+            },
+            {
+              id: 's-rot-ellipse',
+              tool: 'ballpoint',
+              color: '#dc2626',
+              size: 2,
+              opacity: 1,
+              points: [],
+              bbox: { minX: 200, minY: 200, maxX: 340, maxY: 280 },
+              shape: {
+                kind: 'ellipse',
+                points: [],
+                cx: 270,
+                cy: 240,
+                rx: 70,
+                ry: 40,
+                rotation: Math.PI / 6,
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    const excalidraw = JSON.parse(exportNotebookToExcalidrawJson(shapeNb)) as {
+      elements: Array<{ type: string; strokeStyle?: string; startArrowhead?: string | null; endArrowhead?: string | null }>;
+    };
+    const polyEl = excalidraw.elements.find((e) => e.type === 'line');
+    expect(polyEl?.strokeStyle).toBe('dashed');
+    const arrowEl = excalidraw.elements.find((e) => e.type === 'arrow');
+    expect(arrowEl?.startArrowhead).toBe('arrow');
+    expect(arrowEl?.endArrowhead).toBe('arrow');
+
+    const inkml = exportNotebookToInkMLString(shapeNb);
+    expect(inkml.match(/<trace /g)?.length ?? 0).toBeGreaterThanOrEqual(3);
+
+    const xoppBytes = await exportNotebookToXoppBytes(shapeNb);
+    const reimportedXopp = await importXoppBuffer(xoppBytes, 'shapes.xopp');
+    // Rotated ellipse (1) + diamond (1) + doubleArrow shaft (1) + 2 arrowhead strokes = >= 5 strokes
+    expect(reimportedXopp.pages[0].strokes.length).toBeGreaterThanOrEqual(5);
+    const ellipseStroke = reimportedXopp.pages[0].strokes.find((s) => s.points.length >= 20);
+    expect(ellipseStroke).toBeDefined();
   });
 });

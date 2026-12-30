@@ -23,7 +23,7 @@ import { adaptInkColor } from '../smartColor';
 import { createStampStrokes } from '../stamps';
 import { buildStrokeOutline, computeBBox, splitStrokeByEraser } from '../strokeRenderer';
 import { getTheme } from '../themes';
-import { computeWheelZoom } from '../zoom';
+import { computeWheelZoom, stepZoom } from '../zoom';
 import type { Page, Stroke, StrokePoint } from '../../types/note';
 
 function pts(coords: [number, number][]): StrokePoint[] {
@@ -2218,15 +2218,24 @@ describe('InkFolio engine', () => {
       expect(fast).toBeGreaterThan(1.5);
     });
 
-    it('zooms discrete Ctrl+Wheel steps cleanly and clamps within [0.5, 2.5]', () => {
+    it('zooms discrete Ctrl+Wheel steps cleanly and clamps within [0.5, 5.0]', () => {
       const zoomedIn = computeWheelZoom(1, -120, 0);
       const zoomedOut = computeWheelZoom(1, 120, 0);
       expect(zoomedIn).toBeGreaterThan(1.15);
       expect(zoomedIn).toBeLessThan(1.25);
       expect(zoomedOut).toBeGreaterThan(0.8);
       expect(zoomedOut).toBeLessThan(0.9);
-      expect(computeWheelZoom(2.45, -120, 0)).toBe(2.5);
+      expect(computeWheelZoom(4.9, -120, 0)).toBe(5);
       expect(computeWheelZoom(0.52, 120, 0)).toBe(0.5);
+    });
+
+    it('steps zoom cleanly by 10% up to 200% and 25% up to 500%', () => {
+      expect(stepZoom(1, 1)).toBe(1.1);
+      expect(stepZoom(2, 1)).toBe(2.25);
+      expect(stepZoom(2.25, -1)).toBe(2);
+      expect(stepZoom(2, -1)).toBe(1.9);
+      expect(stepZoom(4.9, 1)).toBe(5);
+      expect(stepZoom(0.5, -1)).toBe(0.5);
     });
   });
 

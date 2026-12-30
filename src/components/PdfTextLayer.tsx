@@ -57,6 +57,9 @@ export function PdfTextLayer({
       .then((m) => m.getPdfPageLayerData(assetId, pdfPageIndex, pageWidth))
       .then((res) => {
         if (!cancelled) setData(res);
+      })
+      .catch(() => {
+        if (!cancelled) setData(null);
       });
     return () => {
       cancelled = true;

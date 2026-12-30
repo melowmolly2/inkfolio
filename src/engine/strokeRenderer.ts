@@ -1,5 +1,6 @@
 import getStroke from 'perfect-freehand';
 import type { BBox, PenTool, ShapeData, Stroke, StrokePoint } from '../types/note';
+import { isClosedShapeKind } from './shapeBuilder';
 import { adaptInkColor, getHighlighterComposite } from './smartColor';
 
 export function computeBBox(points: { x: number; y: number }[], padding = 8): BBox {
@@ -172,10 +173,14 @@ export function renderShape(
   ctx.lineWidth = tool === 'highlighter' ? size * 2.6 : Math.max(1.2, size * 0.72);
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-  ctx.globalAlpha = tool === 'highlighter' ? Math.min(opacity, 0.38) : opacity;
+  const strokeAlpha = tool === 'highlighter' ? Math.min(opacity, 0.38) : opacity;
   if (tool === 'highlighter') {
     ctx.globalCompositeOperation = getHighlighterComposite(darkMode);
   }
+  const hasDash = Boolean(shape.dashed);
+  const dashPattern = hasDash
+    ? [Math.max(5, ctx.lineWidth * 3), Math.max(4, ctx.lineWidth * 2.2)]
+    : [];
 
   if (shape.kind === 'circle' || shape.kind === 'ellipse') {
     const cx = shape.cx ?? 0;
@@ -184,6 +189,12 @@ export function renderShape(
     const ry = Math.max(2, shape.ry ?? rx);
     ctx.beginPath();
     ctx.ellipse(cx, cy, rx, ry, shape.rotation ?? 0, 0, Math.PI * 2);
+    if (shape.fillOpacity && shape.fillOpacity > 0) {
+      ctx.globalAlpha = shape.fillOpacity;
+      ctx.fill();
+    }
+    ctx.globalAlpha = strokeAlpha;
+    if (hasDash) ctx.setLineDash(dashPattern);
     ctx.stroke();
     ctx.restore();
     return;
@@ -195,28 +206,46 @@ export function renderShape(
     return;
   }
 
+  const closed = isClosedShapeKind(shape.kind);
   ctx.beginPath();
   ctx.moveTo(pts[0].x, pts[0].y);
   for (let i = 1; i < pts.length; i++) {
     ctx.lineTo(pts[i].x, pts[i].y);
   }
-  if (shape.kind === 'rectangle' || shape.kind === 'triangle') {
+  if (closed) {
     ctx.closePath();
+    if (shape.fillOpacity && shape.fillOpacity > 0) {
+      ctx.globalAlpha = shape.fillOpacity;
+      ctx.fill();
+    }
   }
+  ctx.globalAlpha = strokeAlpha;
+  if (hasDash) ctx.setLineDash(dashPattern);
   ctx.stroke();
 
-  if (shape.kind === 'arrow') {
-    const p1 = pts[pts.length - 2];
-    const p2 = pts[pts.length - 1];
-    const angle = Math.atan2(p2.y - p1.y, p2.x - p1.x);
+  if (shape.kind === 'arrow' || shape.kind === 'doubleArrow') {
+    ctx.setLineDash([]);
     const headLen = Math.max(11, ctx.lineWidth * 4.2);
     const spread = Math.PI / 6.5;
-    ctx.beginPath();
-    ctx.moveTo(p2.x, p2.y);
-    ctx.lineTo(p2.x - headLen * Math.cos(angle - spread), p2.y - headLen * Math.sin(angle - spread));
-    ctx.moveTo(p2.x, p2.y);
-    ctx.lineTo(p2.x - headLen * Math.cos(angle + spread), p2.y - headLen * Math.sin(angle + spread));
-    ctx.stroke();
+    const drawHead = (fromPt: { x: number; y: number }, tipPt: { x: number; y: number }) => {
+      const angle = Math.atan2(tipPt.y - fromPt.y, tipPt.x - fromPt.x);
+      ctx.beginPath();
+      ctx.moveTo(tipPt.x, tipPt.y);
+      ctx.lineTo(
+        tipPt.x - headLen * Math.cos(angle - spread),
+        tipPt.y - headLen * Math.sin(angle - spread)
+      );
+      ctx.moveTo(tipPt.x, tipPt.y);
+      ctx.lineTo(
+        tipPt.x - headLen * Math.cos(angle + spread),
+        tipPt.y - headLen * Math.sin(angle + spread)
+      );
+      ctx.stroke();
+    };
+    drawHead(pts[pts.length - 2], pts[pts.length - 1]);
+    if (shape.kind === 'doubleArrow') {
+      drawHead(pts[1], pts[0]);
+    }
   }
 
   ctx.restore();
@@ -340,6 +369,58 @@ function pointToSegmentDistSq(
   return (px - cx) * (px - cx) + (py - cy) * (py - cy);
 }
 
+function distancePointToEllipseBoundary(rx: number, ry: number, lx: number, ly: number): number {
+  let a = rx;
+  let b = ry;
+  let px = Math.abs(lx);
+  let py = Math.abs(ly);
+  if (b > a) {
+    a = ry;
+    b = rx;
+    px = Math.abs(ly);
+    py = Math.abs(lx);
+  }
+  if (py === 0) {
+    const denom = a * a - b * b;
+    if (denom > 1e-9 && px < denom / a) {
+      const x0 = (a * a * px) / denom;
+      const y0 = b * Math.sqrt(Math.max(0, 1 - (x0 / a) * (x0 / a)));
+      return Math.hypot(x0 - px, y0);
+    }
+    return Math.abs(px - a);
+  }
+  if (px === 0) {
+    return Math.abs(py - b);
+  }
+
+  const z0 = px / a;
+  const z1 = py / b;
+  const g = z0 * z0 + z1 * z1 - 1;
+  if (Math.abs(g) < 1e-9) return 0;
+
+  const r0 = (a / b) * (a / b);
+  const t0 = r0 * z0;
+  let s0 = z1 - 1;
+  let s1 = g < 0 ? 0 : Math.hypot(t0, z1) - 1;
+  let s = 0;
+  for (let i = 0; i < 24; i++) {
+    s = 0.5 * (s0 + s1);
+    const n0 = t0 / (s + r0);
+    const n1 = z1 / (s + 1);
+    const val = n0 * n0 + n1 * n1 - 1;
+    if (val > 0) {
+      s0 = s;
+    } else if (val < 0) {
+      s1 = s;
+    } else {
+      break;
+    }
+  }
+  const x0 = (r0 * px) / (s + r0);
+  const y0 = py / (s + 1);
+  return Math.hypot(x0 - px, y0 - py);
+}
+
 export function hitTestStroke(stroke: Stroke, x: number, y: number, radius = 10): boolean {
   const pad = radius + stroke.size * (stroke.tool === 'highlighter' ? 1.55 : 0.6);
   const b = stroke.bbox;
@@ -364,11 +445,11 @@ export function hitTestStroke(stroke: Stroke, x: number, y: number, radius = 10)
       const lx = dx * cos - dy * sin;
       const ly = dx * sin + dy * cos;
       const norm = Math.hypot(lx / rx, ly / ry);
-      const avgR = (rx + ry) / 2;
-      return Math.abs(norm - 1) * avgR <= pad;
+      if (s.fillOpacity && s.fillOpacity > 0 && norm <= 1) return true;
+      return distancePointToEllipseBoundary(rx, ry, lx, ly) <= pad;
     }
     const pts = s.points;
-    const closed = s.kind === 'rectangle' || s.kind === 'triangle';
+    const closed = isClosedShapeKind(s.kind);
     const count = closed ? pts.length : pts.length - 1;
     for (let i = 0; i < count; i++) {
       const a = pts[i];
@@ -377,23 +458,36 @@ export function hitTestStroke(stroke: Stroke, x: number, y: number, radius = 10)
         return true;
       }
     }
-    if (s.kind === 'arrow' && pts.length >= 2) {
-      const p1 = pts[pts.length - 2];
-      const p2 = pts[pts.length - 1];
-      const angle = Math.atan2(p2.y - p1.y, p2.x - p1.x);
-      const sw = Math.max(1.2, stroke.size * 0.72);
+    if (closed && s.fillOpacity && s.fillOpacity > 0 && pts.length >= 3) {
+      let inside = false;
+      for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+        const xi = pts[i].x;
+        const yi = pts[i].y;
+        const xj = pts[j].x;
+        const yj = pts[j].y;
+        if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi + 1e-9) + xi) {
+          inside = !inside;
+        }
+      }
+      if (inside) return true;
+    }
+    if ((s.kind === 'arrow' || s.kind === 'doubleArrow') && pts.length >= 2) {
+      const sw = stroke.tool === 'highlighter' ? stroke.size * 2.6 : Math.max(1.2, stroke.size * 0.72);
       const headLen = Math.max(11, sw * 4.2);
       const spread = Math.PI / 6.5;
-      const w1x = p2.x - headLen * Math.cos(angle - spread);
-      const w1y = p2.y - headLen * Math.sin(angle - spread);
-      const w2x = p2.x - headLen * Math.cos(angle + spread);
-      const w2y = p2.y - headLen * Math.sin(angle + spread);
-      if (
-        pointToSegmentDistSq(x, y, p2.x, p2.y, w1x, w1y) <= rSq ||
-        pointToSegmentDistSq(x, y, p2.x, p2.y, w2x, w2y) <= rSq
-      ) {
-        return true;
-      }
+      const hitHead = (p1: { x: number; y: number }, p2: { x: number; y: number }) => {
+        const angle = Math.atan2(p2.y - p1.y, p2.x - p1.x);
+        const w1x = p2.x - headLen * Math.cos(angle - spread);
+        const w1y = p2.y - headLen * Math.sin(angle - spread);
+        const w2x = p2.x - headLen * Math.cos(angle + spread);
+        const w2y = p2.y - headLen * Math.sin(angle + spread);
+        return (
+          pointToSegmentDistSq(x, y, p2.x, p2.y, w1x, w1y) <= rSq ||
+          pointToSegmentDistSq(x, y, p2.x, p2.y, w2x, w2y) <= rSq
+        );
+      };
+      if (hitHead(pts[pts.length - 2], pts[pts.length - 1])) return true;
+      if (s.kind === 'doubleArrow' && hitHead(pts[1], pts[0])) return true;
     }
     return false;
   }
@@ -479,25 +573,58 @@ export function splitStrokeByEraser(
     return null;
   }
 
-  const pts = stroke.points;
-  if (pts.length === 0) return null;
+  const rawPts = stroke.points;
+  if (rawPts.length === 0) return null;
 
   const padSq = pad * pad;
-  const hitMask = new Array<boolean>(pts.length).fill(false);
-  let anyHit = false;
 
-  if (pts.length === 1) {
+  if (rawPts.length === 1) {
     for (const ep of eraserPoints) {
-      const dx = pts[0].x - ep.x;
-      const dy = pts[0].y - ep.y;
+      const dx = rawPts[0].x - ep.x;
+      const dy = rawPts[0].y - ep.y;
       if (dx * dx + dy * dy <= padSq) {
-        hitMask[0] = true;
-        anyHit = true;
-        break;
+        return [];
       }
     }
-    return anyHit ? [] : null;
+    return null;
   }
+
+  // Subdivide long freehand segments (e.g. 2-point PDF highlight strokes) so partial erasure splits cleanly
+  const MAX_SEG_LEN = 8;
+  let needsSubdivision = false;
+  for (let i = 0; i < rawPts.length - 1; i++) {
+    if (Math.hypot(rawPts[i + 1].x - rawPts[i].x, rawPts[i + 1].y - rawPts[i].y) > MAX_SEG_LEN) {
+      needsSubdivision = true;
+      break;
+    }
+  }
+  const pts: StrokePoint[] = needsSubdivision ? [rawPts[0]] : rawPts;
+  if (needsSubdivision) {
+    for (let i = 0; i < rawPts.length - 1; i++) {
+      const a = rawPts[i];
+      const bPt = rawPts[i + 1];
+      const segLen = Math.hypot(bPt.x - a.x, bPt.y - a.y);
+      const steps = segLen > MAX_SEG_LEN ? Math.ceil(segLen / 6) : 1;
+      for (let s = 1; s <= steps; s++) {
+        const t = s / steps;
+        pts.push(
+          s === steps
+            ? bPt
+            : {
+                x: a.x + (bPt.x - a.x) * t,
+                y: a.y + (bPt.y - a.y) * t,
+                pressure: a.pressure + (bPt.pressure - a.pressure) * t,
+                tiltX: a.tiltX + (bPt.tiltX - a.tiltX) * t,
+                tiltY: a.tiltY + (bPt.tiltY - a.tiltY) * t,
+                t: a.t + (bPt.t - a.t) * t,
+              }
+        );
+      }
+    }
+  }
+
+  const hitMask = new Array<boolean>(pts.length).fill(false);
+  let anyHit = false;
 
   for (let i = 0; i < pts.length - 1; i++) {
     const a = pts[i];

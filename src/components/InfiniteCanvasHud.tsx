@@ -14,6 +14,8 @@ import {
   computeFitToContentView,
   computePageContentBounds,
 } from '../engine/infiniteCanvas';
+import { isClosedShapeKind } from '../engine/shapeBuilder';
+import { adaptInkColor } from '../engine/smartColor';
 import { useT } from '../i18n';
 import { useAppStore } from '../store/useAppStore';
 import type { Page } from '../types/note';
@@ -108,16 +110,25 @@ export function InfiniteCanvasHud({
   useEffect(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
-    const raf = requestAnimationFrame(readSnapshot);
-    const onScroll = () => readSnapshot();
-    el.addEventListener('scroll', onScroll, { passive: true });
-    window.addEventListener('resize', onScroll, { passive: true });
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(onScroll) : null;
+    let rafId: number | null = requestAnimationFrame(() => {
+      rafId = null;
+      readSnapshot();
+    });
+    const scheduleSnapshot = () => {
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        readSnapshot();
+      });
+    };
+    el.addEventListener('scroll', scheduleSnapshot, { passive: true });
+    window.addEventListener('resize', scheduleSnapshot, { passive: true });
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleSnapshot) : null;
     ro?.observe(el);
     return () => {
-      cancelAnimationFrame(raf);
-      el.removeEventListener('scroll', onScroll);
-      window.removeEventListener('resize', onScroll);
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      el.removeEventListener('scroll', scheduleSnapshot);
+      window.removeEventListener('resize', scheduleSnapshot);
       ro?.disconnect();
     };
   }, [scrollContainerRef, readSnapshot, zoom, page.width, page.height]);
@@ -234,14 +245,39 @@ export function InfiniteCanvasHud({
       page.strokes.length > MAX_MINIMAP_STROKES
         ? page.strokes.slice(-MAX_MINIMAP_STROKES)
         : page.strokes;
-    return slice.map((s) => ({
-      id: s.id,
-      color: s.color,
-      opacity: s.tool === 'highlighter' ? 0.35 : 0.85,
-      strokeWidth: Math.max(8, s.size * 3),
-      points: samplePolylinePoints(s.shape?.points ?? s.points),
-    }));
-  }, [page.strokes]);
+    return slice.map((s) => {
+      const sh = s.shape;
+      const color = s.tool === 'highlighter' ? s.color : adaptInkColor(s.color, darkMode);
+      if (sh?.kind === 'circle' || sh?.kind === 'ellipse') {
+        return {
+          id: s.id,
+          color,
+          opacity: s.tool === 'highlighter' ? 0.35 : 0.85,
+          strokeWidth: Math.max(8, s.size * 3),
+          ellipse: {
+            cx: sh.cx ?? 0,
+            cy: sh.cy ?? 0,
+            rx: sh.rx ?? 10,
+            ry: sh.ry ?? sh.rx ?? 10,
+          },
+          closed: false,
+          points: '',
+        };
+      }
+      const isClosed = Boolean(sh && isClosedShapeKind(sh.kind));
+      return {
+        id: s.id,
+        color,
+        opacity: s.tool === 'highlighter' ? 0.35 : 0.85,
+        strokeWidth: Math.max(8, s.size * 3),
+        ellipse: null,
+        closed: isClosed,
+        points: sh
+          ? sh.points.map((p) => `${p.x.toFixed(0)},${p.y.toFixed(0)}`).join(' ')
+          : samplePolylinePoints(s.points),
+      };
+    });
+  }, [page.strokes, darkMode]);
 
   const atMaxSize = page.width >= INFINITE_MAX_WIDTH && page.height >= INFINITE_MAX_HEIGHT;
 
@@ -334,18 +370,42 @@ export function InfiniteCanvasHud({
                   strokeWidth={8}
                 />
               ))}
-              {previewStrokes.map((s) => (
-                <polyline
-                  key={s.id}
-                  points={s.points}
-                  fill="none"
-                  stroke={s.color}
-                  strokeOpacity={s.opacity}
-                  strokeWidth={s.strokeWidth}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              ))}
+              {previewStrokes.map((s) =>
+                s.ellipse ? (
+                  <ellipse
+                    key={s.id}
+                    cx={s.ellipse.cx}
+                    cy={s.ellipse.cy}
+                    rx={s.ellipse.rx}
+                    ry={s.ellipse.ry}
+                    fill="none"
+                    stroke={s.color}
+                    strokeOpacity={s.opacity}
+                    strokeWidth={s.strokeWidth}
+                  />
+                ) : s.closed ? (
+                  <polygon
+                    key={s.id}
+                    points={s.points}
+                    fill="none"
+                    stroke={s.color}
+                    strokeOpacity={s.opacity}
+                    strokeWidth={s.strokeWidth}
+                    strokeLinejoin="round"
+                  />
+                ) : (
+                  <polyline
+                    key={s.id}
+                    points={s.points}
+                    fill="none"
+                    stroke={s.color}
+                    strokeOpacity={s.opacity}
+                    strokeWidth={s.strokeWidth}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                )
+              )}
             </svg>
             {/* Live viewport indicator */}
             <div

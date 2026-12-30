@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -9,10 +9,183 @@ import {
   Trash,
   X,
 } from '@phosphor-icons/react';
+import { isClosedShapeKind } from '../engine/shapeBuilder';
 import { adaptInkColor } from '../engine/smartColor';
 import { getTheme } from '../engine/themes';
 import { useT } from '../i18n';
 import { useAppStore } from '../store/useAppStore';
+import type { Page } from '../types/note';
+
+const PageThumbnailSvg = memo(function PageThumbnailSvg({
+  page,
+  darkMode,
+}: {
+  page: Page;
+  darkMode: boolean;
+}) {
+  return (
+    <svg
+      viewBox={`0 0 ${page.width} ${page.height}`}
+      className="h-full w-full"
+      preserveAspectRatio="xMidYMid meet"
+    >
+      {page.imageBlocks.map((ib) => (
+        <g
+          key={ib.id}
+          transform={
+            ib.rotation
+              ? `rotate(${ib.rotation} ${(ib.x + ib.width / 2).toFixed(1)} ${(ib.y + ib.height / 2).toFixed(1)})`
+              : undefined
+          }
+        >
+          <rect
+            x={ib.x}
+            y={ib.y}
+            width={ib.width}
+            height={Math.max(24, ib.height)}
+            rx={8}
+            fill={darkMode ? 'rgba(16,185,129,0.18)' : 'rgba(16,185,129,0.10)'}
+            stroke={darkMode ? 'rgba(52,211,153,0.45)' : 'rgba(5,150,105,0.35)'}
+            strokeWidth={2}
+            strokeDasharray={ib.pdfClip ? '10 6' : undefined}
+          />
+        </g>
+      ))}
+      {page.strokes.map((s) => {
+        const col = s.tool === 'highlighter' ? s.color : adaptInkColor(s.color, darkMode);
+        const sh = s.shape;
+        const sw = Math.max(2.2, s.size);
+        const dash = sh?.dashed
+          ? `${Math.max(6, sw * 2.5).toFixed(0)} ${Math.max(5, sw * 1.8).toFixed(0)}`
+          : undefined;
+        const fillColor =
+          sh?.fillOpacity && sh.fillOpacity > 0 && isClosedShapeKind(sh.kind) ? col : 'none';
+        if (sh?.kind === 'circle' || sh?.kind === 'ellipse') {
+          const cx = sh.cx ?? 0;
+          const cy = sh.cy ?? 0;
+          return (
+            <ellipse
+              key={s.id}
+              cx={cx}
+              cy={cy}
+              rx={sh.rx ?? 10}
+              ry={sh.ry ?? sh.rx ?? 10}
+              transform={
+                sh.rotation
+                  ? `rotate(${((sh.rotation * 180) / Math.PI).toFixed(2)} ${cx} ${cy})`
+                  : undefined
+              }
+              fill={fillColor}
+              fillOpacity={sh.fillOpacity}
+              stroke={col}
+              strokeWidth={sw}
+              strokeDasharray={dash}
+              opacity={s.opacity}
+            />
+          );
+        }
+        if (sh && sh.points.length >= 2) {
+          const pts = sh.points.map((p) => `${p.x.toFixed(0)},${p.y.toFixed(0)}`).join(' ');
+          if (isClosedShapeKind(sh.kind)) {
+            return (
+              <polygon
+                key={s.id}
+                points={pts}
+                fill={fillColor}
+                fillOpacity={sh.fillOpacity}
+                stroke={col}
+                strokeWidth={sw}
+                strokeDasharray={dash}
+                strokeLinejoin="round"
+                opacity={s.opacity}
+              />
+            );
+          }
+          const arrowHeads: string[] = [];
+          if (sh.kind === 'arrow' || sh.kind === 'doubleArrow') {
+            const headLen = Math.max(12, sw * 4.2);
+            const spread = Math.PI / 6.5;
+            const pushHead = (p1: { x: number; y: number }, p2: { x: number; y: number }) => {
+              const angle = Math.atan2(p2.y - p1.y, p2.x - p1.x);
+              const ax = p2.x - headLen * Math.cos(angle - spread);
+              const ay = p2.y - headLen * Math.sin(angle - spread);
+              const bx = p2.x - headLen * Math.cos(angle + spread);
+              const by = p2.y - headLen * Math.sin(angle + spread);
+              arrowHeads.push(
+                `${ax.toFixed(0)},${ay.toFixed(0)} ${p2.x.toFixed(0)},${p2.y.toFixed(0)} ${bx.toFixed(0)},${by.toFixed(0)}`
+              );
+            };
+            pushHead(sh.points[sh.points.length - 2], sh.points[sh.points.length - 1]);
+            if (sh.kind === 'doubleArrow') {
+              pushHead(sh.points[1], sh.points[0]);
+            }
+          }
+          return (
+            <g key={s.id} opacity={s.opacity}>
+              <polyline
+                points={pts}
+                fill="none"
+                stroke={col}
+                strokeWidth={sw}
+                strokeDasharray={dash}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              {arrowHeads.map((hp, hi) => (
+                <polyline
+                  key={hi}
+                  points={hp}
+                  fill="none"
+                  stroke={col}
+                  strokeWidth={sw}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              ))}
+            </g>
+          );
+        }
+        const rawPts = s.points;
+        if (rawPts.length === 0) return null;
+        const step = Math.max(1, Math.floor(rawPts.length / 16));
+        const sampled: string[] = [];
+        for (let i = 0; i < rawPts.length; i += step) {
+          sampled.push(`${rawPts[i].x.toFixed(0)},${rawPts[i].y.toFixed(0)}`);
+        }
+        const lastPt = rawPts[rawPts.length - 1];
+        if (step > 1 && (rawPts.length - 1) % step !== 0) {
+          sampled.push(`${lastPt.x.toFixed(0)},${lastPt.y.toFixed(0)}`);
+        }
+        const pts = sampled.join(' ');
+        return (
+          <polyline
+            key={s.id}
+            points={pts}
+            fill="none"
+            stroke={col}
+            strokeWidth={sw}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            opacity={s.opacity}
+          />
+        );
+      })}
+      {page.textBlocks.map((tb) => (
+        <rect
+          key={tb.id}
+          x={tb.x}
+          y={tb.y}
+          width={tb.width}
+          height={Math.max(28, tb.height)}
+          rx={8}
+          fill={darkMode ? 'rgba(59,130,246,0.22)' : 'rgba(37,99,235,0.12)'}
+          stroke={darkMode ? 'rgba(96,165,250,0.45)' : 'rgba(37,99,235,0.35)'}
+          strokeWidth={2}
+        />
+      ))}
+    </svg>
+  );
+});
 
 export function PageOverviewModal() {
   const pageOverviewOpen = useAppStore((s) => s.pageOverviewOpen);
@@ -53,7 +226,7 @@ function PageOverviewModalContent() {
     .filter(({ page }) => Boolean(page.bookmarked || page.bookmarkTitle));
   const pagesToShow = activeNb.pages
     .map((p, idx) => ({ page: p, idx }))
-    .filter(({ page }) => !onlyBookmarked || Boolean(page.bookmarked));
+    .filter(({ page }) => !onlyBookmarked || Boolean(page.bookmarked || page.bookmarkTitle));
 
   const jumpToPage = (pageId: string) => {
     setActivePage(pageId);
@@ -193,81 +366,13 @@ function PageOverviewModalContent() {
                     <button
                       type="button"
                       onClick={() => jumpToPage(page.id)}
-                      style={{ backgroundColor: theme.paperBg }}
-                      className="relative aspect-[794/1123] w-full overflow-hidden border-b border-zinc-200/70 dark:border-zinc-800"
+                      style={{
+                        backgroundColor: theme.paperBg,
+                        aspectRatio: `${page.width} / ${page.height}`,
+                      }}
+                      className="relative max-h-60 w-full overflow-hidden border-b border-zinc-200/70 dark:border-zinc-800"
                     >
-                      <svg
-                        viewBox={`0 0 ${page.width} ${page.height}`}
-                        className="h-full w-full"
-                        preserveAspectRatio="xMidYMid meet"
-                      >
-                        {page.strokes.map((s) => {
-                          const col =
-                            s.tool === 'highlighter' ? s.color : adaptInkColor(s.color, darkMode);
-                          if (s.shape?.kind === 'circle' || s.shape?.kind === 'ellipse') {
-                            const cx = s.shape.cx ?? 0;
-                            const cy = s.shape.cy ?? 0;
-                            return (
-                              <ellipse
-                                key={s.id}
-                                cx={cx}
-                                cy={cy}
-                                rx={s.shape.rx ?? 10}
-                                ry={s.shape.ry ?? 10}
-                                transform={
-                                  s.shape.rotation
-                                    ? `rotate(${((s.shape.rotation * 180) / Math.PI).toFixed(2)} ${cx} ${cy})`
-                                    : undefined
-                                }
-                                fill="none"
-                                stroke={col}
-                                strokeWidth={Math.max(2, s.size)}
-                                opacity={s.opacity}
-                              />
-                            );
-                          }
-                          const rawPts =
-                            s.shape?.points && s.shape.points.length >= 2
-                              ? s.shape.points
-                              : s.points;
-                          if (rawPts.length === 0) return null;
-                          const step = Math.max(1, Math.floor(rawPts.length / 16));
-                          const sampled: string[] = [];
-                          for (let i = 0; i < rawPts.length; i += step) {
-                            sampled.push(`${rawPts[i].x.toFixed(0)},${rawPts[i].y.toFixed(0)}`);
-                          }
-                          const lastPt = rawPts[rawPts.length - 1];
-                          if (step > 1 && (rawPts.length - 1) % step !== 0) {
-                            sampled.push(`${lastPt.x.toFixed(0)},${lastPt.y.toFixed(0)}`);
-                          }
-                          const pts = sampled.join(' ');
-                          return (
-                            <polyline
-                              key={s.id}
-                              points={pts}
-                              fill="none"
-                              stroke={col}
-                              strokeWidth={Math.max(2.2, s.size)}
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                              opacity={s.opacity}
-                            />
-                          );
-                        })}
-                        {page.textBlocks.map((tb) => (
-                          <rect
-                            key={tb.id}
-                            x={tb.x}
-                            y={tb.y}
-                            width={tb.width}
-                            height={Math.max(28, tb.height)}
-                            rx={8}
-                            fill={darkMode ? 'rgba(59,130,246,0.22)' : 'rgba(37,99,235,0.12)'}
-                            stroke={darkMode ? 'rgba(96,165,250,0.45)' : 'rgba(37,99,235,0.35)'}
-                            strokeWidth={2}
-                          />
-                        ))}
-                      </svg>
+                      <PageThumbnailSvg page={page} darkMode={darkMode} />
 
                       <span className="absolute top-2 left-2 rounded-md bg-zinc-900/75 px-1.5 py-0.5 text-[10px] font-semibold text-white">
                         #{idx + 1}
@@ -288,12 +393,16 @@ function PageOverviewModalContent() {
                           value={bookmarkDraft}
                           onChange={(e) => setBookmarkDraft(e.target.value)}
                           onBlur={() => {
-                            setPageBookmarkTitle(page.id, bookmarkDraft);
+                            if (bookmarkDraft.trim() !== (page.bookmarkTitle ?? '').trim()) {
+                              setPageBookmarkTitle(page.id, bookmarkDraft);
+                            }
                             setEditingBookmarkId(null);
                           }}
                           onKeyDown={(e) => {
                             if (e.key === 'Enter') {
-                              setPageBookmarkTitle(page.id, bookmarkDraft);
+                              if (bookmarkDraft.trim() !== (page.bookmarkTitle ?? '').trim()) {
+                                setPageBookmarkTitle(page.id, bookmarkDraft);
+                              }
                               setEditingBookmarkId(null);
                             }
                             if (e.key === 'Escape') {

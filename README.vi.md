@@ -17,7 +17,7 @@ Lấy cảm hứng từ **Microsoft Journal**, kết hợp sức mạnh của **
 [![CI](https://github.com/melowmolly2/inkfolio/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/melowmolly2/inkfolio/actions/workflows/ci.yml)
 [![Release Desktop App](https://github.com/melowmolly2/inkfolio/actions/workflows/release.yml/badge.svg)](https://github.com/melowmolly2/inkfolio/actions/workflows/release.yml)
 [![Deploy Website](https://github.com/melowmolly2/inkfolio/actions/workflows/pages.yml/badge.svg?branch=main)](https://github.com/melowmolly2/inkfolio/actions/workflows/pages.yml)
-[![Version](https://img.shields.io/badge/Version-v1.3.0-2563eb?style=flat-square)](https://github.com/melowmolly2/inkfolio/releases/latest)
+[![Version](https://img.shields.io/badge/Version-v1.4.0-2563eb?style=flat-square)](https://github.com/melowmolly2/inkfolio/releases/latest)
 [![Microsoft Store](https://img.shields.io/badge/Microsoft%20Store-9NSXBKWG69RB-0078D4?style=flat-square&logo=microsoft&logoColor=white)](https://apps.microsoft.com/detail/9NSXBKWG69RB)
 [![Platforms](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20Web-0f172a?style=flat-square)](#-t%E1%BA%A3i-v%E1%BB%81--c%C3%A0i-%C4%91%E1%BA%B7t)
 [![Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8DB?style=flat-square&logo=tauri&logoColor=white)](https://v2.tauri.app/)
@@ -100,9 +100,9 @@ Lấy cảm hứng từ **Microsoft Journal**, kết hợp sức mạnh của **
     <td width="50%" valign="top">
       <h3>3. Giấy · PDF · Markdown, KaTeX &amp; Code</h3>
       <ul>
-        <li><b>5 mẫu giấy tùy chỉnh:</b> Trắng trơn, Kẻ ngang, Ô vuông, Chấm bi, Cornell Notes với 3 cỡ dòng <b>Nhỏ / Vừa / To</b> và tự thêm trang khi viết xuống cuối.</li>
-        <li><b>Ghi chú trực tiếp lên PDF:</b> Nhập file PDF nhiều trang để viết tay, tô sáng và xuất ngược thành PDF mới.</li>
-        <li><b>Khung văn bản đa năng:</b> Hỗ trợ Markdown, công thức Toán <b>KaTeX</b> (<code>$...$</code>, <code>$$...$$</code>), khối code và chuyển nhanh phông <b>Sans / Mono / Serif</b>.</li>
+        <li><b>11 mẫu giấy tùy chỉnh:</b> Trắng trơn, Kẻ ngang, Ô vuông, Chấm bi, Cornell Notes, 2 cột (Two-Column), Isometric, Khuông nhạc (Music Staff), Lịch tuần (Weekly Planner), Ô chữ Hán (Hanzi Tianzige) và Giấy kỹ thuật (Engineering) với 3 cỡ dòng <b>Nhỏ / Vừa / To</b> (hoặc tùy chỉnh) và tự thêm trang khi viết xuống cuối.</li>
+        <li><b>Ghi chú PDF &amp; Cắt vùng (Snip):</b> Nhập PDF nhiều trang để viết tay, tô sáng, cắt vùng ảnh tự copy vào clipboard hoặc dán xuống trang dưới, và xuất ngược thành PDF mới.</li>
+        <li><b>Văn bản đa năng &amp; Hình khối:</b> Công cụ vẽ hình chuyên biệt (đường thẳng, mũi tên, mũi tên 2 đầu, chữ nhật, thoi, tròn, elip, tam giác, đa giác), Markdown, công thức Toán <b>KaTeX</b> (<code>$...$</code>, <code>$$...$$</code>), khối code và chuyển nhanh phông <b>Sans / Mono / Serif</b>.</li>
       </ul>
     </td>
     <td width="50%" valign="top">
@@ -110,6 +110,7 @@ Lấy cảm hứng từ **Microsoft Journal**, kết hợp sức mạnh của **
       <ul>
         <li><b>Tổng quan trang (<code>Ctrl+G</code>):</b> Xem lưới thu nhỏ vector toàn bộ trang, đánh dấu sao (Bookmark), sắp xếp thứ tự, nhân đôi hoặc nhảy trang nhanh.</li>
         <li><b>Zoom mượt theo con trỏ:</b> Giữ <code>Ctrl + Scroll</code> hoặc chụm 2 ngón trên trackpad, hỗ trợ toàn màn hình (<code>F11</code>).</li>
+        <li><b>Đồng bộ đám mây &amp; Cộng tác E2EE:</b> Tùy chọn đồng bộ GitHub/WebDAV và phòng cộng tác thời gian thực với mã hóa AES-256-GCM phía thiết bị cho cả nội dung sổ và tệp nhị phân.</li>
         <li><b>Giao diện thông minh:</b> <b>Light</b>, <b>Sepia</b>, <b>Dark</b>, <b>Dracula</b>, <b>Monokai</b>, <b>Nord</b> với mực tự thích ứng độ tương phản.</li>
       </ul>
     </td>
@@ -234,7 +235,7 @@ npm run tauri:build
 
 | Workflow | Trigger | Nhiệm vụ |
 | :--- | :--- | :--- |
-| [`ci.yml`](.github/workflows/ci.yml) | Push / PR vào `main` | Chạy `npm run lint`, `npx vitest run`, `npm run build` và `cargo check` |
+| [`ci.yml`](.github/workflows/ci.yml) | Push / PR vào `main` | Chạy `tsc`, `oxlint`, `vitest`, `vite build`, `cargo check`/`clippy`/`test` và Playwright E2E |
 | [`pages.yml`](.github/workflows/pages.yml) | Push vào `main` | Build &amp; deploy Landing Page + Web App lên **GitHub Pages** |
 | [`release.yml`](.github/workflows/release.yml) | Push tag `v*` hoặc chạy tay | Build song song **Windows (`.exe`)**, **macOS (`.dmg`)**, **Linux (`.AppImage` / `.deb`)**, **Android (`.apk`)** và đăng lên **Releases** |
 

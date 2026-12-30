@@ -1,4 +1,15 @@
 import {
+  computeImageSignatureFromBlob,
+  renderImageBlockToOpaquePngBlob,
+  type ImageSignature,
+} from '../engine/imageRender';
+import {
+  isTauriWindowsDesktop,
+  writePngBlobToNativeWindowsClipboard,
+  writePngToBrowserClipboard,
+  type BrowserClipboardWriteResult,
+} from '../engine/osClipboard';
+import {
   INFINITE_BOTTOM_MARGIN,
   INFINITE_BOTTOM_PAD,
   INFINITE_EDGE_MARGIN,
@@ -6,7 +17,6 @@ import {
 } from '../engine/infiniteCanvas';
 import { computeBBox, computeShapeBBox } from '../engine/strokeRenderer';
 import { translate, type Language } from '../i18n/translations';
-import { getAsset } from '../storage/db';
 import type {
   ActiveTool,
   BBox,
@@ -25,6 +35,62 @@ export interface SelectionClipboard {
   imageBlocks: ImageBlock[];
   copiedAt: number;
   markerSynced: boolean;
+  customFormatSynced?: boolean;
+  osImageSig?: ImageSignature;
+}
+
+export async function syncImageBlockToOsClipboard(
+  block: ImageBlock,
+  copiedAt: number,
+  updateClipboardMeta: (
+    patch: Partial<Pick<SelectionClipboard, 'markerSynced' | 'customFormatSynced' | 'osImageSig'>>
+  ) => void,
+  options?: {
+    preRenderedPngBlob?: Blob | null;
+    browserWritePromise?: Promise<BrowserClipboardWriteResult>;
+  }
+): Promise<boolean> {
+  const marker = `inkfolio:selection:${copiedAt}`;
+  const pngBlob = options?.preRenderedPngBlob ?? (await renderImageBlockToOpaquePngBlob(block, 2));
+
+  if (pngBlob) {
+    const sig = await computeImageSignatureFromBlob(pngBlob);
+    if (sig) {
+      updateClipboardMeta({ osImageSig: sig });
+    }
+    if (isTauriWindowsDesktop()) {
+      const nativeOk = await writePngBlobToNativeWindowsClipboard(pngBlob);
+      if (nativeOk) {
+        updateClipboardMeta({ markerSynced: true, customFormatSynced: false });
+        return true;
+      }
+    }
+    const res = options?.browserWritePromise
+      ? await options.browserWritePromise
+      : await writePngToBrowserClipboard(pngBlob, marker);
+    if (res.imageSynced) {
+      updateClipboardMeta({
+        markerSynced: true,
+        customFormatSynced: res.customFormatSynced,
+      });
+      return true;
+    }
+    // Never overwrite the OS clipboard with internal marker text when an image write fails.
+    return false;
+  }
+
+  // Headless / non-DOM 0-byte pdfClip fallback where canvas rendering is unavailable
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(marker);
+      updateClipboardMeta({ markerSynced: true, customFormatSynced: false });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  return false;
 }
 
 export interface SelectionSliceState {
@@ -58,7 +124,10 @@ export function createSelectionActions(
     moveSelection: (dx: number, dy: number, recordHistory = true) => {
       const sel = get().selection;
       if (!sel) return;
+      let moved = false;
       mutateActiveNotebookPages((pages) => {
+        if (!pages.some((p) => p.id === sel.pageId)) return null;
+        moved = true;
         return pages.map((p) => {
           if (p.id !== sel.pageId) return p;
           const sSet = new Set(sel.strokeIds);
@@ -99,17 +168,19 @@ export function createSelectionActions(
         });
       }, recordHistory);
 
-      set({
-        selection: {
-          ...sel,
-          bbox: {
-            minX: sel.bbox.minX + dx,
-            minY: sel.bbox.minY + dy,
-            maxX: sel.bbox.maxX + dx,
-            maxY: sel.bbox.maxY + dy,
+      if (moved) {
+        set({
+          selection: {
+            ...sel,
+            bbox: {
+              minX: sel.bbox.minX + dx,
+              minY: sel.bbox.minY + dy,
+              maxX: sel.bbox.maxX + dx,
+              maxY: sel.bbox.maxY + dy,
+            },
           },
-        },
-      });
+        });
+      }
     },
 
     scaleSelection: (
@@ -123,6 +194,7 @@ export function createSelectionActions(
       if (!sel) return;
       let nextBBox: BBox | null = null;
       mutateActiveNotebookPages((pages) => {
+        if (!pages.some((p) => p.id === sel.pageId)) return null;
         return pages.map((p) => {
           if (p.id !== sel.pageId) return p;
           const sSet = new Set(sel.strokeIds);
@@ -180,7 +252,7 @@ export function createSelectionActions(
           );
 
           const updatedPage = { ...p, strokes, textBlocks, imageBlocks };
-          nextBBox = computeUnionBBox(updatedPage, sel.strokeIds, sel.textIds, sel.imageIds);
+          nextBBox = computeUnionBBox(updatedPage, sSet, tSet, iSet);
           return updatedPage;
         });
       }, recordHistory);
@@ -231,17 +303,21 @@ export function createSelectionActions(
     duplicateSelection: () => {
       const sel = get().selection;
       if (!sel) return;
+      const sSet = new Set(sel.strokeIds);
+      const tSet = new Set(sel.textIds);
+      const iSet = new Set(sel.imageIds);
       const newStrokeIds: string[] = [];
       const newTextIds: string[] = [];
       const newImageIds: string[] = [];
       let newBBox: BBox | null = null;
       const offset = 24;
 
-      mutateActiveNotebookPages((pages) =>
-        pages.map((p) => {
+      mutateActiveNotebookPages((pages) => {
+        if (!pages.some((p) => p.id === sel.pageId)) return null;
+        return pages.map((p) => {
           if (p.id !== sel.pageId) return p;
           const dupStrokes: Stroke[] = p.strokes
-            .filter((s) => sel.strokeIds.includes(s.id))
+            .filter((s) => sSet.has(s.id))
             .map((s) => {
               const id = `stroke-${crypto.randomUUID()}`;
               newStrokeIds.push(id);
@@ -267,7 +343,7 @@ export function createSelectionActions(
             });
 
           const dupTexts: TextBlock[] = p.textBlocks
-            .filter((tb) => sel.textIds.includes(tb.id))
+            .filter((tb) => tSet.has(tb.id))
             .map((tb) => {
               const id = `txt-${crypto.randomUUID()}`;
               newTextIds.push(id);
@@ -275,7 +351,7 @@ export function createSelectionActions(
             });
 
           const dupImages: ImageBlock[] = p.imageBlocks
-            .filter((ib) => sel.imageIds.includes(ib.id))
+            .filter((ib) => iSet.has(ib.id))
             .map((ib) => {
               const id = `ib-${crypto.randomUUID()}`;
               newImageIds.push(id);
@@ -290,8 +366,8 @@ export function createSelectionActions(
           };
           newBBox = computeUnionBBox(updatedPage, newStrokeIds, newTextIds, newImageIds);
           return updatedPage;
-        })
-      );
+        });
+      });
 
       if (
         newBBox &&
@@ -336,27 +412,47 @@ export function createSelectionActions(
       const nb = get().notebooks.find((n) => n.id === get().activeNotebookId);
       const page = nb?.pages.find((p) => p.id === sel.pageId);
       if (!page) return;
-      const strokes = structuredClone(page.strokes.filter((s) => sel.strokeIds.includes(s.id)));
-      const textBlocks = structuredClone(page.textBlocks.filter((t) => sel.textIds.includes(t.id)));
-      const imageBlocks = structuredClone(
-        page.imageBlocks.filter((ib) => sel.imageIds.includes(ib.id))
-      );
+      const sSet = new Set(sel.strokeIds);
+      const tSet = new Set(sel.textIds);
+      const iSet = new Set(sel.imageIds);
+      const strokes = structuredClone(page.strokes.filter((s) => sSet.has(s.id)));
+      const textBlocks = structuredClone(page.textBlocks.filter((t) => tSet.has(t.id)));
+      const imageBlocks = structuredClone(page.imageBlocks.filter((ib) => iSet.has(ib.id)));
       const copiedAt = Date.now();
-      set({ clipboard: { strokes, textBlocks, imageBlocks, copiedAt, markerSynced: false } });
+      set({
+        clipboard: {
+          strokes,
+          textBlocks,
+          imageBlocks,
+          copiedAt,
+          markerSynced: false,
+          customFormatSynced: false,
+        },
+      });
 
-      if (
-        strokes.length + textBlocks.length > 0 &&
+      const updateMeta = (
+        patch: Partial<
+          Pick<SelectionClipboard, 'markerSynced' | 'customFormatSynced' | 'osImageSig'>
+        >
+      ) => {
+        set((s) =>
+          s.clipboard && s.clipboard.copiedAt === copiedAt
+            ? { clipboard: { ...s.clipboard, ...patch } }
+            : s
+        );
+      };
+
+      if (strokes.length === 0 && textBlocks.length === 0 && imageBlocks.length === 1) {
+        void syncImageBlockToOsClipboard(imageBlocks[0], copiedAt, updateMeta);
+      } else if (
+        strokes.length + textBlocks.length + imageBlocks.length > 0 &&
         typeof navigator !== 'undefined' &&
         navigator.clipboard?.writeText
       ) {
         void navigator.clipboard
           .writeText(`inkfolio:selection:${copiedAt}`)
           .then(() => {
-            set((s) =>
-              s.clipboard && s.clipboard.copiedAt === copiedAt
-                ? { clipboard: { ...s.clipboard, markerSynced: true } }
-                : s
-            );
+            updateMeta({ markerSynced: true, customFormatSynced: false });
           })
           .catch(() => {});
       }
@@ -399,8 +495,9 @@ export function createSelectionActions(
       const dx = anchor && Number.isFinite(srcMinX) ? Math.max(-srcMinX, anchor.x - srcMinX) : 28;
       const dy = anchor && Number.isFinite(srcMinY) ? Math.max(-srcMinY, anchor.y - srcMinY) : 28;
 
-      mutateActiveNotebookPages((pages) =>
-        pages.map((p) => {
+      mutateActiveNotebookPages((pages) => {
+        if (!pages.some((p) => p.id === pageId)) return null;
+        return pages.map((p) => {
           if (p.id !== pageId) return p;
           const pastedStrokes = clip.strokes.map((s) => {
             const id = `stroke-${crypto.randomUUID()}`;
@@ -443,8 +540,8 @@ export function createSelectionActions(
           };
           newBBox = computeUnionBBox(updated, newStrokeIds, newTextIds, newImageIds);
           return updated;
-        })
-      );
+        });
+      });
 
       if (newBBox) {
         set({
@@ -473,6 +570,28 @@ export function createSelectionActions(
           );
         }
       }
+    },
+
+    selectTextBlock: (pageId: string, textId: string) => {
+      const nb = get().notebooks.find((n) => n.id === get().activeNotebookId);
+      const page = nb?.pages.find((p) => p.id === pageId);
+      const tb = page?.textBlocks.find((item) => item.id === textId);
+      if (!tb) return;
+      set({
+        activePageId: pageId,
+        selection: {
+          pageId,
+          strokeIds: [],
+          textIds: [tb.id],
+          imageIds: [],
+          bbox: {
+            minX: tb.x,
+            minY: tb.y,
+            maxX: tb.x + tb.width,
+            maxY: tb.y + tb.height,
+          },
+        },
+      });
     },
 
     selectImageBlock: (pageId: string, imageId: string) => {
@@ -511,24 +630,17 @@ export function createSelectionActions(
           imageBlocks: [cloned],
           copiedAt,
           markerSynced: false,
+          customFormatSynced: false,
         },
       });
 
-      if (
-        typeof navigator !== 'undefined' &&
-        navigator.clipboard?.write &&
-        typeof ClipboardItem !== 'undefined'
-      ) {
-        try {
-          const asset = await getAsset(img.assetId);
-          if (asset?.blob && asset.blob.type.startsWith('image/')) {
-            const mime = asset.blob.type === 'image/png' ? 'image/png' : asset.blob.type;
-            await navigator.clipboard.write([new ClipboardItem({ [mime]: asset.blob })]);
-          }
-        } catch {
-          // Fallback silently when OS clipboard image write is restricted
-        }
-      }
+      await syncImageBlockToOsClipboard(cloned, copiedAt, (patch) => {
+        set((s) =>
+          s.clipboard && s.clipboard.copiedAt === copiedAt
+            ? { clipboard: { ...s.clipboard, ...patch } }
+            : s
+        );
+      });
       get().showToast(translate(get().language, 'toast.imageCopied'));
     },
   };

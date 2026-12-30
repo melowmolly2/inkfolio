@@ -45,12 +45,15 @@ export function computeCanvasTileRect(
   opts?: { threshold?: number; margin?: number; snap?: number }
 ): CanvasTileRect {
   const threshold = opts?.threshold ?? 2400;
-  const margin = opts?.margin ?? 256;
-  const snap = Math.max(1, opts?.snap ?? 128);
   const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+  const margin = opts?.margin ?? (safeZoom > 2 ? Math.max(48, Math.round(256 / safeZoom)) : 256);
+  const snap = Math.max(1, opts?.snap ?? (safeZoom > 2 ? Math.max(32, Math.round(128 / safeZoom)) : 128));
+  const needsTiling =
+    Math.max(pageWidth, pageHeight) > threshold ||
+    (safeZoom > 2 && Math.max(pageWidth, pageHeight) * safeZoom > threshold);
 
   if (
-    Math.max(pageWidth, pageHeight) <= threshold ||
+    !needsTiling ||
     viewportWidth <= 0 ||
     viewportHeight <= 0 ||
     !Number.isFinite(viewportLeft) ||
@@ -126,6 +129,9 @@ export function computePageContentBounds(page: Page): BBox | null {
   }
   for (const ib of page.imageBlocks) {
     include(ib.x, ib.y, ib.x + ib.width, ib.y + ib.height);
+  }
+  for (const tb of page.tapeBlocks ?? []) {
+    include(tb.x, tb.y, tb.x + tb.width, tb.y + tb.height);
   }
 
   if (!Number.isFinite(minX)) return null;

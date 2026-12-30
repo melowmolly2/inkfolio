@@ -114,7 +114,15 @@ function estimateChunkHeight(chunk: MdChunk): number {
  */
 export function importMarkdownString(mdText: string, fileName = 'note.md'): Notebook {
   const chunks = splitMarkdownChunks(mdText);
-  const headingLine = mdText.match(/^#\s+(.+)$/m)?.[1]?.trim();
+  let headingLine: string | undefined;
+  for (const chunk of chunks) {
+    if (chunk.isCode) continue;
+    const match = chunk.content.match(/^#\s+(.+)$/m);
+    if (match?.[1]?.trim()) {
+      headingLine = match[1].trim();
+      break;
+    }
+  }
   const title = headingLine || fileName.replace(/\.(md|markdown)$/i, '') || 'Ghi chú Markdown';
 
   const pageW = PAGE_DIMENSIONS.a4.width;

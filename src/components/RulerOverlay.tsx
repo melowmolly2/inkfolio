@@ -141,7 +141,7 @@ export function RulerOverlay({ zoom, pageWidth, pageHeight }: Props) {
     }
   };
 
-  const ticks = Math.floor(ruler.length / 10);
+  const ticks = Math.max(1, Math.floor(ruler.length / 10));
 
   return (
     <div

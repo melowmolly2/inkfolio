@@ -32,11 +32,11 @@ function normalizeSvgColor(raw: string | undefined, fallback = '#18181b'): strin
         .padStart(2, '0');
     return `#${hex(rgbMatch[1])}${hex(rgbMatch[2])}${hex(rgbMatch[3])}`;
   }
-  return NAMED_COLORS[trimmed] ?? fallback;
+  return Object.hasOwn(NAMED_COLORS, trimmed) ? NAMED_COLORS[trimmed] : fallback;
 }
 
 function parseAttributes(attrText: string): Record<string, string> {
-  const attrs: Record<string, string> = {};
+  const attrs: Record<string, string> = Object.create(null) as Record<string, string>;
   const re = /([a-zA-Z_:][a-zA-Z0-9_.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(attrText)) !== null) {
@@ -265,7 +265,7 @@ function sampleSvgPath(d: string): { x: number; y: number }[][] {
 
 interface RawSvgStroke {
   points?: { x: number; y: number }[];
-  ellipse?: { cx: number; cy: number; rx: number; ry: number };
+  ellipse?: { cx: number; cy: number; rx: number; ry: number; rotation?: number };
   rect?: { x: number; y: number; w: number; h: number };
   color: string;
   size: number;
@@ -295,13 +295,22 @@ function parseFiniteFloat(raw: string | undefined, fallback: number): number {
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
+function parseRootLength(raw: string | undefined): number {
+  if (!raw) return 0;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.endsWith('%')) return 0;
+  const parsed = Number.parseFloat(trimmed);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
 /**
  * Import a standard vector `.svg` file into editable InkFolio strokes and text blocks.
  */
 export function importSvgString(svgText: string, fileName = 'vector.svg'): Notebook {
   const cleaned = svgText
     .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/<(defs|clipPath|mask|style)[\s\S]*?<\/\1>/gi, '');
+    .replace(/<(?:defs|clipPath|mask|style)\b[^>]*\/>/gi, '')
+    .replace(/<(defs|clipPath|mask|style)\b[^>]*>[\s\S]*?<\/\1>/gi, '');
 
   const svgTagMatch = /<svg\b([^>]*)>/i.exec(cleaned);
   if (!svgTagMatch) {
@@ -320,8 +329,8 @@ export function importSvgString(svgText: string, fileName = 'vector.svg'): Noteb
       [vbMinX, vbMinY, vbW, vbH] = nums;
     }
   }
-  if (vbW <= 0) vbW = Number.parseFloat(rootAttrs.width ?? '0') || 0;
-  if (vbH <= 0) vbH = Number.parseFloat(rootAttrs.height ?? '0') || 0;
+  if (vbW <= 0) vbW = parseRootLength(rootAttrs.width);
+  if (vbH <= 0) vbH = parseRootLength(rootAttrs.height);
 
   const rawStrokes: RawSvgStroke[] = [];
   const rawTexts: RawSvgText[] = [];
@@ -409,8 +418,8 @@ export function importSvgString(svgText: string, fileName = 'vector.svg'): Noteb
       } else if (tag === 'line') {
         rawStrokes.push({
           points: [
-            applyPt(Number.parseFloat(attrs.x1 ?? '0') || 0, Number.parseFloat(attrs.y1 ?? '0') || 0),
-            applyPt(Number.parseFloat(attrs.x2 ?? '0') || 0, Number.parseFloat(attrs.y2 ?? '0') || 0),
+            applyPt(parseFiniteFloat(attrs.x1, 0), parseFiniteFloat(attrs.y1, 0)),
+            applyPt(parseFiniteFloat(attrs.x2, 0), parseFiniteFloat(attrs.y2, 0)),
           ],
           color: resolvedColor,
           size: Math.max(1.2, frame.strokeWidth),
@@ -432,12 +441,17 @@ export function importSvgString(svgText: string, fileName = 'vector.svg'): Noteb
         });
       } else if (tag === 'ellipse') {
         const center = applyPt(parseFiniteFloat(attrs.cx, 0), parseFiniteFloat(attrs.cy, 0));
+        const dot = t.a * t.c + t.b * t.d;
+        const isNonSkewed =
+          scaleX > 1e-6 && scaleY > 1e-6 && Math.abs(dot) <= 1e-3 * scaleX * scaleY;
+        const rot = isNonSkewed ? Math.atan2(t.b, t.a) : 0;
         rawStrokes.push({
           ellipse: {
             cx: center.x,
             cy: center.y,
             rx: Math.abs(parseFiniteFloat(attrs.rx, 10) * scaleX),
             ry: Math.abs(parseFiniteFloat(attrs.ry, 10) * scaleY),
+            ...(Math.abs(rot) > 1e-6 ? { rotation: rot } : {}),
           },
           color: resolvedColor,
           size: Math.max(1.2, frame.strokeWidth),
@@ -492,14 +506,15 @@ export function importSvgString(svgText: string, fileName = 'vector.svg'): Noteb
         ).trim();
         if (textBody) {
           const pt = applyPt(
-            Number.parseFloat(attrs.x ?? '20') || 20,
-            Number.parseFloat(attrs.y ?? '40') || 40
+            parseFiniteFloat(attrs.x, 20),
+            parseFiniteFloat(attrs.y, 40)
           );
+          const rawFontSize = parseFiniteFloat(attrs['font-size'], 15);
           rawTexts.push({
             x: pt.x,
             y: pt.y,
             text: textBody,
-            fontSize: Number.parseFloat(attrs['font-size'] ?? '15') || 15,
+            fontSize: rawFontSize > 0 ? rawFontSize : 15,
             color: normalizeSvgColor(attrs.fill ?? frame.fill, '#18181b') || '#18181b',
           });
         }
@@ -526,10 +541,17 @@ export function importSvgString(svgText: string, fileName = 'vector.svg'): Noteb
           if (p.y > maxY) maxY = p.y;
         }
       } else if (rs.ellipse) {
-        minX = Math.min(minX, rs.ellipse.cx - rs.ellipse.rx);
-        minY = Math.min(minY, rs.ellipse.cy - rs.ellipse.ry);
-        maxX = Math.max(maxX, rs.ellipse.cx + rs.ellipse.rx);
-        maxY = Math.max(maxY, rs.ellipse.cy + rs.ellipse.ry);
+        const rot = rs.ellipse.rotation ?? 0;
+        const ex = rot
+          ? Math.hypot(rs.ellipse.rx * Math.cos(rot), rs.ellipse.ry * Math.sin(rot))
+          : rs.ellipse.rx;
+        const ey = rot
+          ? Math.hypot(rs.ellipse.rx * Math.sin(rot), rs.ellipse.ry * Math.cos(rot))
+          : rs.ellipse.ry;
+        minX = Math.min(minX, rs.ellipse.cx - ex);
+        minY = Math.min(minY, rs.ellipse.cy - ey);
+        maxX = Math.max(maxX, rs.ellipse.cx + ex);
+        maxY = Math.max(maxY, rs.ellipse.cy + ey);
       } else if (rs.rect) {
         minX = Math.min(minX, rs.rect.x);
         minY = Math.min(minY, rs.rect.y);
@@ -566,6 +588,7 @@ export function importSvgString(svgText: string, fileName = 'vector.svg'): Noteb
         cy: rs.ellipse.cy * scale + offsetY,
         rx: Math.max(2, rs.ellipse.rx * scale),
         ry: Math.max(2, rs.ellipse.ry * scale),
+        ...(rs.ellipse.rotation ? { rotation: rs.ellipse.rotation } : {}),
       };
       strokes.push({
         id: `svg-${crypto.randomUUID()}`,

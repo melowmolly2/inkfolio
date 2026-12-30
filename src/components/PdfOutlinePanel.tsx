@@ -72,19 +72,21 @@ function OutlineTree({
 
 export function PdfOutlinePanel() {
   const { t } = useT();
-  const { pdfOutlineOpen, setPdfOutlineOpen, activeNb, setActivePage } = useAppStore(
+  const { pdfOutlineOpen, setPdfOutlineOpen, activeNb, activePageId, setActivePage } = useAppStore(
     useShallow((s) => ({
       pdfOutlineOpen: s.pdfOutlineOpen,
       setPdfOutlineOpen: s.setPdfOutlineOpen,
       activeNb: s.notebooks.find((n) => n.id === s.activeNotebookId) ?? null,
+      activePageId: s.activePageId,
       setActivePage: s.setActivePage,
     }))
   );
 
-  const primaryPdfAssetId = useMemo(
-    () => activeNb?.pages.find((p) => p.pdfAssetId)?.pdfAssetId ?? null,
-    [activeNb]
-  );
+  const primaryPdfAssetId = useMemo(() => {
+    const activePage = activeNb?.pages.find((p) => p.id === activePageId);
+    if (activePage?.pdfAssetId) return activePage.pdfAssetId;
+    return activeNb?.pages.find((p) => p.pdfAssetId)?.pdfAssetId ?? null;
+  }, [activeNb, activePageId]);
 
   const [tab, setTab] = useState<'outline' | 'search'>('outline');
   const [outlineState, setOutlineState] = useState<{
@@ -108,6 +110,11 @@ export function PdfOutlinePanel() {
         if (!cancelled) {
           setOutlineState({ assetId: primaryPdfAssetId, nodes });
         }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setOutlineState({ assetId: primaryPdfAssetId, nodes: [] });
+        }
       });
     return () => {
       cancelled = true;
@@ -117,12 +124,18 @@ export function PdfOutlinePanel() {
   useEffect(() => {
     if (!pdfOutlineOpen || !primaryPdfAssetId || tab !== 'search') return;
     let cancelled = false;
-    void import('../engine/pdfImport').then(async (m) => {
-      const map = await m.extractPdfAllPagesText(primaryPdfAssetId);
-      if (!cancelled) {
-        setTextState({ assetId: primaryPdfAssetId, map, searchFn: m.searchPdfText });
-      }
-    });
+    void import('../engine/pdfImport')
+      .then(async (m) => {
+        const map = await m.extractPdfAllPagesText(primaryPdfAssetId);
+        if (!cancelled) {
+          setTextState({ assetId: primaryPdfAssetId, map, searchFn: m.searchPdfText });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setTextState({ assetId: primaryPdfAssetId, map: new Map(), searchFn: null });
+        }
+      });
     return () => {
       cancelled = true;
     };
@@ -202,7 +215,12 @@ export function PdfOutlinePanel() {
           ) : outline.length === 0 ? (
             <p className="py-6 text-center text-xs text-zinc-400">{t('pdf.outlineEmpty')}</p>
           ) : (
-            <OutlineTree nodes={outline} depth={0} onJumpToPdfPage={jumpToPdfPage} />
+            <OutlineTree
+              key={primaryPdfAssetId}
+              nodes={outline}
+              depth={0}
+              onJumpToPdfPage={jumpToPdfPage}
+            />
           )}
         </div>
       ) : (

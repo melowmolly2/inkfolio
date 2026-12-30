@@ -124,9 +124,18 @@ export function ColorPickerPopover({
 }) {
   const { t } = useT();
   const rootRef = useRef<HTMLDivElement>(null);
+  const lastColorRef = useRef<string>(normalizeHex(color) ?? color);
   const [hsl, setHsl] = useState<[number, number, number]>(() => hexToHsl(color));
   const [hexDraft, setHexDraft] = useState<string>(() => normalizeHex(color) ?? color);
   const [recentColors, setRecentColors] = useState<string[]>(() => loadRecentColors());
+
+  useEffect(() => {
+    const norm = normalizeHex(color) ?? color;
+    if (norm.toLowerCase() === lastColorRef.current.toLowerCase()) return;
+    lastColorRef.current = norm;
+    setHsl(hexToHsl(norm));
+    setHexDraft(norm);
+  }, [color]);
 
   useEffect(() => {
     const onPointerDown = (e: PointerEvent) => {
@@ -156,6 +165,7 @@ export function ColorPickerPopover({
   const commitColor = (hex: string, recordRecent = true) => {
     const norm = normalizeHex(hex);
     if (!norm) return;
+    lastColorRef.current = norm;
     setHsl(hexToHsl(norm));
     setHexDraft(norm);
     onSelect(norm);
@@ -172,6 +182,7 @@ export function ColorPickerPopover({
 
   const handleSliderCommit = () => {
     const nextHex = hslToHex(hsl[0], hsl[1], hsl[2]);
+    lastColorRef.current = nextHex;
     onSelect(nextHex);
     setRecentColors(saveRecentColor(nextHex));
   };
@@ -205,6 +216,7 @@ export function ColorPickerPopover({
               setHexDraft(val);
               const norm = normalizeHex(val);
               if (norm) {
+                lastColorRef.current = norm;
                 setHsl(hexToHsl(norm));
                 onSelect(norm);
               }
@@ -304,15 +316,15 @@ export function ColorPickerPopover({
           <span className="w-3">L</span>
           <input
             type="range"
-            min={12}
-            max={88}
+            min={0}
+            max={100}
             value={hsl[2]}
             onChange={(e) => handleSliderChange([hsl[0], hsl[1], Number(e.target.value)])}
             onPointerUp={handleSliderCommit}
             onKeyUp={handleSliderCommit}
             className="h-2 flex-1 cursor-pointer appearance-none rounded-full"
             style={{
-              background: `linear-gradient(to right, ${hslToHex(hsl[0], hsl[1], 12)}, ${hslToHex(hsl[0], hsl[1], 50)}, ${hslToHex(hsl[0], hsl[1], 88)})`,
+              background: `linear-gradient(to right, ${hslToHex(hsl[0], hsl[1], 0)}, ${hslToHex(hsl[0], hsl[1], 50)}, ${hslToHex(hsl[0], hsl[1], 100)})`,
             }}
           />
         </label>

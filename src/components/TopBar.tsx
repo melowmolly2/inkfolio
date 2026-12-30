@@ -11,6 +11,7 @@ import {
   DotsThree,
   Export,
   Eye,
+  Feather,
   FolderSimple,
   Globe,
   ListBullets,
@@ -35,6 +36,7 @@ import {
   X,
 } from '@phosphor-icons/react';
 import { APP_THEMES, getTheme } from '../engine/themes';
+import { stepZoom } from '../engine/zoom';
 import { LANGUAGE_OPTIONS, getLocaleCode, useT, type TranslationKey } from '../i18n';
 import { getAsset, saveAsset } from '../storage/db';
 import { useAppStore } from '../store/useAppStore';
@@ -82,6 +84,8 @@ export function TopBar({
     toggleColorblindSafePalette,
     alwaysOnTop,
     toggleAlwaysOnTop,
+    zenMode,
+    toggleZenMode,
     addAudioRecording,
     deleteAudioRecording,
     setAudioPlaybackTime,
@@ -134,6 +138,8 @@ export function TopBar({
         toggleColorblindSafePalette: s.toggleColorblindSafePalette,
         alwaysOnTop: s.alwaysOnTop,
         toggleAlwaysOnTop: s.toggleAlwaysOnTop,
+        zenMode: s.zenMode,
+        toggleZenMode: s.toggleZenMode,
         addAudioRecording: s.addAudioRecording,
         deleteAudioRecording: s.deleteAudioRecording,
         setAudioPlaybackTime: s.setAudioPlaybackTime,
@@ -172,6 +178,7 @@ export function TopBar({
   const audioUrlRef = useRef<string | null>(null);
   const mountedRef = useRef(true);
   const playReqIdRef = useRef(0);
+  const startingRecordingRef = useRef(false);
 
   useEffect(() => {
     if (!audioMenuOpen) return;
@@ -188,6 +195,7 @@ export function TopBar({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      startingRecordingRef.current = false;
       if (recordTimerRef.current !== null) window.clearInterval(recordTimerRef.current);
       if (mediaRecorderRef.current) {
         const rec = mediaRecorderRef.current;
@@ -215,14 +223,15 @@ export function TopBar({
   }, [setAudioPlaybackTime]);
 
   const startRecording = async () => {
-    if (!activePageId) return;
+    if (!activePageId || startingRecordingRef.current || mediaRecorderRef.current) return;
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
       showToast(t('topbar.audioUnsupported'));
       return;
     }
+    startingRecordingRef.current = true;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      if (!mountedRef.current) {
+      if (!mountedRef.current || !startingRecordingRef.current) {
         stream.getTracks().forEach((tr) => tr.stop());
         return;
       }
@@ -237,6 +246,7 @@ export function TopBar({
       const startedAt = Date.now();
       recordStartedAtRef.current = startedAt;
       const targetPageId = activePageId;
+      const targetNotebookId = activeNbId ?? undefined;
       recorder.ondataavailable = (ev) => {
         if (ev.data && ev.data.size > 0) recordChunksRef.current.push(ev.data);
       };
@@ -259,20 +269,29 @@ export function TopBar({
           createdAt: startedAt,
         })
           .then(() => {
-            addAudioRecording(targetPageId, {
-              id: `rec-${crypto.randomUUID()}`,
-              assetId,
-              name: label,
-              startedAt,
-              durationMs,
-            });
+            addAudioRecording(
+              targetPageId,
+              {
+                id: `rec-${crypto.randomUUID()}`,
+                assetId,
+                name: label,
+                startedAt,
+                durationMs,
+              },
+              targetNotebookId
+            );
           })
           .catch(() => {
             showToast(t('topbar.audioMicError'));
           });
       };
+      if (recordTimerRef.current !== null) {
+        window.clearInterval(recordTimerRef.current);
+        recordTimerRef.current = null;
+      }
       mediaRecorderRef.current = recorder;
       recorder.start();
+      startingRecordingRef.current = false;
       setIsRecording(true);
       setRecordingSeconds(0);
       recordTimerRef.current = window.setInterval(() => {
@@ -280,11 +299,13 @@ export function TopBar({
       }, 1000);
       showToast(t('topbar.audioRecordingStarted'));
     } catch {
+      startingRecordingRef.current = false;
       if (mountedRef.current) showToast(t('topbar.audioMicError'));
     }
   };
 
   const stopRecording = () => {
+    startingRecordingRef.current = false;
     if (recordTimerRef.current !== null) {
       window.clearInterval(recordTimerRef.current);
       recordTimerRef.current = null;
@@ -471,6 +492,13 @@ export function TopBar({
   const [titleDraft, setTitleDraft] = useState('');
   const [addingTag, setAddingTag] = useState(false);
   const [tagDraft, setTagDraft] = useState('');
+  const [prevActiveNbId, setPrevActiveNbId] = useState(activeNbId);
+  if (activeNbId !== prevActiveNbId) {
+    setPrevActiveNbId(activeNbId);
+    setEditingTitle(false);
+    setAddingTag(false);
+    setTagDraft('');
+  }
 
   const commitTitle = () => {
     if (activeNbId && titleDraft.trim()) {
@@ -665,7 +693,7 @@ export function TopBar({
         <div className="hidden sm:flex items-center rounded-lg border border-zinc-200 bg-zinc-50/70 px-1 dark:border-zinc-800 dark:bg-zinc-800/50">
           <button
             type="button"
-            onClick={() => setZoom(zoom - 0.1)}
+            onClick={() => setZoom(stepZoom(zoom, -1))}
             title={t('topbar.zoomOut')}
             className="flex h-7 w-7 items-center justify-center rounded text-zinc-600 hover:text-zinc-900 dark:text-zinc-300"
           >
@@ -681,7 +709,7 @@ export function TopBar({
           </button>
           <button
             type="button"
-            onClick={() => setZoom(zoom + 0.1)}
+            onClick={() => setZoom(stepZoom(zoom, 1))}
             title={t('topbar.zoomIn')}
             className="flex h-7 w-7 items-center justify-center rounded text-zinc-600 hover:text-zinc-900 dark:text-zinc-300"
           >
@@ -794,8 +822,16 @@ export function TopBar({
                         <button
                           type="button"
                           onClick={() => {
-                            if (playing && audioElRef.current) {
-                              audioElRef.current.pause();
+                            if (playing) {
+                              playReqIdRef.current++;
+                              if (audioElRef.current) {
+                                audioElRef.current.pause();
+                                audioElRef.current = null;
+                              }
+                              if (audioUrlRef.current) {
+                                URL.revokeObjectURL(audioUrlRef.current);
+                                audioUrlRef.current = null;
+                              }
                               setPlayingRecId(null);
                               setAudioPlaybackTime(null);
                             }
@@ -826,6 +862,20 @@ export function TopBar({
           }`}
         >
           <PushPin size={16} weight={alwaysOnTop ? 'fill' : 'regular'} />
+        </button>
+
+        <button
+          type="button"
+          data-testid="topbar-zen-btn"
+          onClick={toggleZenMode}
+          title={t('topbar.zenMode')}
+          className={`hidden lg:flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
+            zenMode
+              ? 'bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
+              : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800'
+          }`}
+        >
+          <Feather size={16} />
         </button>
 
         <button
@@ -1150,6 +1200,18 @@ export function TopBar({
               >
                 <PushPin size={15} weight={alwaysOnTop ? 'fill' : 'regular'} />
                 <span>{alwaysOnTop ? t('topbar.unpinWindow') : t('topbar.pinWindow')}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  toggleZenMode();
+                }}
+                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              >
+                <Feather size={15} />
+                <span>{t('topbar.zenMode')}</span>
               </button>
 
               <button

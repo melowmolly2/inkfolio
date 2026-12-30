@@ -212,7 +212,9 @@ export function parseBinaryPlist(data: Uint8Array): PlistValue {
       }
       case 0x80: {
         const byteCount = low + 1;
-        result = { __uid: readUIntBE(data, pos + 1, byteCount) };
+        if (byteCount <= 8 && pos + 1 + byteCount <= offsetTableOffset) {
+          result = { __uid: readUIntBE(data, pos + 1, byteCount) };
+        }
         break;
       }
       case 0xa0:
@@ -240,8 +242,15 @@ export function parseBinaryPlist(data: Uint8Array): PlistValue {
           const vPos = valsBase + i * objectRefSize;
           if (vPos + objectRefSize > offsetTableOffset) break;
           const kObj = parseObject(readUIntBE(data, kPos, objectRefSize), depth + 1);
-          const key = typeof kObj === 'string' ? kObj : String(kObj ?? '');
           const val = parseObject(readUIntBE(data, vPos, objectRefSize), depth + 1);
+          if (
+            typeof kObj !== 'string' &&
+            typeof kObj !== 'number' &&
+            typeof kObj !== 'boolean'
+          ) {
+            continue;
+          }
+          const key = typeof kObj === 'string' ? kObj : String(kObj);
           if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
           dict[key] = val;
         }

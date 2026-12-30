@@ -1,7 +1,11 @@
 import type { Notebook } from '../types/note';
 import {
+  decryptBytesWithPassphrase,
   decryptJsonWithPassphrase,
+  deriveEncryptedAssetKey,
+  encryptBytesWithPassphrase,
   encryptJsonWithPassphrase,
+  isEncryptedBinaryAsset,
   isEncryptedEnvelope,
 } from './e2ee';
 import {
@@ -34,6 +38,7 @@ export interface WebDavConfig {
   rememberPassword: boolean;
   e2eePassphrase?: string;
   rememberE2eePassphrase?: boolean;
+  e2eeEnabled?: boolean;
   autoSync: boolean;
   autoSyncIntervalMin?: number;
 }
@@ -65,8 +70,10 @@ interface WebDavNotebookSyncState {
   etag?: string;
   contentHash?: string;
   pageHashes?: Record<string, string>;
+  pageOrder?: string[];
   metaHash?: string;
   fileName?: string;
+  encrypted?: boolean;
 }
 
 function makeWebDavScopeKey(config: WebDavConfig): string {
@@ -129,6 +136,7 @@ const DEFAULT_WEBDAV_CONFIG: WebDavConfig = {
   username: '',
   password: '',
   rememberPassword: false,
+  e2eeEnabled: false,
   autoSync: false,
   autoSyncIntervalMin: 5,
 };
@@ -144,17 +152,19 @@ export function loadWebDavConfig(): WebDavConfig {
     const raw = localStorage.getItem(WEBDAV_CONFIG_STORAGE_KEY);
     if (!raw) return { ...DEFAULT_WEBDAV_CONFIG };
     const parsed = JSON.parse(raw) as Partial<WebDavConfig>;
+    const rememberedPassphrase =
+      parsed.rememberE2eePassphrase && typeof parsed.e2eePassphrase === 'string'
+        ? parsed.e2eePassphrase
+        : '';
     return {
       serverUrl: typeof parsed.serverUrl === 'string' ? parsed.serverUrl : '',
       remotePath: typeof parsed.remotePath === 'string' && parsed.remotePath.trim() ? parsed.remotePath : '/InkFolio',
       username: typeof parsed.username === 'string' ? parsed.username : '',
       password: parsed.rememberPassword && typeof parsed.password === 'string' ? parsed.password : '',
       rememberPassword: Boolean(parsed.rememberPassword),
-      e2eePassphrase:
-        parsed.rememberE2eePassphrase && typeof parsed.e2eePassphrase === 'string'
-          ? parsed.e2eePassphrase
-          : '',
+      e2eePassphrase: rememberedPassphrase,
       rememberE2eePassphrase: Boolean(parsed.rememberE2eePassphrase),
+      e2eeEnabled: Boolean(parsed.e2eeEnabled || rememberedPassphrase.trim()),
       autoSync: Boolean(parsed.autoSync),
       autoSyncIntervalMin: clampAutoSyncInterval(parsed.autoSyncIntervalMin),
     };
@@ -170,6 +180,7 @@ export function saveWebDavConfig(config: WebDavConfig): void {
       ...config,
       password: config.rememberPassword ? config.password : '',
       e2eePassphrase: config.rememberE2eePassphrase ? (config.e2eePassphrase ?? '') : '',
+      e2eeEnabled: Boolean(config.e2eePassphrase?.trim()) || Boolean(config.e2eeEnabled),
       autoSyncIntervalMin: clampAutoSyncInterval(config.autoSyncIntervalMin),
     };
     localStorage.setItem(WEBDAV_CONFIG_STORAGE_KEY, JSON.stringify(toPersist));
@@ -321,7 +332,7 @@ export async function ensureWebDavDirectory(
       headers: makeHeaders(config),
     });
     // 201 Created, 405 Method Not Allowed (already exists), 301/302/409 (already exists on some servers)
-    if (!res.ok && res.status !== 405 && res.status !== 301 && res.status !== 409) {
+    if (!res.ok && res.status !== 405 && res.status !== 301 && res.status !== 302 && res.status !== 409) {
       throw new Error(`WebDAV MKCOL thất bại (${res.status} ${res.statusText})`);
     }
   }
@@ -336,22 +347,30 @@ export async function testWebDavConnection(
     return { ok: false, status: 0, message: 'Chưa nhập địa chỉ máy chủ WebDAV' };
   }
   const url = `${base}/`;
-  const res = await fetchImpl(url, {
-    method: 'PROPFIND',
-    headers: makeHeaders(config, {
-      Depth: '0',
-      'Content-Type': 'application/xml; charset=utf-8',
-    }),
-    body: PROPFIND_BODY,
-  });
+  try {
+    const res = await fetchImpl(url, {
+      method: 'PROPFIND',
+      headers: makeHeaders(config, {
+        Depth: '0',
+        'Content-Type': 'application/xml; charset=utf-8',
+      }),
+      body: PROPFIND_BODY,
+    });
 
-  if (res.status === 207 || res.ok) {
-    return { ok: true, status: res.status, message: 'Kết nối WebDAV thành công' };
+    if (res.status === 207 || res.ok) {
+      return { ok: true, status: res.status, message: 'Kết nối WebDAV thành công' };
+    }
+    if (res.status === 401 || res.status === 403) {
+      return { ok: false, status: res.status, message: 'Sai tên đăng nhập hoặc mật khẩu ứng dụng' };
+    }
+    return { ok: false, status: res.status, message: `Máy chủ trả về HTTP ${res.status}` };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      message: err instanceof Error ? err.message : 'Không thể kết nối máy chủ WebDAV',
+    };
   }
-  if (res.status === 401 || res.status === 403) {
-    return { ok: false, status: res.status, message: 'Sai tên đăng nhập hoặc mật khẩu ứng dụng' };
-  }
-  return { ok: false, status: res.status, message: `Máy chủ trả về HTTP ${res.status}` };
 }
 
 function ensureTrailingSlash(url: string): string {
@@ -403,7 +422,7 @@ async function ensureWebDavAssetsDirectory(
     method: 'MKCOL',
     headers: makeHeaders(config),
   });
-  if (!res.ok && res.status !== 405 && res.status !== 301 && res.status !== 409) {
+  if (!res.ok && res.status !== 405 && res.status !== 301 && res.status !== 302 && res.status !== 409) {
     throw new Error(`WebDAV MKCOL assets thất bại (${res.status} ${res.statusText})`);
   }
 }
@@ -429,33 +448,47 @@ async function uploadExternalAssetToWebDav(
   ref: ExternalAssetRef,
   blob: Blob,
   fetchImpl: typeof fetch
-): Promise<void> {
+): Promise<ExternalAssetRef> {
   const assetsDir = `${normalizeRemotePath(config.remotePath)}/assets`;
-  const assetName = `${ref.sha256}.${ref.ext}`;
+  const e2eePass = config.e2eePassphrase?.trim() ?? '';
+  const uploadEncrypted = Boolean(e2eePass);
+  const assetName = uploadEncrypted
+    ? `${await deriveEncryptedAssetKey(e2eePass, ref.sha256)}.enc`
+    : `${ref.sha256}.${ref.ext}`;
+  const nextRef: ExternalAssetRef = uploadEncrypted
+    ? { ...ref, encrypted: true, remotePath: `assets/${assetName}` }
+    : ref;
   const url = buildWebDavUrl(config.serverUrl, assetsDir, assetName);
-  // Check HEAD first so identical SHA-256 assets are never re-uploaded
+  // Check HEAD first so identical assets under the current key are never re-uploaded
   try {
     const headRes = await fetchImpl(url, {
       method: 'HEAD',
       headers: makeHeaders(config),
     });
-    if (headRes.ok) return;
+    if (headRes.ok) return nextRef;
   } catch {
     // Fall through to PUT
   }
 
+  const bodyBlob = uploadEncrypted
+    ? new Blob([await encryptBytesWithPassphrase(new Uint8Array(await blob.arrayBuffer()), e2eePass)], {
+        type: 'application/octet-stream',
+      })
+    : blob;
+
   const putRes = await fetchImpl(url, {
     method: 'PUT',
     headers: makeHeaders(config, {
-      'Content-Type': ref.mimeType || 'application/octet-stream',
+      'Content-Type': uploadEncrypted ? 'application/octet-stream' : ref.mimeType || 'application/octet-stream',
       'If-None-Match': '*',
     }),
-    body: blob,
+    body: bodyBlob,
   });
   // 412 means identical content-addressed asset already exists on server
   if (!putRes.ok && putRes.status !== 412) {
     throw new WebDavHttpError(`Không thể tải tệp đính kèm "${ref.name}" (HTTP ${putRes.status})`, putRes.status);
   }
+  return nextRef;
 }
 
 export async function uploadNotebookToWebDav(
@@ -470,6 +503,9 @@ export async function uploadNotebookToWebDav(
     preservedRefs?: ReadonlyMap<string, ExternalAssetRef>;
   }
 ): Promise<{ etag?: string; missingLocalAssetIds?: string[] }> {
+  if (config.e2eeEnabled && !config.e2eePassphrase?.trim()) {
+    throw new Error('E2EE đang bật nhưng chưa nhập mật khẩu E2EE — từ chối tải lên bản rõ.');
+  }
   const fileName = opts?.fileName ?? cloudNotebookFileName(notebook.id);
   const url = buildWebDavUrl(config.serverUrl, config.remotePath, fileName);
   const { pkg, blobs, missingLocalAssetIds } = await serializeNotebookPackageV2(notebook, opts?.preservedRefs);
@@ -482,12 +518,16 @@ export async function uploadNotebookToWebDav(
       await ensureWebDavAssetsDirectory(config, fetchImpl);
       if (opts?.ensuredAssetsDir) opts.ensuredAssetsDir.done = true;
     }
+    const nextRefs: ExternalAssetRef[] = [];
     for (const ref of pkg.assetRefs) {
       const blob = blobs.get(ref.remotePath);
       if (blob) {
-        await uploadExternalAssetToWebDav(config, ref, blob, fetchImpl);
+        nextRefs.push(await uploadExternalAssetToWebDav(config, ref, blob, fetchImpl));
+      } else {
+        nextRefs.push(ref);
       }
     }
+    pkg.assetRefs = nextRefs;
   }
 
   // Use inkfolio-v1 when notebook has no external assets so v1 clients remain compatible
@@ -658,15 +698,17 @@ async function syncAllWithWebDavImpl(
 
   const fetchRemotePackage = async (
     fileName: string
-  ): Promise<{ pkg: AnySerializedNotebookPackage; etag?: string } | null> => {
+  ): Promise<{ pkg: AnySerializedNotebookPackage; etag?: string; encrypted: boolean } | null> => {
     const url = buildWebDavUrl(config.serverUrl, config.remotePath, fileName);
     const res = await fetchImpl(url, { method: 'GET', headers: makeHeaders(config) });
     if (!res.ok) return null;
     let pkg: unknown;
+    let encrypted = false;
     try {
       const rawText = await res.text();
       const parsed = JSON.parse(rawText) as unknown;
       if (isEncryptedEnvelope(parsed)) {
+        encrypted = true;
         const pass = config.e2eePassphrase?.trim() ?? '';
         if (!pass) {
           warnings.push(`"${fileName}" đã mã hóa E2EE nhưng chưa nhập mật khẩu — bỏ qua tải về.`);
@@ -688,7 +730,7 @@ async function syncAllWithWebDavImpl(
     }
     if (!isAnySerializedPackage(pkg)) return null;
     const etag = res.headers?.get?.('etag') ?? undefined;
-    return { pkg, ...(etag ? { etag } : {}) };
+    return { pkg, ...(etag ? { etag } : {}), encrypted };
   };
 
   const restoreAnyPackage = async (
@@ -701,13 +743,34 @@ async function syncAllWithWebDavImpl(
         async (ref: ExternalAssetRef) => {
           const safeSha = /^[0-9a-f]{64}$/i.test(ref.sha256) ? ref.sha256 : null;
           const safeExt = /^[a-z0-9]{1,8}$/i.test(ref.ext) ? ref.ext : null;
-          if (!safeSha || !safeExt) return null;
-          const assetUrl = buildWebDavUrl(config.serverUrl, assetsDir, `${safeSha}.${safeExt}`);
+          let assetFile: string | null = null;
+          if (ref.encrypted) {
+            if (typeof ref.remotePath === 'string' && /^assets\/([0-9a-f]{64}\.enc)$/i.test(ref.remotePath)) {
+              assetFile = ref.remotePath.slice('assets/'.length);
+            } else if (safeSha) {
+              assetFile = `${safeSha}.enc`;
+            }
+          } else if (safeSha && safeExt) {
+            assetFile = `${safeSha}.${safeExt}`;
+          }
+          if (!assetFile) return null;
+          const assetUrl = buildWebDavUrl(config.serverUrl, assetsDir, assetFile);
           const res = await fetchImpl(assetUrl, { method: 'GET', headers: makeHeaders(config) });
           if (!res.ok) return null;
           const rawBlob = await res.blob();
+          const rawBytes = new Uint8Array(await rawBlob.arrayBuffer());
+          if (ref.encrypted || isEncryptedBinaryAsset(rawBytes)) {
+            const pass = config.e2eePassphrase?.trim() ?? '';
+            if (!pass) return null;
+            try {
+              const decrypted = await decryptBytesWithPassphrase(rawBytes, pass);
+              return new Blob([decrypted], { type: ref.mimeType || 'application/octet-stream' });
+            } catch {
+              return null;
+            }
+          }
           if (ref.mimeType && rawBlob.type !== ref.mimeType) {
-            return new Blob([await rawBlob.arrayBuffer()], { type: ref.mimeType });
+            return new Blob([rawBytes], { type: ref.mimeType });
           }
           return rawBlob;
         },
@@ -724,13 +787,15 @@ async function syncAllWithWebDavImpl(
     return { notebook, hasMissingAssets: false };
   };
 
-  const recordSyncState = (nb: Notebook, fileName: string, etag?: string) => {
+  const recordSyncState = (nb: Notebook, fileName: string, etag?: string, encrypted?: boolean) => {
     syncState[nb.id] = {
       ...(etag ? { etag } : {}),
       contentHash: computeNotebookContentHash(nb),
       pageHashes: computeNotebookPageHashes(nb),
+      pageOrder: nb.pages.map((p) => p.id),
       metaHash: computeNotebookMetadataHash(nb),
       fileName,
+      ...(encrypted ? { encrypted: true } : {}),
     };
   };
 
@@ -738,14 +803,16 @@ async function syncAllWithWebDavImpl(
     local: Notebook,
     remotePkg: AnySerializedNotebookPackage,
     fileName: string,
-    etag?: string
+    etag?: string,
+    encrypted?: boolean,
+    preRestored?: { notebook: Notebook; hasMissingAssets: boolean }
   ) => {
     const conflictCopy = buildConflictCopy(local, 'WebDAV conflict');
     importedById.set(conflictCopy.id, conflictCopy);
-    const { notebook: restored, hasMissingAssets } = await restoreAnyPackage(remotePkg);
+    const { notebook: restored, hasMissingAssets } = preRestored ?? (await restoreAnyPackage(remotePkg));
     importedById.set(restored.id, restored);
     if (!hasMissingAssets) {
-      recordSyncState(restored, fileName, etag);
+      recordSyncState(restored, fileName, etag, encrypted);
     } else {
       delete syncState[restored.id];
     }
@@ -779,7 +846,15 @@ async function syncAllWithWebDavImpl(
       preservedRefs?: ReadonlyMap<string, ExternalAssetRef>;
       remoteSourceFileName?: string;
     }
-  ) => {
+  ): Promise<'uploaded' | 'conflict-pulled' | 'skipped'> => {
+    const prevState = syncState[local.id];
+    const e2eePass = config.e2eePassphrase?.trim() ?? '';
+    if ((config.e2eeEnabled || prevState?.encrypted) && !e2eePass) {
+      warnings.push(
+        `"${local.title}": đồng bộ E2EE đang bật nhưng chưa nhập mật khẩu E2EE — đã bỏ qua tải lên để tránh ghi đè bản rõ.`
+      );
+      return 'skipped';
+    }
     const localHash = computeNotebookContentHash(local);
     try {
       let preservedRefs = putOpts?.preservedRefs;
@@ -812,13 +887,14 @@ async function syncAllWithWebDavImpl(
         warnings.push(
           `"${local.title}": chưa thể tải lên vì thiếu ${putResult.missingLocalAssetIds.length} tệp đính kèm trên máy (hãy đồng bộ lại để tải bù trước).`
         );
-        return;
+        return 'skipped';
       }
-      recordSyncState(local, fileName, putResult.etag);
+      recordSyncState(local, fileName, putResult.etag, Boolean(e2eePass));
       if (putOpts?.legacyFileNameToDelete && putOpts.legacyFileNameToDelete !== fileName) {
         await deleteWebDavFile(config, putOpts.legacyFileNameToDelete, fetchImpl);
       }
       uploaded++;
+      return 'uploaded';
     } catch (err) {
       if (err instanceof WebDavHttpError && err.status === 412) {
         // Remote file changed on server (or already created on another device) — fetch and preserve conflict copy
@@ -826,19 +902,21 @@ async function syncAllWithWebDavImpl(
         if (fetched) {
           const remoteHash = computeNotebookContentHash(fetched.pkg.notebook);
           if (remoteHash === localHash) {
-            syncState[local.id] = {
-              ...(fetched.etag ? { etag: fetched.etag } : {}),
-              contentHash: remoteHash,
-              fileName,
-            };
+            recordSyncState(local, fileName, fetched.etag, fetched.encrypted);
             skipped++;
-            return;
+            return 'skipped';
           }
-          await preserveConflictAndPullRemote(local, fetched.pkg, fileName, fetched.etag);
-          return;
+          await preserveConflictAndPullRemote(
+            local,
+            fetched.pkg,
+            fileName,
+            fetched.etag,
+            fetched.encrypted
+          );
+          return 'conflict-pulled';
         }
         warnings.push(`"${local.title}": máy chủ báo xung đột ETag (HTTP 412), hãy đồng bộ lại.`);
-        return;
+        return 'skipped';
       }
       throw err;
     }
@@ -887,13 +965,19 @@ async function syncAllWithWebDavImpl(
                 local,
                 fetchedRemote.pkg,
                 targetFileName,
-                fetchedRemote.etag ?? remote.etag
+                fetchedRemote.etag ?? remote.etag,
+                fetchedRemote.encrypted
               );
             } else {
               const { notebook: restored, hasMissingAssets } = await restoreAnyPackage(fetchedRemote.pkg);
               importedById.set(restored.id, restored);
               if (!hasMissingAssets) {
-                recordSyncState(restored, targetFileName, fetchedRemote.etag ?? remote.etag);
+                recordSyncState(
+                  restored,
+                  targetFileName,
+                  fetchedRemote.etag ?? remote.etag,
+                  fetchedRemote.encrypted
+                );
               } else {
                 delete syncState[restored.id];
               }
@@ -946,7 +1030,7 @@ async function syncAllWithWebDavImpl(
         hasMissingAssets = res.hasMissingAssets;
       }
       if (!hasMissingAssets) {
-        recordSyncState(local, targetFileName, effectiveEtag);
+        recordSyncState(local, targetFileName, effectiveEtag, fetched.encrypted);
       } else {
         delete syncState[local.id];
       }
@@ -963,32 +1047,50 @@ async function syncAllWithWebDavImpl(
             ? new Map(fetched.pkg.assetRefs.map((r) => [r.id, r]))
             : undefined;
         if (prevState.pageHashes) {
-          const { notebook: restoredRemote } = await restoreAnyPackage(fetched.pkg);
+          const preRestored = await restoreAnyPackage(fetched.pkg);
           const mergeRes = mergeNotebookPagesThreeWay(
             local,
-            restoredRemote,
+            preRestored.notebook,
             prevState.pageHashes,
-            prevState.metaHash
+            prevState.metaHash,
+            prevState.pageOrder
           );
-          if (mergeRes.canAutoMerge) {
-            importedById.set(mergeRes.merged.id, mergeRes.merged);
-            await uploadWithPreconditionRecovery(
+          if (mergeRes.canAutoMerge && !preRestored.hasMissingAssets) {
+            const outcome = await uploadWithPreconditionRecovery(
               mergeRes.merged,
               idFileName,
               isLegacyRemote
                 ? { ifNoneMatch: true, legacyFileNameToDelete: remote.name, preservedRefs }
                 : { ifMatchEtag: effectiveEtag, preservedRefs }
             );
-            downloaded++;
+            if (outcome === 'uploaded') {
+              importedById.set(mergeRes.merged.id, mergeRes.merged);
+              downloaded++;
+            }
             continue;
           }
+          await preserveConflictAndPullRemote(
+            local,
+            fetched.pkg,
+            targetFileName,
+            effectiveEtag,
+            fetched.encrypted,
+            preRestored
+          );
+          continue;
         }
-        await preserveConflictAndPullRemote(local, fetched.pkg, targetFileName, effectiveEtag);
+        await preserveConflictAndPullRemote(
+          local,
+          fetched.pkg,
+          targetFileName,
+          effectiveEtag,
+          fetched.encrypted
+        );
       } else if (remoteContentChanged && !localChangedSinceSync) {
         const { notebook: restored, hasMissingAssets } = await restoreAnyPackage(fetched.pkg);
         importedById.set(restored.id, restored);
         if (!hasMissingAssets) {
-          recordSyncState(restored, targetFileName, effectiveEtag);
+          recordSyncState(restored, targetFileName, effectiveEtag, fetched.encrypted);
         } else {
           delete syncState[restored.id];
         }
@@ -1010,7 +1112,13 @@ async function syncAllWithWebDavImpl(
       }
     } else {
       // First sync on this device with differing content: preserve conflict copy safely
-      await preserveConflictAndPullRemote(local, fetched.pkg, targetFileName, effectiveEtag);
+      await preserveConflictAndPullRemote(
+        local,
+        fetched.pkg,
+        targetFileName,
+        effectiveEtag,
+        fetched.encrypted
+      );
     }
   }
 
@@ -1050,7 +1158,7 @@ async function syncAllWithWebDavImpl(
       importedById.set(restored.id, restored);
       matchedRemoteIds.add(restored.id);
       if (!hasMissingAssets) {
-        recordSyncState(restored, remote.name, effectiveEtag);
+        recordSyncState(restored, remote.name, effectiveEtag, fetched.encrypted);
       }
       downloaded++;
     } else if (computeNotebookContentHash(existing) === remoteHash) {
@@ -1063,13 +1171,19 @@ async function syncAllWithWebDavImpl(
         await deleteWebDavFile(config, remote.name, fetchImpl);
       }
       if (!hasMissingAssets && !syncState[existing.id]) {
-        recordSyncState(existing, cloudNotebookFileName(existing.id), effectiveEtag);
+        recordSyncState(existing, cloudNotebookFileName(existing.id), effectiveEtag, fetched.encrypted);
       }
       skipped++;
     } else {
       // Loop 1 did not match this renamed legacy file and uploaded canonical ID file;
       // preserve conflict copy instead of blindly deleting remote edits, then clean up the legacy slug file.
-      await preserveConflictAndPullRemote(existing, fetched.pkg, cloudNotebookFileName(existing.id), undefined);
+      await preserveConflictAndPullRemote(
+        existing,
+        fetched.pkg,
+        cloudNotebookFileName(existing.id),
+        undefined,
+        fetched.encrypted
+      );
       delete syncState[existing.id];
       if (remote.name !== cloudNotebookFileName(existing.id)) {
         await deleteWebDavFile(config, remote.name, fetchImpl);

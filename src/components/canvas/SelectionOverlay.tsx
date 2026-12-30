@@ -5,6 +5,8 @@ import type { SelectionState } from '../../types/note';
 
 interface SelectionOverlayProps {
   selection: SelectionState;
+  pageWidth?: number;
+  pageHeight?: number;
   zoom: number;
   colorblindSafePalette: boolean;
   onMovePointerDown: (e: React.PointerEvent) => void;
@@ -19,6 +21,8 @@ interface SelectionOverlayProps {
 
 export function SelectionOverlay({
   selection,
+  pageWidth,
+  pageHeight,
   zoom,
   colorblindSafePalette,
   onMovePointerDown,
@@ -32,14 +36,37 @@ export function SelectionOverlay({
 }: SelectionOverlayProps) {
   const { t } = useT();
 
+  const boxLeft = selection.bbox.minX * zoom;
+  const boxTop = selection.bbox.minY * zoom;
+  const boxWidth = Math.max(24, (selection.bbox.maxX - selection.bbox.minX) * zoom);
+  const boxHeight = Math.max(24, (selection.bbox.maxY - selection.bbox.minY) * zoom);
+
+  const actionBarHeight = 46;
+  const estimatedBarWidth = selection.strokeIds.length > 0 ? 290 : 120;
+  const fitsAbove = boxTop >= actionBarHeight;
+  const fitsBelow =
+    typeof pageHeight !== 'number' || boxTop + boxHeight + actionBarHeight <= pageHeight * zoom;
+  const placeInside = !fitsAbove && !fitsBelow;
+  const alignRight =
+    typeof pageWidth === 'number' && boxLeft + estimatedBarWidth > pageWidth * zoom;
+
+  const actionBarVClass = fitsAbove ? '-top-11' : fitsBelow ? 'top-full mt-2' : 'top-2';
+  const actionBarHClass = alignRight
+    ? placeInside
+      ? 'right-2'
+      : 'right-0'
+    : placeInside
+      ? 'left-2'
+      : 'left-0';
+
   return (
     <div
       onPointerDown={onMovePointerDown}
       style={{
-        left: selection.bbox.minX * zoom,
-        top: selection.bbox.minY * zoom,
-        width: Math.max(24, (selection.bbox.maxX - selection.bbox.minX) * zoom),
-        height: Math.max(24, (selection.bbox.maxY - selection.bbox.minY) * zoom),
+        left: boxLeft,
+        top: boxTop,
+        width: boxWidth,
+        height: boxHeight,
         touchAction: 'none',
       }}
       className="absolute z-20 cursor-move rounded border-2 border-dashed border-blue-600 bg-blue-500/5"
@@ -47,7 +74,7 @@ export function SelectionOverlay({
       {/* Floating action bar */}
       <div
         onPointerDown={(e) => e.stopPropagation()}
-        className="absolute -top-11 left-0 flex items-center gap-1 rounded-xl border border-zinc-200 bg-white/95 px-2 py-1 shadow-lg backdrop-blur-md dark:border-zinc-700 dark:bg-zinc-900/95 whitespace-nowrap"
+        className={`absolute ${actionBarVClass} ${actionBarHClass} flex items-center gap-1 rounded-xl border border-zinc-200 bg-white/95 px-2 py-1 shadow-lg backdrop-blur-md dark:border-zinc-700 dark:bg-zinc-900/95 whitespace-nowrap`}
       >
         {selection.strokeIds.length > 0 && (
           <>

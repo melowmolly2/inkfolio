@@ -19,6 +19,8 @@ interface ExcalidrawElement {
   text?: string;
   fontSize?: number;
   endArrowhead?: string | null;
+  startArrowhead?: string | null;
+  strokeStyle?: 'solid' | 'dashed' | 'dotted';
   isDeleted?: boolean;
 }
 
@@ -80,11 +82,12 @@ export function exportNotebookToExcalidrawJson(notebook: Notebook, pageOnly?: Pa
 
       if (s.shape) {
         const sh = s.shape;
+        const strokeStyle = sh.dashed ? ('dashed' as const) : ('solid' as const);
         if (sh.kind === 'circle' || sh.kind === 'ellipse') {
           const rx = sh.rx ?? 20;
           const ry = sh.ry ?? rx;
-          elements.push(
-            makeBaseElement(
+          elements.push({
+            ...makeBaseElement(
               s.id,
               'ellipse',
               (sh.cx ?? 0) - rx,
@@ -94,17 +97,18 @@ export function exportNotebookToExcalidrawJson(notebook: Notebook, pageOnly?: Pa
               s.color,
               strokeWidth,
               opacity
-            )
-          );
+            ),
+            strokeStyle,
+          });
           continue;
         }
-        if (sh.kind === 'rectangle' && sh.points.length >= 3) {
+        if ((sh.kind === 'rectangle' || sh.kind === 'diamond') && sh.points.length >= 3) {
           const [minX, maxX] = minMaxNums(sh.points.map((p) => p.x));
           const [minY, maxY] = minMaxNums(sh.points.map((p) => p.y));
-          elements.push(
-            makeBaseElement(
+          elements.push({
+            ...makeBaseElement(
               s.id,
-              'rectangle',
+              sh.kind,
               minX,
               minY + yOffset,
               Math.max(4, maxX - minX),
@@ -112,11 +116,12 @@ export function exportNotebookToExcalidrawJson(notebook: Notebook, pageOnly?: Pa
               s.color,
               strokeWidth,
               opacity
-            )
-          );
+            ),
+            strokeStyle,
+          });
           continue;
         }
-        if (sh.kind === 'triangle' && sh.points.length >= 3) {
+        if ((sh.kind === 'triangle' || sh.kind === 'polygon') && sh.points.length >= 3) {
           const p0 = sh.points[0];
           const rel: [number, number][] = sh.points.map((p) => [p.x - p0.x, p.y - p0.y]);
           rel.push([0, 0]);
@@ -134,18 +139,22 @@ export function exportNotebookToExcalidrawJson(notebook: Notebook, pageOnly?: Pa
               strokeWidth,
               opacity
             ),
+            strokeStyle,
             points: rel,
             endArrowhead: null,
           });
           continue;
         }
-        if ((sh.kind === 'line' || sh.kind === 'arrow') && sh.points.length >= 2) {
+        if (
+          (sh.kind === 'line' || sh.kind === 'arrow' || sh.kind === 'doubleArrow') &&
+          sh.points.length >= 2
+        ) {
           const p0 = sh.points[0];
           const rel = sh.points.map((p) => [p.x - p0.x, p.y - p0.y] as [number, number]);
           elements.push({
             ...makeBaseElement(
               s.id,
-              sh.kind,
+              sh.kind === 'line' ? 'line' : 'arrow',
               p0.x,
               p0.y + yOffset,
               Math.abs(sh.points[sh.points.length - 1].x - p0.x),
@@ -154,8 +163,10 @@ export function exportNotebookToExcalidrawJson(notebook: Notebook, pageOnly?: Pa
               strokeWidth,
               opacity
             ),
+            strokeStyle,
             points: rel,
-            endArrowhead: sh.kind === 'arrow' ? 'arrow' : null,
+            startArrowhead: sh.kind === 'doubleArrow' ? 'arrow' : null,
+            endArrowhead: sh.kind === 'arrow' || sh.kind === 'doubleArrow' ? 'arrow' : null,
           });
           continue;
         }
@@ -272,19 +283,32 @@ export function importExcalidrawJson(rawJson: string, filename: string): Noteboo
     const color =
       el.strokeColor && el.strokeColor !== 'transparent' ? el.strokeColor : '#18181b';
     const opacity =
-      typeof el.opacity === 'number' ? Math.max(0.1, Math.min(1, el.opacity / 100)) : 1;
-    const size = Math.max(1.8, (el.strokeWidth ?? 2) * 1.4);
+      typeof el.opacity === 'number' && Number.isFinite(el.opacity)
+        ? Math.max(0.1, Math.min(1, el.opacity / 100))
+        : 1;
+    const rawStrokeWidth =
+      typeof el.strokeWidth === 'number' && Number.isFinite(el.strokeWidth) && el.strokeWidth > 0
+        ? el.strokeWidth
+        : 2;
+    const size = Math.max(1.8, rawStrokeWidth * 1.4);
     const tool: PenTool = opacity < 0.6 ? 'highlighter' : 'ballpoint';
+    const dashed = el.strokeStyle === 'dashed' || el.strokeStyle === 'dotted';
 
     if (el.type === 'text' && typeof el.text === 'string') {
+      const rawW = Number.isFinite(el.width) && el.width > 0 ? el.width : 240;
+      const rawH = Number.isFinite(el.height) && el.height > 0 ? el.height : 60;
+      const rawFontSize =
+        typeof el.fontSize === 'number' && Number.isFinite(el.fontSize) && el.fontSize > 0
+          ? el.fontSize
+          : 16;
       textBlocks.push({
         id: `txt-${crypto.randomUUID()}`,
         x: el.x * scale + shiftX,
         y: el.y * scale + shiftY,
-        width: Math.max(140, (el.width || 240) * scale),
-        height: Math.max(48, (el.height || 60) * scale),
+        width: Math.max(140, rawW * scale),
+        height: Math.max(48, rawH * scale),
         content: el.text,
-        fontSize: Math.max(11, Math.round((el.fontSize ?? 16) * scale)),
+        fontSize: Math.max(11, Math.round(rawFontSize * scale)),
         color,
         bgColor: 'transparent',
       });
@@ -297,14 +321,21 @@ export function importExcalidrawJson(rawJson: string, filename: string): Noteboo
           Array.isArray(pt) && Number.isFinite(pt[0]) && Number.isFinite(pt[1])
       );
       if (validPts.length === 0) continue;
-      const points: StrokePoint[] = validPts.map((pt, idx) => ({
-        x: (el.x + pt[0]) * scale + shiftX,
-        y: (el.y + pt[1]) * scale + shiftY,
-        pressure: el.pressures?.[idx] ?? 0.5,
-        tiltX: 0,
-        tiltY: 0,
-        t: t0 + idx * 14,
-      }));
+      const points: StrokePoint[] = validPts.map((pt, idx) => {
+        const rawP = el.pressures?.[idx];
+        const pressure =
+          typeof rawP === 'number' && Number.isFinite(rawP)
+            ? Math.max(0, Math.min(1, rawP))
+            : 0.5;
+        return {
+          x: (el.x + pt[0]) * scale + shiftX,
+          y: (el.y + pt[1]) * scale + shiftY,
+          pressure,
+          tiltX: 0,
+          tiltY: 0,
+          t: t0 + idx * 14,
+        };
+      });
       strokes.push({
         id: `exc-${crypto.randomUUID()}`,
         tool,
@@ -327,8 +358,15 @@ export function importExcalidrawJson(rawJson: string, filename: string): Noteboo
         x: (el.x + pt[0]) * scale + shiftX,
         y: (el.y + pt[1]) * scale + shiftY,
       }));
-      const kind = el.type === 'arrow' || el.endArrowhead ? 'arrow' : 'line';
-      const shape = { kind: kind as 'line' | 'arrow', points: absPts };
+      const hasStart = Boolean(el.startArrowhead);
+      const hasEnd = Boolean(el.endArrowhead);
+      const kind: 'line' | 'arrow' | 'doubleArrow' =
+        hasStart && hasEnd
+          ? 'doubleArrow'
+          : el.type === 'arrow' || hasEnd || hasStart
+            ? 'arrow'
+            : 'line';
+      const shape = { kind, points: absPts, ...(dashed ? { dashed: true } : {}) };
       strokes.push({
         id: `exc-${crypto.randomUUID()}`,
         tool,
@@ -355,7 +393,36 @@ export function importExcalidrawJson(rawJson: string, filename: string): Noteboo
         { x: x0 + w, y: y0 + h },
         { x: x0, y: y0 + h },
       ];
-      const shape = { kind: 'rectangle' as const, points: pts };
+      const shape = { kind: 'rectangle' as const, points: pts, ...(dashed ? { dashed: true } : {}) };
+      strokes.push({
+        id: `exc-${crypto.randomUUID()}`,
+        tool,
+        color,
+        size,
+        opacity,
+        points: pts.map((p, idx) => ({ ...p, pressure: 0.5, tiltX: 0, tiltY: 0, t: t0 + idx * 16 })),
+        bbox: computeShapeBBox(shape, 10),
+        shape,
+      });
+      continue;
+    }
+
+    if (el.type === 'diamond') {
+      const rawW = Number.isFinite(el.width) && el.width !== 0 ? el.width : 60;
+      const rawH = Number.isFinite(el.height) && el.height !== 0 ? el.height : 40;
+      const x0 = Math.min(el.x, el.x + rawW) * scale + shiftX;
+      const y0 = Math.min(el.y, el.y + rawH) * scale + shiftY;
+      const w = Math.abs(rawW) * scale;
+      const h = Math.abs(rawH) * scale;
+      const cx = x0 + w / 2;
+      const cy = y0 + h / 2;
+      const pts = [
+        { x: cx, y: y0 },
+        { x: x0 + w, y: cy },
+        { x: cx, y: y0 + h },
+        { x: x0, y: cy },
+      ];
+      const shape = { kind: 'diamond' as const, points: pts, ...(dashed ? { dashed: true } : {}) };
       strokes.push({
         id: `exc-${crypto.randomUUID()}`,
         tool,
@@ -376,7 +443,15 @@ export function importExcalidrawJson(rawJson: string, filename: string): Noteboo
       const ry = Math.max(8, (Math.abs(rawH) * scale) / 2);
       const cx = Math.min(el.x, el.x + rawW) * scale + shiftX + rx;
       const cy = Math.min(el.y, el.y + rawH) * scale + shiftY + ry;
-      const shape = { kind: 'ellipse' as const, points: [], cx, cy, rx, ry };
+      const shape = {
+        kind: 'ellipse' as const,
+        points: [],
+        cx,
+        cy,
+        rx,
+        ry,
+        ...(dashed ? { dashed: true } : {}),
+      };
       strokes.push({
         id: `exc-${crypto.randomUUID()}`,
         tool,

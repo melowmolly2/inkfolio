@@ -2,9 +2,11 @@ use base64::{engine::general_purpose::STANDARD as BASE64_STD, Engine};
 use rusqlite::{params, Connection, OpenFlags};
 use serde::Serialize;
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
+use tauri::Manager;
 
 const MAX_RASTER_BUDGET_BYTES: usize = 180 * 1024 * 1024;
 const MAX_READ_BYTES: u64 = 150 * 1024 * 1024;
@@ -346,8 +348,51 @@ fn parse_ms_journal_ink_blob(raw: &[u8], page_idx: usize) -> Vec<NativeInkStroke
     strokes
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum SqlId {
+    Blob(Vec<u8>),
+    Text(String),
+}
+
+impl SqlId {
+    fn from_row(row: &rusqlite::Row<'_>, idx: usize) -> rusqlite::Result<Self> {
+        match row.get_ref(idx)? {
+            rusqlite::types::ValueRef::Blob(b) => Ok(SqlId::Blob(b.to_vec())),
+            rusqlite::types::ValueRef::Text(t) => {
+                Ok(SqlId::Text(String::from_utf8_lossy(t).into_owned()))
+            }
+            rusqlite::types::ValueRef::Integer(i) => Ok(SqlId::Text(i.to_string())),
+            _ => Err(rusqlite::Error::InvalidColumnType(
+                idx,
+                "id".to_string(),
+                rusqlite::types::Type::Blob,
+            )),
+        }
+    }
+
+    fn as_sql_param(&self) -> &dyn rusqlite::ToSql {
+        match self {
+            SqlId::Blob(b) => b,
+            SqlId::Text(s) => s,
+        }
+    }
+
+    fn to_hex_label(&self) -> String {
+        match self {
+            SqlId::Blob(bytes) => {
+                let mut out = String::with_capacity(bytes.len() * 2);
+                for b in bytes {
+                    let _ = write!(&mut out, "{b:02X}");
+                }
+                out
+            }
+            SqlId::Text(s) => s.clone(),
+        }
+    }
+}
+
 struct EmbeddedRect {
-    owner_id: String,
+    owner_id: SqlId,
     x: f64,
     y: f64,
     width: f64,
@@ -355,8 +400,26 @@ struct EmbeddedRect {
 }
 
 #[tauri::command]
-pub fn import_ms_journal_ink_path(path: String) -> Result<NativeInkPayload, String> {
+pub async fn import_ms_journal_ink_path(
+    app: tauri::AppHandle,
+    path: String,
+) -> Result<NativeInkPayload, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let canon = crate::canonicalize_existing_read_file(Path::new(&path))?;
+        if !app.state::<crate::ApprovedPaths>().is_read_path_approved(&canon) {
+            return Err(
+                "Đường dẫn tệp .ink chưa được người dùng chọn qua hộp thoại mở tệp".to_string(),
+            );
+        }
+        import_ms_journal_ink_path_sync(crate::display_path_string(&canon))
+    })
+    .await
+    .map_err(|e| format!("Tác vụ nhập tệp .ink thất bại: {e}"))?
+}
+
+fn import_ms_journal_ink_path_sync(path: String) -> Result<NativeInkPayload, String> {
     let target = Path::new(&path);
+    crate::reject_unc_or_device_path(target)?;
     let ext = target
         .extension()
         .and_then(|e| e.to_str())
@@ -365,12 +428,10 @@ pub fn import_ms_journal_ink_path(path: String) -> Result<NativeInkPayload, Stri
     if ext != "ink" {
         return Err("Chỉ hỗ trợ tệp Microsoft Journal (.ink)".to_string());
     }
-    let meta = fs::symlink_metadata(target).map_err(|e| format!("Không thể đọc thông tin tệp .ink: {e}"))?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return Err("Đường dẫn tệp .ink không hợp lệ".to_string());
-    }
+    let canon = crate::canonicalize_existing_read_file(target)
+        .map_err(|e| format!("Đường dẫn tệp .ink không hợp lệ: {e}"))?;
 
-    let conn = Connection::open_with_flags(target, OpenFlags::SQLITE_OPEN_READ_ONLY)
+    let conn = Connection::open_with_flags(&canon, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|e| format!("Không thể mở file .ink: {e}"))?;
 
     let mut cover_color = "#2563eb".to_string();
@@ -387,12 +448,12 @@ pub fn import_ms_journal_ink_path(path: String) -> Result<NativeInkPayload, Stri
     }
 
     let mut pages_stmt = conn
-        .prepare("SELECT hex(id), page_order, page_type_id, style_id FROM pages ORDER BY page_order ASC")
+        .prepare("SELECT id, page_order, page_type_id, style_id FROM pages ORDER BY page_order ASC")
         .map_err(|e| format!("File .ink thiếu bảng pages: {e}"))?;
     let page_rows = pages_stmt
         .query_map([], |row| {
             Ok((
-                row.get::<_, String>(0)?,
+                SqlId::from_row(row, 0)?,
                 row.get::<_, i64>(2).unwrap_or(0),
                 row.get::<_, String>(3).unwrap_or_default(),
             ))
@@ -401,13 +462,13 @@ pub fn import_ms_journal_ink_path(path: String) -> Result<NativeInkPayload, Stri
         .filter_map(Result::ok)
         .collect::<Vec<_>>();
 
-    let mut pdf_by_page: HashMap<String, Vec<EmbeddedRect>> = HashMap::new();
-    if let Ok(mut stmt) = conn.prepare("SELECT hex(page_id), hex(pdf_page_id), x, y, width, height FROM pdf_pages") {
+    let mut pdf_by_page: HashMap<SqlId, Vec<EmbeddedRect>> = HashMap::new();
+    if let Ok(mut stmt) = conn.prepare("SELECT page_id, pdf_page_id, x, y, width, height FROM pdf_pages") {
         if let Ok(rows) = stmt.query_map([], |row| {
             Ok((
-                row.get::<_, String>(0)?,
+                SqlId::from_row(row, 0)?,
                 EmbeddedRect {
-                    owner_id: row.get::<_, String>(1)?,
+                    owner_id: SqlId::from_row(row, 1)?,
                     x: row.get::<_, f64>(2).unwrap_or(0.0),
                     y: row.get::<_, f64>(3).unwrap_or(0.0),
                     width: row.get::<_, f64>(4).unwrap_or(644.0),
@@ -421,13 +482,13 @@ pub fn import_ms_journal_ink_path(path: String) -> Result<NativeInkPayload, Stri
         }
     }
 
-    let mut objects_by_page: HashMap<String, Vec<EmbeddedRect>> = HashMap::new();
-    if let Ok(mut stmt) = conn.prepare("SELECT hex(page_id), hex(id), x, y, width, height FROM content_objects") {
+    let mut objects_by_page: HashMap<SqlId, Vec<EmbeddedRect>> = HashMap::new();
+    if let Ok(mut stmt) = conn.prepare("SELECT page_id, id, x, y, width, height FROM content_objects") {
         if let Ok(rows) = stmt.query_map([], |row| {
             Ok((
-                row.get::<_, String>(0)?,
+                SqlId::from_row(row, 0)?,
                 EmbeddedRect {
-                    owner_id: row.get::<_, String>(1)?,
+                    owner_id: SqlId::from_row(row, 1)?,
                     x: row.get::<_, f64>(2).unwrap_or(40.0),
                     y: row.get::<_, f64>(3).unwrap_or(40.0),
                     width: row.get::<_, f64>(4).unwrap_or(300.0),
@@ -441,11 +502,12 @@ pub fn import_ms_journal_ink_path(path: String) -> Result<NativeInkPayload, Stri
         }
     }
 
+    // Bind raw BLOB/TEXT owner_id directly so SQLite can utilize indexes on blobs(owner_id)
     let mut ink_stmt = conn
-        .prepare("SELECT bytes FROM blobs WHERE hex(owner_id) = ?1 AND ordinal = 2 LIMIT 1")
+        .prepare("SELECT bytes FROM blobs WHERE owner_id = ?1 AND ordinal = 2 LIMIT 1")
         .map_err(|e| e.to_string())?;
     let mut raster_stmt = conn
-        .prepare("SELECT bytes FROM blobs WHERE hex(owner_id) = ?1 AND ordinal IN (0, 1) ORDER BY ordinal ASC LIMIT 1")
+        .prepare("SELECT bytes FROM blobs WHERE owner_id = ?1 AND ordinal IN (0, 1) ORDER BY ordinal ASC LIMIT 1")
         .map_err(|e| e.to_string())?;
 
     let mut run_id = SystemTime::now()
@@ -461,17 +523,17 @@ pub fn import_ms_journal_ink_path(path: String) -> Result<NativeInkPayload, Stri
     let mut omitted_rasters = 0usize;
     let mut asset_seq = 0usize;
 
-    for (idx, (page_hex, page_type_id, style_id)) in page_rows.iter().enumerate() {
-        let strokes = match ink_stmt.query_row(params![page_hex], |r| r.get::<_, Vec<u8>>(0)) {
+    for (idx, (page_id, page_type_id, style_id)) in page_rows.iter().enumerate() {
+        let strokes = match ink_stmt.query_row(params![page_id.as_sql_param()], |r| r.get::<_, Vec<u8>>(0)) {
             Ok(bytes) => parse_ms_journal_ink_blob(&bytes, idx),
             Err(_) => Vec::new(),
         };
 
         let mut image_blocks = Vec::new();
         let mut try_attach =
-            |owner_id: &str, x: f64, y: f64, width: f64, height: f64| -> Option<NativeInkImageBlock> {
+            |owner_id: &SqlId, x: f64, y: f64, width: f64, height: f64| -> Option<NativeInkImageBlock> {
                 let bytes = raster_stmt
-                    .query_row(params![owner_id], |r| r.get::<_, Vec<u8>>(0))
+                    .query_row(params![owner_id.as_sql_param()], |r| r.get::<_, Vec<u8>>(0))
                     .ok()?;
                 let mime = if is_png(&bytes) {
                     "image/png"
@@ -487,10 +549,11 @@ pub fn import_ms_journal_ink_path(path: String) -> Result<NativeInkPayload, Stri
                 total_raster_bytes += bytes.len();
                 asset_seq += 1;
                 let asset_id = format!("ink-native-{run_id}-{idx}-{asset_seq}");
+                let ext = if mime == "image/jpeg" { "jpg" } else { "png" };
                 assets.push(NativeInkAsset {
                     id: asset_id.clone(),
                     mime_type: mime.to_string(),
-                    name: format!("{owner_id}.png"),
+                    name: format!("{}.{ext}", owner_id.to_hex_label()),
                     data_base64: BASE64_STD.encode(&bytes),
                 });
                 Some(NativeInkImageBlock {
@@ -503,14 +566,14 @@ pub fn import_ms_journal_ink_path(path: String) -> Result<NativeInkPayload, Stri
                 })
             };
 
-        if let Some(pdfs) = pdf_by_page.get(page_hex) {
+        if let Some(pdfs) = pdf_by_page.get(page_id) {
             for rect in pdfs {
                 if let Some(ib) = try_attach(&rect.owner_id, rect.x, rect.y, rect.width, rect.height) {
                     image_blocks.push(ib);
                 }
             }
         }
-        if let Some(objs) = objects_by_page.get(page_hex) {
+        if let Some(objs) = objects_by_page.get(page_id) {
             for rect in objs {
                 if let Some(ib) = try_attach(&rect.owner_id, rect.x, rect.y, rect.width, rect.height) {
                     image_blocks.push(ib);
@@ -519,7 +582,7 @@ pub fn import_ms_journal_ink_path(path: String) -> Result<NativeInkPayload, Stri
         }
 
         if strokes.is_empty() && image_blocks.is_empty() {
-            if let Some(ib) = try_attach(page_hex, 0.0, 0.0, 816.0, 1056.0) {
+            if let Some(ib) = try_attach(page_id, 0.0, 0.0, 816.0, 1056.0) {
                 image_blocks.push(ib);
             }
         }
@@ -602,9 +665,27 @@ const ALLOWED_IMPORT_EXTENSIONS: &[&str] = &[
 ];
 
 #[tauri::command]
-pub fn read_local_file_bytes(path: String) -> Result<Vec<u8>, String> {
+pub async fn read_local_file_bytes(
+    app: tauri::AppHandle,
+    path: String,
+) -> Result<Vec<u8>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let canon = crate::canonicalize_existing_read_file(Path::new(&path))?;
+        if !app.state::<crate::ApprovedPaths>().is_read_path_approved(&canon) {
+            return Err(
+                "Đường dẫn tệp chưa được người dùng chọn qua hộp thoại mở tệp".to_string(),
+            );
+        }
+        read_local_file_bytes_sync(crate::display_path_string(&canon))
+    })
+    .await
+    .map_err(|e| format!("Tác vụ đọc tệp thất bại: {e}"))?
+}
+
+pub(crate) fn read_local_file_bytes_sync(path: String) -> Result<Vec<u8>, String> {
     use std::io::Read as _;
     let target = Path::new(&path);
+    crate::reject_unc_or_device_path(target)?;
     let ext = target
         .extension()
         .and_then(|e| e.to_str())
@@ -613,14 +694,12 @@ pub fn read_local_file_bytes(path: String) -> Result<Vec<u8>, String> {
     if !ALLOWED_IMPORT_EXTENSIONS.contains(&ext.as_str()) {
         return Err(format!("Định dạng tệp nhập không được hỗ trợ: .{ext}"));
     }
-    let meta = fs::symlink_metadata(target).map_err(|e| format!("Không thể đọc thông tin tệp: {e}"))?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return Err("Đường dẫn không phải tệp thông thường".to_string());
-    }
+    let canon = crate::canonicalize_existing_read_file(target)?;
+    let meta = fs::metadata(&canon).map_err(|e| format!("Không thể đọc thông tin tệp: {e}"))?;
     if meta.len() > MAX_READ_BYTES {
         return Err("Tệp vượt quá giới hạn 150 MB cho định dạng này".to_string());
     }
-    let file = fs::File::open(target).map_err(|e| format!("Không thể mở tệp: {e}"))?;
+    let file = fs::File::open(&canon).map_err(|e| format!("Không thể mở tệp: {e}"))?;
     let mut buf = Vec::with_capacity(meta.len().min(MAX_READ_BYTES) as usize);
     file.take(MAX_READ_BYTES + 1)
         .read_to_end(&mut buf)
@@ -634,9 +713,10 @@ pub fn read_local_file_bytes(path: String) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        is_jpeg, is_png, map_journal_template, parse_ms_journal_ink_blob, read_f32_le,
-        read_local_file_bytes, read_varint,
+        import_ms_journal_ink_path_sync, is_jpeg, is_png, map_journal_template,
+        parse_ms_journal_ink_blob, read_f32_le, read_local_file_bytes_sync, read_varint,
     };
+    use rusqlite::Connection;
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -687,14 +767,69 @@ mod tests {
         for bad_ext in ["exe", "ps1"] {
             let bad_path = dir.join(format!("bad.{bad_ext}"));
             fs::write(&bad_path, b"nope").expect("write bad file");
-            assert!(read_local_file_bytes(bad_path.to_string_lossy().into_owned()).is_err());
+            assert!(read_local_file_bytes_sync(bad_path.to_string_lossy().into_owned()).is_err());
         }
 
         let ok_path = dir.join("note.json");
         fs::write(&ok_path, b"{\"hello\":\"world\"}").expect("write json file");
-        let bytes = read_local_file_bytes(ok_path.to_string_lossy().into_owned())
+        let bytes = read_local_file_bytes_sync(ok_path.to_string_lossy().into_owned())
             .expect("read allowed json file");
         assert_eq!(bytes, b"{\"hello\":\"world\"}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_read_and_import_reject_unc_paths() {
+        assert!(read_local_file_bytes_sync(r"\\attacker\share\secret.json".to_string()).is_err());
+        assert!(import_ms_journal_ink_path_sync(r"\\attacker\share\note.ink".to_string()).is_err());
+    }
+
+    #[test]
+    fn test_import_ms_journal_ink_reads_indexed_blob_owner_ids() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("inkfolio_rust_ink_sqlite_test_{nonce}"));
+        fs::create_dir_all(&dir).expect("create temp ink dir");
+        let ink_path = dir.join("sample.ink");
+
+        let conn = Connection::open(&ink_path).expect("create temp sqlite ink");
+        conn.execute_batch(
+            "
+            CREATE TABLE metadata (color TEXT);
+            CREATE TABLE pages (id BLOB PRIMARY KEY, page_order INTEGER, page_type_id INTEGER, style_id TEXT);
+            CREATE TABLE blobs (owner_id BLOB, ordinal INTEGER, bytes BLOB);
+            CREATE INDEX idx_blobs_owner ON blobs(owner_id);
+            ",
+        )
+        .expect("create ink schema");
+        let page_id: Vec<u8> = vec![0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x02, 0x03, 0x04];
+        let png_stub: Vec<u8> = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00];
+        conn.execute("INSERT INTO metadata (color) VALUES ('#FF123456')", [])
+            .expect("insert metadata");
+        conn.execute(
+            "INSERT INTO pages (id, page_order, page_type_id, style_id) VALUES (?1, 0, 1, 'C07_DOT')",
+            rusqlite::params![page_id],
+        )
+        .expect("insert page");
+        conn.execute(
+            "INSERT INTO blobs (owner_id, ordinal, bytes) VALUES (?1, 0, ?2)",
+            rusqlite::params![page_id, png_stub],
+        )
+        .expect("insert raster blob");
+        drop(conn);
+
+        let payload = import_ms_journal_ink_path_sync(ink_path.to_string_lossy().into_owned())
+            .expect("import sqlite ink");
+        assert_eq!(payload.title, "sample");
+        assert_eq!(payload.cover_color, "#123456");
+        assert_eq!(payload.default_template, "dot");
+        assert_eq!(payload.pages.len(), 1);
+        assert_eq!(payload.assets.len(), 1);
+        assert_eq!(payload.assets[0].name, "DEADBEEF01020304.png");
+        assert_eq!(payload.pages[0].image_blocks.len(), 1);
 
         let _ = fs::remove_dir_all(&dir);
     }

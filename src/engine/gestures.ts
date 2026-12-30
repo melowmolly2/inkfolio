@@ -247,9 +247,9 @@ function samplePathUniform(points: StrokePoint[], step = 10): { x: number; y: nu
     const dy = b.y - a.y;
     const dist = Math.hypot(dx, dy);
     if (dist > safeStep) {
-      const steps = Math.floor(dist / safeStep);
+      const steps = Math.ceil(dist / safeStep);
       for (let s = 1; s < steps; s++) {
-        const t = (s * safeStep) / dist;
+        const t = s / steps;
         out.push({ x: a.x + dx * t, y: a.y + dy * t });
       }
     }
@@ -722,6 +722,16 @@ export function isScratchOutGesture(
 
   const DETECT_RADIUS = 8 * invZoom;
   const overlappingStrokes = existingStrokes.filter((stroke) => {
+    const prePad = DETECT_RADIUS + getStrokeHalfWidth(stroke);
+    const sb = stroke.bbox;
+    if (
+      sb.maxX < minX - prePad ||
+      sb.minX > maxX + prePad ||
+      sb.maxY < minY - prePad ||
+      sb.minY > maxY + prePad
+    ) {
+      return false;
+    }
     const tight = getTightStrokeBounds(stroke);
     if (
       tight.maxX < minX - DETECT_RADIUS ||
@@ -978,6 +988,18 @@ export function selectByLasso(
   const strokeIds: string[] = [];
   const textIds: string[] = [];
   const imageIds: string[] = [];
+  const bbox: BBox = {
+    minX: Infinity,
+    minY: Infinity,
+    maxX: -Infinity,
+    maxY: -Infinity,
+  };
+  const includeBBox = (minX: number, minY: number, maxX: number, maxY: number) => {
+    if (minX < bbox.minX) bbox.minX = minX;
+    if (minY < bbox.minY) bbox.minY = minY;
+    if (maxX > bbox.maxX) bbox.maxX = maxX;
+    if (maxY > bbox.maxY) bbox.maxY = maxY;
+  };
 
   for (const stroke of page.strokes) {
     if (
@@ -994,6 +1016,7 @@ export function selectByLasso(
       const cy = (stroke.bbox.minY + stroke.bbox.maxY) / 2;
       if (pointInPolygon(cx, cy, polygon)) {
         strokeIds.push(stroke.id);
+        includeBBox(stroke.bbox.minX, stroke.bbox.minY, stroke.bbox.maxX, stroke.bbox.maxY);
       }
       continue;
     }
@@ -1010,6 +1033,7 @@ export function selectByLasso(
     }
     if (total > 0 && inside / total >= 0.5) {
       strokeIds.push(stroke.id);
+      includeBBox(stroke.bbox.minX, stroke.bbox.minY, stroke.bbox.maxX, stroke.bbox.maxY);
     }
   }
 
@@ -1018,6 +1042,7 @@ export function selectByLasso(
     const cy = tb.y + tb.height / 2;
     if (pointInPolygon(cx, cy, polygon)) {
       textIds.push(tb.id);
+      includeBBox(tb.x, tb.y, tb.x + tb.width, tb.y + tb.height);
     }
   }
 
@@ -1027,40 +1052,12 @@ export function selectByLasso(
     const cy = ib.y + ib.height / 2;
     if (pointInPolygon(cx, cy, polygon)) {
       imageIds.push(ib.id);
+      includeBBox(ib.x, ib.y, ib.x + ib.width, ib.y + ib.height);
     }
   }
 
   if (strokeIds.length === 0 && textIds.length === 0 && imageIds.length === 0) {
     return null;
-  }
-
-  const bbox: BBox = {
-    minX: Infinity,
-    minY: Infinity,
-    maxX: -Infinity,
-    maxY: -Infinity,
-  };
-
-  for (const s of page.strokes) {
-    if (!strokeIds.includes(s.id)) continue;
-    bbox.minX = Math.min(bbox.minX, s.bbox.minX);
-    bbox.minY = Math.min(bbox.minY, s.bbox.minY);
-    bbox.maxX = Math.max(bbox.maxX, s.bbox.maxX);
-    bbox.maxY = Math.max(bbox.maxY, s.bbox.maxY);
-  }
-  for (const tb of page.textBlocks) {
-    if (!textIds.includes(tb.id)) continue;
-    bbox.minX = Math.min(bbox.minX, tb.x);
-    bbox.minY = Math.min(bbox.minY, tb.y);
-    bbox.maxX = Math.max(bbox.maxX, tb.x + tb.width);
-    bbox.maxY = Math.max(bbox.maxY, tb.y + tb.height);
-  }
-  for (const ib of page.imageBlocks) {
-    if (!imageIds.includes(ib.id)) continue;
-    bbox.minX = Math.min(bbox.minX, ib.x);
-    bbox.minY = Math.min(bbox.minY, ib.y);
-    bbox.maxX = Math.max(bbox.maxX, ib.x + ib.width);
-    bbox.maxY = Math.max(bbox.maxY, ib.y + ib.height);
   }
 
   return {

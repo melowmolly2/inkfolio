@@ -215,7 +215,7 @@ test.describe('InkFolio E2E Suite', () => {
     // Seed an original notebook + a matching conflict copy directly into IndexedDB
     await page.evaluate(async () => {
       const db = await new Promise<IDBDatabase>((resolve, reject) => {
-        const req = indexedDB.open('inkfolio-db', 1);
+        const req = indexedDB.open('inkfolio-db');
         req.onsuccess = () => resolve(req.result);
         req.onerror = () => reject(req.error);
       });
@@ -456,8 +456,12 @@ test.describe('InkFolio E2E Suite', () => {
     await tagInput.press('Enter');
     await expect(page.locator('header').getByText('#math')).toBeVisible();
 
-    // Add a second page via page header and inspect Page Overview modal
+    // Add pages via both "insert below" and "insert above" page header buttons and inspect Page Overview modal
+    const pagesBefore = await page.locator('[id^="page-"]').count();
     await page.getByRole('button', { name: 'Add page', exact: true }).first().click();
+    await expect(page.locator('[id^="page-"]')).toHaveCount(pagesBefore + 1);
+    await page.getByTestId('page-add-above-btn').first().click();
+    await expect(page.locator('[id^="page-"]')).toHaveCount(pagesBefore + 2);
     await page.getByTitle('Page overview (Ctrl+G)').click();
     await expect(page.getByText(/Page Overview/i).first()).toBeVisible();
     await page.keyboard.press('Escape');
@@ -528,8 +532,43 @@ test.describe('InkFolio E2E Suite', () => {
       'true'
     );
 
-    // Wait briefly for debounced IndexedDB persistence
-    await page.waitForTimeout(800);
+    // Poll IndexedDB until both the new notebook and sensitivity setting are persisted
+    await expect
+      .poll(
+        async () =>
+          page.evaluate(async () => {
+            const db = await new Promise<IDBDatabase>((resolve, reject) => {
+              const req = indexedDB.open('inkfolio-db');
+              req.onsuccess = () => resolve(req.result);
+              req.onerror = () => reject(req.error);
+            });
+            try {
+              const hasNotebook = await new Promise<boolean>((resolve, reject) => {
+                const tx = db.transaction('notebooks', 'readonly');
+                const req = tx.objectStore('notebooks').getAll();
+                req.onsuccess = () =>
+                  resolve(
+                    (req.result as Array<{ title?: string }>).some(
+                      (nb) => nb.title === 'Persistence Check'
+                    )
+                  );
+                req.onerror = () => reject(req.error);
+              });
+              const sensitivity = await new Promise<unknown>((resolve, reject) => {
+                const tx = db.transaction('meta', 'readonly');
+                const req = tx.objectStore('meta').get('scratchOutSensitivity');
+                req.onsuccess = () =>
+                  resolve((req.result as { value?: unknown } | undefined)?.value ?? null);
+                req.onerror = () => reject(req.error);
+              });
+              return { hasNotebook, sensitivity };
+            } finally {
+              db.close();
+            }
+          }),
+        { timeout: 5_000 }
+      )
+      .toEqual({ hasNotebook: true, sensitivity: 'strict' });
     await page.reload();
     await page.waitForSelector('aside');
 
@@ -597,5 +636,374 @@ test.describe('InkFolio E2E Suite', () => {
     expect(errors1).toEqual([]);
     expect(errors2).toEqual([]);
     await context.close();
+  });
+
+  test('native snip tool pastes region to blank page below and toggles Smart Dark', async ({
+    page,
+  }) => {
+    const errors = trackConsoleErrors(page);
+    await seedEnglishLocale(page);
+
+    await page.addInitScript(() => {
+      const w = window as unknown as {
+        __clipWrites: string[][];
+        __clipWriteTexts: string[];
+      };
+      w.__clipWrites = [];
+      w.__clipWriteTexts = [];
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          write: async (items: ClipboardItem[]) => {
+            const types = items.map((it) => [...it.types]).flat();
+            w.__clipWrites.push(types);
+          },
+          writeText: async (txt: string) => {
+            w.__clipWriteTexts.push(txt);
+          },
+          read: async () => [],
+        },
+      });
+    });
+
+    await page.goto('/app/');
+    await page.waitForSelector('header');
+    await page.waitForSelector('canvas');
+
+    const pagesBefore = await page.locator('[id^="page-"]').count();
+    const firstPage = page.locator('[id^="page-"]').first();
+    const box = await firstPage.boundingBox();
+    expect(box).not.toBeNull();
+
+    // Draw a mark so the snip region contains visible ink
+    await page.getByTestId('tool-ballpoint-btn').click();
+    await page.mouse.move(box!.x + 120, box!.y + 150);
+    await page.mouse.down();
+    await page.mouse.move(box!.x + 260, box!.y + 190, { steps: 6 });
+    await page.mouse.up();
+
+    // Switch to native Snip tool via toolbar button
+    await page.getByTestId('tool-snip-btn').click();
+    await page.mouse.move(box!.x + 100, box!.y + 120);
+    await page.mouse.down();
+    await page.mouse.move(box!.x + 300, box!.y + 240, { steps: 6 });
+
+    // Verify live spotlight scrim and border are visibly drawn on the interactive active canvas DURING drag
+    const activeCanvas = firstPage.locator('canvas:not(.pointer-events-none)').first();
+    await expect
+      .poll(
+        async () =>
+          activeCanvas.evaluate((canvasEl) => {
+            const c = canvasEl as HTMLCanvasElement;
+            const ctx = c.getContext('2d');
+            if (!ctx || c.width === 0 || c.height === 0) {
+              return { outsideAlpha: 0, insideAlpha: 255, hasBorder: false };
+            }
+            const rect = c.getBoundingClientRect();
+            const sx = c.width / Math.max(1, rect.width);
+            const sy = c.height / Math.max(1, rect.height);
+            const sampleAlpha = (lx: number, ly: number) =>
+              ctx.getImageData(
+                Math.min(c.width - 1, Math.max(0, Math.round(lx * sx))),
+                Math.min(c.height - 1, Math.max(0, Math.round(ly * sy))),
+                1,
+                1
+              ).data[3];
+            const outsideAlpha = sampleAlpha(20, 20);
+            const insideAlpha = sampleAlpha(200, 180);
+            // Scan near expected left edge of drag (x=100, y=180) for crisp blue border pixels
+            let hasBorder = false;
+            for (let dx = -4; dx <= 4; dx++) {
+              const px = ctx.getImageData(
+                Math.min(c.width - 1, Math.max(0, Math.round((100 + dx) * sx))),
+                Math.min(c.height - 1, Math.max(0, Math.round(180 * sy))),
+                1,
+                1
+              ).data;
+              if (px[3] > 200 && px[2] > 180 && px[0] < 100) {
+                hasBorder = true;
+                break;
+              }
+            }
+            return { hasScrim: outsideAlpha > 20, insideAlpha, hasBorder };
+          }),
+        { timeout: 5_000 }
+      )
+      .toEqual({
+        hasScrim: true,
+        insideAlpha: 0,
+        hasBorder: true,
+      });
+
+    await page.mouse.up();
+
+    // Post-release selection box & action bar are visible
+    const snipBox = page.getByTestId('snip-selection-box');
+    await expect(snipBox).toBeVisible();
+    const initialSnipBox = await snipBox.boundingBox();
+    expect(initialSnipBox).not.toBeNull();
+
+    // Drag the bottom-right corner handle to resize the snip selection box
+    const seHandle = page.getByTestId('snip-handle-se');
+    const seBox = await seHandle.boundingBox();
+    expect(seBox).not.toBeNull();
+    await page.mouse.move(seBox!.x + seBox!.width / 2, seBox!.y + seBox!.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(seBox!.x + seBox!.width / 2 + 40, seBox!.y + seBox!.height / 2 + 30, {
+      steps: 4,
+    });
+    await page.mouse.up();
+    const resizedSnipBox = await snipBox.boundingBox();
+    expect(resizedSnipBox!.width).toBeGreaterThan(initialSnipBox!.width + 20);
+    expect(resizedSnipBox!.height).toBeGreaterThan(initialSnipBox!.height + 15);
+
+    const pasteBelowBtn = page.getByTestId('snip-to-page-below-btn');
+    await expect(pasteBelowBtn).toBeVisible();
+
+    // Right-click menu works while in Snip mode and surfaces Snip actions + Paste
+    await page.mouse.click(box!.x + 200, box!.y + 180, { button: 'right' });
+    const ctxMenu = page.locator('[data-inkfolio-context-menu="true"] > div');
+    await expect(ctxMenu).toBeVisible();
+    const ctxSnipActions = ctxMenu.getByTestId('ctx-snip-actions');
+    await expect(ctxSnipActions).toBeVisible();
+    await expect(ctxMenu.getByRole('button', { name: 'Paste', exact: true })).toBeVisible();
+
+    // Paste onto blank page below straight from the right-click context menu
+    await ctxSnipActions.getByRole('button', { name: /Paste to page below/i }).click();
+
+    // Wait for composite snip save and paste toast (reuses empty page below or inserts a fresh blank page)
+    await expect(page.getByText(/Snip inserted onto blank page below/i)).toBeVisible({
+      timeout: 10_000,
+    });
+    expect(await page.locator('[id^="page-"]').count()).toBeGreaterThanOrEqual(
+      Math.max(2, pagesBefore)
+    );
+
+    // "Paste to page below" also copies PNG image to OS clipboard without writing marker text
+    const clipInfo = await page.evaluate(() => {
+      const w = window as unknown as {
+        __clipWrites: string[][];
+        __clipWriteTexts: string[];
+      };
+      return { writes: w.__clipWrites, writeTexts: w.__clipWriteTexts };
+    });
+    expect(clipInfo.writes.length).toBeGreaterThanOrEqual(1);
+    expect(clipInfo.writes[0]).toContain('image/png');
+    expect(clipInfo.writeTexts).toEqual([]);
+
+    // Smart Dark toggle button appears on the selected pasted image block
+    const smartDarkBtn = page.getByTestId('image-smart-dark-btn').first();
+    await expect(smartDarkBtn).toBeVisible({ timeout: 5_000 });
+    await expect(smartDarkBtn).toHaveAttribute('aria-pressed', 'true');
+    await smartDarkBtn.click();
+    await expect(smartDarkBtn).toHaveAttribute('aria-pressed', 'false');
+
+    expect(errors).toEqual([]);
+  });
+
+  test('PWA service worker precaches app shell and reloads cleanly while offline', async ({
+    browser,
+  }) => {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    const errors = trackConsoleErrors(page);
+    await seedEnglishLocale(page);
+
+    await page.goto('/app/');
+    await page.waitForSelector('header');
+    await page.waitForSelector('canvas');
+
+    await page.evaluate(async () => {
+      await navigator.serviceWorker.ready;
+      if (!navigator.serviceWorker.controller) {
+        await new Promise<void>((resolve) => {
+          navigator.serviceWorker.addEventListener('controllerchange', () => resolve(), {
+            once: true,
+          });
+        });
+      }
+    });
+
+    await context.setOffline(true);
+    await page.reload();
+    await page.waitForSelector('header');
+    await page.waitForSelector('canvas');
+
+    expect(errors).toEqual([]);
+    await context.close();
+  });
+
+  test('text box supports 10-72px font size, text color, and right-click edit/select after switching to pen', async ({
+    page,
+  }) => {
+    const errors = trackConsoleErrors(page);
+    await seedEnglishLocale(page);
+
+    await page.goto('/app/');
+    await page.waitForSelector('header');
+    await page.waitForSelector('canvas');
+
+    const firstPage = page.locator('[id^="page-"]').first();
+    const box = await firstPage.boundingBox();
+    expect(box).not.toBeNull();
+
+    // Create a text box
+    await page.getByTestId('tool-text-btn').click();
+    await page.mouse.click(box!.x + 160, box!.y + 220);
+    const textarea = firstPage.locator('textarea').first();
+    await expect(textarea).toBeVisible();
+    await textarea.fill('Resizable Note');
+
+    // Change font size via preset dropdown + A+ button + pick non-black color swatch
+    const sizeSelect = firstPage.getByTestId('text-font-size-select');
+    await sizeSelect.selectOption('32');
+    await expect(sizeSelect).toHaveValue('32');
+    await firstPage.getByTestId('text-font-inc').click();
+    await expect(sizeSelect).toHaveValue('33');
+    await firstPage.getByTestId('text-color-swatch').nth(1).click();
+
+    // Keep typing without manually re-focusing the textarea
+    await page.keyboard.type(' Updated');
+
+    // Click outside to commit
+    await page.mouse.click(box!.x + 30, box!.y + 30);
+    const rendered = firstPage.locator('.markdown-body', { hasText: 'Resizable Note Updated' }).first();
+    await expect(rendered).toBeVisible();
+    expect(await rendered.evaluate((el) => (el as HTMLElement).style.fontSize)).toBe('33px');
+
+    // Switch to Ballpoint pen so the text box overlay becomes pointer-events-none
+    await page.getByTestId('tool-ballpoint-btn').click();
+
+    // Right-click directly over the text box -> open context menu -> Edit text box
+    const renderedBox = await rendered.boundingBox();
+    expect(renderedBox).not.toBeNull();
+    await page.mouse.click(
+      renderedBox!.x + renderedBox!.width / 2,
+      renderedBox!.y + renderedBox!.height / 2,
+      { button: 'right' }
+    );
+    const ctxTextActions = page.getByTestId('ctx-text-actions');
+    await expect(ctxTextActions).toBeVisible();
+    await ctxTextActions.getByTestId('ctx-edit-text-btn').click();
+
+    const reopenedTextarea = firstPage.locator('textarea').first();
+    await expect(reopenedTextarea).toBeVisible();
+    await expect(reopenedTextarea).toHaveValue('Resizable Note Updated');
+    await expect(firstPage.getByTestId('text-font-size-select')).toHaveValue('33');
+    await reopenedTextarea.fill('Resizable Note Updated!');
+    await page.mouse.click(box!.x + 30, box!.y + 30);
+    await expect(
+      firstPage.locator('.markdown-body', { hasText: 'Resizable Note Updated!' }).first()
+    ).toBeVisible();
+
+    // Right-click again -> Select / move text box
+    const updatedBox = await firstPage
+      .locator('.markdown-body', { hasText: 'Resizable Note Updated!' })
+      .first()
+      .boundingBox();
+    expect(updatedBox).not.toBeNull();
+    await page.mouse.click(
+      updatedBox!.x + updatedBox!.width / 2,
+      updatedBox!.y + updatedBox!.height / 2,
+      { button: 'right' }
+    );
+    await page.getByTestId('ctx-select-text-btn').click();
+    await expect(page.getByTitle('Delete selection (Delete)')).toBeVisible();
+
+    // Right-click again -> Open expanded editor modal
+    await page.mouse.click(
+      updatedBox!.x + updatedBox!.width / 2,
+      updatedBox!.y + updatedBox!.height / 2,
+      { button: 'right' }
+    );
+    await page.getByTestId('ctx-expand-text-btn').click();
+    const editorModal = page.getByTestId('text-editor-modal');
+    await expect(editorModal).toBeVisible();
+
+    // Insert Markdown table and verify live preview renders a <table>
+    await editorModal.getByTestId('text-editor-insert-table').click();
+    await expect(editorModal.getByTestId('text-editor-preview').locator('table')).toBeVisible();
+
+    // Change font size inside expanded editor and save
+    await editorModal.getByTestId('text-editor-font-size-select').selectOption('24');
+    await editorModal.getByTestId('text-editor-save-btn').click();
+    await expect(editorModal).toBeHidden();
+
+    const tableBlock = firstPage.locator('.markdown-body', { hasText: 'Resizable Note Updated!' }).first();
+    await expect(tableBlock.locator('table')).toBeVisible();
+    expect(await tableBlock.evaluate((el) => (el as HTMLElement).style.fontSize)).toBe('24px');
+
+    // Switch to Text tool (clears Lasso selection overlay) and double-click to verify inline auto-grow
+    await page.getByTestId('tool-text-btn').click();
+    const tableBlockBox = await tableBlock.boundingBox();
+    expect(tableBlockBox).not.toBeNull();
+    await page.mouse.dblclick(
+      tableBlockBox!.x + tableBlockBox!.width / 2,
+      tableBlockBox!.y + 20
+    );
+    const grownTextarea = firstPage.locator('textarea').first();
+    await expect(grownTextarea).toBeVisible();
+    const grownBox = await grownTextarea.boundingBox();
+    expect(grownBox).not.toBeNull();
+    expect(grownBox!.height).toBeGreaterThan(110);
+
+    // Click expand button from inline editing toolbar as well
+    await firstPage.getByTestId('text-expand-editor-btn').last().click();
+    await expect(page.getByTestId('text-editor-modal')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('text-editor-modal')).toBeHidden();
+
+    expect(errors).toEqual([]);
+  });
+
+  test('geometric shapes tool draws dashed/filled oval and circle, and Zen mode hides chrome cleanly', async ({
+    page,
+  }) => {
+    const errors = trackConsoleErrors(page);
+    await seedEnglishLocale(page);
+
+    await page.goto('/app/');
+    await page.waitForSelector('header');
+    await page.waitForSelector('canvas');
+
+    const firstPage = page.locator('[id^="page-"]').first();
+    const box = await firstPage.boundingBox();
+    expect(box).not.toBeNull();
+
+    // Select Shapes tool -> Oval preset -> enable dashed & fill -> drag to draw
+    await page.getByTestId('tool-shape-btn').click();
+    await expect(page.getByTestId('shape-preset-bar')).toBeVisible();
+    await page.getByTestId('shape-preset-ellipse').click();
+    await page.getByTestId('shape-dashed-toggle').click();
+    await page.getByTestId('shape-fill-toggle').click();
+
+    await page.mouse.move(box!.x + 120, box!.y + 180);
+    await page.mouse.down();
+    await page.mouse.move(box!.x + 280, box!.y + 260, { steps: 6 });
+    await page.mouse.up();
+
+    // Switch to Circle preset and draw another shape
+    await page.getByTestId('shape-preset-circle').click();
+    await page.mouse.move(box!.x + 320, box!.y + 180);
+    await page.mouse.down();
+    await page.mouse.move(box!.x + 410, box!.y + 270, { steps: 5 });
+    await page.mouse.up();
+
+    // Undo should be enabled after committing both shapes
+    await expect(page.locator('button[title*="Undo" i]').first()).toBeEnabled();
+
+    // Enter Zen handwriting mode -> header & sidebar hide, floating exit pill appears
+    await page.getByTestId('topbar-zen-btn').click();
+    await expect(page.getByTestId('zen-exit-pill')).toBeVisible();
+    await expect(page.locator('header')).toBeHidden();
+    await expect(page.locator('aside')).toBeHidden();
+    await expect(page.getByTestId('toolbar-expand-btn')).toBeVisible();
+
+    // Exit Zen mode cleanly
+    await page.getByTestId('zen-exit-btn').click();
+    await expect(page.locator('header')).toBeVisible();
+    await expect(page.getByTestId('zen-exit-pill')).toBeHidden();
+
+    expect(errors).toEqual([]);
   });
 });

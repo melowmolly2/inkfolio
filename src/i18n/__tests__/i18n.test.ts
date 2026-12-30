@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSeedData } from '../../storage/seed';
 import {
   LANGUAGE_OPTIONS,
@@ -6,7 +6,6 @@ import {
   TRANSLATIONS,
   detectInitialLanguage,
   getLocaleCode,
-  isLocaleLoaded,
   isSupportedLanguage,
   loadLocale,
   translate,
@@ -144,11 +143,42 @@ describe('i18n translations', () => {
     expect(viSeed.notebooks[0].title).toBe('Sổ tay mẫu — InkFolio');
   });
 
-  it('loads lazy locale packs on demand', async () => {
-    expect(isLocaleLoaded('vi')).toBe(true);
-    expect(isLocaleLoaded('en')).toBe(true);
-    const jaDict = await loadLocale('ja');
-    expect(jaDict['updater.title'].length).toBeGreaterThan(0);
-    expect(isLocaleLoaded('ja')).toBe(true);
+  it('preserves $ replacement patterns and literal braces in interpolated parameter values', () => {
+    expect(
+      translate('en', 'conflict.resolvedToast', {
+        title: "Math $$x^2$$ price $100 $& $' $` $1",
+      })
+    ).toBe('Resolved sync conflict for "Math $$x^2$$ price $100 $& $\' $` $1"');
+
+    // Prevent chained re-substitution of earlier param values into subsequent placeholders
+    expect(
+      translate('en', 'page.of', {
+        current: '{total}',
+        total: 5,
+      })
+    ).toBe('Page {total} / 5');
+  });
+
+  it('loads lazy locale packs on demand from an uncached module state', async () => {
+    vi.resetModules();
+    const fresh = await import('../translations');
+    expect(fresh.isLocaleLoaded('vi')).toBe(true);
+    expect(fresh.isLocaleLoaded('en')).toBe(true);
+    expect(fresh.isLocaleLoaded('ja')).toBe(false);
+
+    const revBefore = fresh.getLocaleRevision();
+    let notified = 0;
+    const unsub = fresh.subscribeLocaleLoaded(() => {
+      notified++;
+    });
+    try {
+      const jaDict = await fresh.loadLocale('ja');
+      expect(jaDict['updater.title'].length).toBeGreaterThan(0);
+      expect(fresh.isLocaleLoaded('ja')).toBe(true);
+      expect(fresh.getLocaleRevision()).toBe(revBefore + 1);
+      expect(notified).toBe(1);
+    } finally {
+      unsub();
+    }
   });
 });

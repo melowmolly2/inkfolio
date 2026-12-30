@@ -56,12 +56,13 @@
   </head>
   <body>
     <h1>Privacy Policy / Chính sách quyền riêng tư — InkFolio</h1>
-    <p class="muted">Last updated / Cập nhật lần cuối: 2026-12-20</p>
+    <p class="muted">Last updated / Cập nhật lần cuối: 2026-12-29</p>
 
     <div class="card">
       <strong>Summary / Tóm tắt:</strong> InkFolio is a local-first note-taking application. We do
-      <strong>not</strong> collect, transmit, sell, or share your personal data, handwritten notes,
-      PDFs, or files with any external server.
+      <strong>not</strong> collect, sell, or share your personal data or notes with third-party
+      analytics or advertising servers. Any network communication happens strictly for optional
+      features you explicitly enable or trigger.
     </div>
 
     <h2>1. Data Storage (Lưu trữ dữ liệu)</h2>
@@ -95,7 +96,35 @@
       </li>
     </ul>
 
-    <h2>4. Contact (Liên hệ)</h2>
+    <h2>4. Optional Network Features (Tính năng mạng tùy chọn)</h2>
+    <p>
+      InkFolio works completely offline by default. External network requests are only made when you
+      explicitly configure or trigger one of these opt-in features:
+    </p>
+    <ul>
+      <li>
+        <strong>Cloud Sync (GitHub / WebDAV):</strong> Syncs notebooks directly to a GitHub
+        repository or WebDAV server that you configure. When an E2EE passphrase is set, notebook
+        JSON payloads and external binary assets are encrypted on-device with AES-256-GCM before
+        upload.
+      </li>
+      <li>
+        <strong>Live Collaboration (E2EE):</strong> When you start or join a shared room with a
+        custom WebSocket relay URL, the relay receives only end-to-end encrypted frames; the room
+        key stays in the URL fragment (<code>#collab=</code>) and is never sent to the relay.
+      </li>
+      <li>
+        <strong>Offline Math OCR Model Download:</strong> Choosing the local Math OCR provider
+        downloads the ONNX model files directly into your device cache on first use so subsequent
+        recognition runs offline.
+      </li>
+      <li>
+        <strong>Desktop Update Checks:</strong> Non-Store desktop builds check GitHub Releases for
+        newer versions (disabled in Microsoft Store MSIX builds).
+      </li>
+    </ul>
+
+    <h2>5. Contact (Liên hệ)</h2>
     <p>
       If you have any questions about this privacy policy, please open an issue on the official
       repository:

@@ -1,5 +1,6 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  OCR_CONFIG_STORAGE_KEY,
   computeStrokesBounds,
   computeStrokesFingerprint,
   isOcrConfigReady,
@@ -39,6 +40,10 @@ describe('searchPdfText', () => {
 });
 
 describe('handwritingOcr helpers', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it('normalizes fenced LaTeX and standard delimiters for KaTeX', () => {
     const raw = '```latex\n\\[ \\int_0^1 x^2 \\, dx = \\frac{1}{3} \\]\n```';
     expect(normalizeOcrOutput(raw, 'math')).toBe('$$\n\\int_0^1 x^2 \\, dx = \\frac{1}{3}\n$$');
@@ -80,7 +85,7 @@ describe('handwritingOcr helpers', () => {
     expect(computeStrokesBounds([])).toBeNull();
   });
 
-  it('calls Gemini and Ollama/OpenAI endpoints cleanly', async () => {
+  it('calls Gemini (via x-goog-api-key header, never query string) and Ollama/OpenAI endpoints cleanly', async () => {
     const mockGeminiFetch = vi.fn(async () => ({
       ok: true,
       status: 200,
@@ -93,10 +98,18 @@ describe('handwritingOcr helpers', () => {
       provider: 'gemini',
       endpoint: 'https://generativelanguage.googleapis.com/v1beta',
       model: 'gemini-2.5-flash',
-      apiKey: 'test-key',
+      apiKey: 'test-secret-key',
     };
     const geminiOut = await runHandwritingOcr('AAAA', geminiCfg, 'math', 'vi', mockGeminiFetch);
     expect(geminiOut).toBe('$x^2 + y^2 = r^2$');
+    const [geminiUrl, geminiInit] = (mockGeminiFetch as unknown as ReturnType<typeof vi.fn>).mock.calls[0] as [
+      string,
+      RequestInit,
+    ];
+    expect(geminiUrl).not.toContain('key=');
+    expect(geminiUrl).not.toContain('test-secret-key');
+    expect((geminiInit.headers as Record<string, string>)['x-goog-api-key']).toBe('test-secret-key');
+    expect(geminiInit.signal).toBeInstanceOf(AbortSignal);
 
     const mockOllamaFetch = vi.fn(async () => ({
       ok: true,
@@ -114,6 +127,72 @@ describe('handwritingOcr helpers', () => {
     };
     const ollamaOut = await runHandwritingOcr('AAAA', ollamaCfg, 'text', 'vi', mockOllamaFetch);
     expect(ollamaOut).toBe('Xin chào InkFolio');
+    const [, ollamaInit] = (mockOllamaFetch as unknown as ReturnType<typeof vi.fn>).mock.calls[0] as [
+      string,
+      RequestInit,
+    ];
+    expect(ollamaInit.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it('rejects cleanly on missing keys, non-OK HTTP responses, and network errors', async () => {
+    const failingFetch = vi.fn(async () => ({
+      ok: false,
+      status: 401,
+      json: async () => ({}),
+    })) as unknown as typeof fetch;
+
+    await expect(
+      runHandwritingOcr(
+        'AAAA',
+        { provider: 'gemini', endpoint: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-2.5-flash', apiKey: '' },
+        'text',
+        'en',
+        failingFetch
+      )
+    ).rejects.toThrow(/Gemini API Key/i);
+
+    await expect(
+      runHandwritingOcr(
+        'AAAA',
+        { provider: 'gemini', endpoint: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-2.5-flash', apiKey: 'bad-key' },
+        'text',
+        'en',
+        failingFetch
+      )
+    ).rejects.toThrow(/HTTP 401/);
+
+    await expect(
+      runHandwritingOcr(
+        'AAAA',
+        { provider: 'openai', endpoint: 'https://api.openai.com/v1', model: 'gpt-4o-mini', apiKey: '' },
+        'text',
+        'en',
+        failingFetch
+      )
+    ).rejects.toThrow(/OpenAI API Key/i);
+
+    await expect(
+      runHandwritingOcr(
+        'AAAA',
+        { provider: 'openai', endpoint: 'https://api.openai.com/v1', model: 'gpt-4o-mini', apiKey: 'sk-bad' },
+        'text',
+        'en',
+        failingFetch
+      )
+    ).rejects.toThrow(/HTTP 401/);
+
+    const networkErrorFetch = vi.fn(async () => {
+      throw new Error('ECONNREFUSED');
+    }) as unknown as typeof fetch;
+    await expect(
+      runHandwritingOcr(
+        'AAAA',
+        { provider: 'ollama', endpoint: 'http://localhost:11434/v1', model: 'qwen2.5vl', apiKey: '' },
+        'text',
+        'en',
+        networkErrorFetch
+      )
+    ).rejects.toThrow(/ECONNREFUSED/);
   });
 
   it('validates OCR config readiness, ignores highlighters in fingerprints, and persists autoIndex', () => {
@@ -176,9 +255,12 @@ describe('handwritingOcr helpers', () => {
       autoIndex: true,
       autoIndexMode: 'math',
     });
+    // API key must NOT be persisted in plaintext localStorage, only kept in session memory
+    expect(ls.get(OCR_CONFIG_STORAGE_KEY)).not.toContain('sk-123');
     const reloaded = loadOcrConfig();
     expect(reloaded.autoIndex).toBe(true);
     expect(reloaded.autoIndexMode).toBe('math');
+    expect(reloaded.apiKey).toBe('sk-123');
 
     saveOcrConfig({
       provider: 'windows',
@@ -195,7 +277,6 @@ describe('handwritingOcr helpers', () => {
       apiKey: '',
     });
     expect(loadOcrConfig().provider).toBe('local-math');
-    vi.unstubAllGlobals();
   });
 });
 
@@ -226,5 +307,17 @@ describe('PDF text layer helpers', () => {
     expect(strokes[0].points[1].x).toBe(245);
     expect(strokes[1].points[0].x).toBe(100);
     expect(strokes[1].points[1].x).toBe(220);
+
+    // Multi-column rects on nearly the same baseline must NOT merge across a wide column gap
+    const twoCol = buildPdfHighlightStrokes([
+      { x: 400, y: 10, width: 80, height: 16 }, // cy = 18
+      { x: 10, y: 15, width: 80, height: 16 },  // cy = 23 (within 8.8px vertical merge window)
+      { x: 96, y: 14, width: 50, height: 16 },  // adjacent to left column
+    ]);
+    expect(twoCol).toHaveLength(2);
+    expect(twoCol[0].points[0].x).toBe(10);
+    expect(twoCol[0].points[1].x).toBe(146);
+    expect(twoCol[1].points[0].x).toBe(400);
+    expect(twoCol[1].points[1].x).toBe(480);
   });
 });

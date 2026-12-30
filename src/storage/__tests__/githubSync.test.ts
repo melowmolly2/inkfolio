@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AssetRecord, Notebook } from '../../types/note';
 
 const lsMap = new Map<string, string>();
@@ -29,8 +29,10 @@ import { recordNotebookTombstone } from '../localSync';
 import {
   decodeBase64ToUtf8,
   encodeUtf8ToBase64,
+  loadGitHubConfig,
   normalizeGitHubBasePath,
   parseGitHubRepo,
+  saveGitHubConfig,
   syncAllWithGitHub,
   testGitHubConnection,
   type GitHubSyncConfig,
@@ -74,6 +76,11 @@ const baseConfig: GitHubSyncConfig = {
 describe('githubSync', () => {
   beforeEach(() => {
     lsMap.clear();
+    memAssets.clear();
+  });
+
+  afterAll(() => {
+    vi.unstubAllGlobals();
   });
 
   it('parses owner/repo, HTTPS URLs, and git SSH URLs cleanly', () => {
@@ -904,7 +911,7 @@ describe('githubSync', () => {
 
     // 2. Device B edits the notebook without having the 60 MB PDF locally, then syncs again
     const nbEdited: Notebook = { ...structuredClone(nbBase), title: 'Big PDF Note (Annotated)', updatedAt: 5000 };
-    let uploadedPayload: { format?: string; assetRefs?: { id: string; skippedRemote?: boolean }[] } | null = null;
+    let uploadedPayload = null as { format?: string; assetRefs?: { id: string; skippedRemote?: boolean }[] } | null;
     const pushFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       const method = init?.method ?? 'GET';
@@ -1080,5 +1087,340 @@ describe('githubSync', () => {
     expect(merged.pages[1].strokes.map((s) => s.id)).toEqual(['remote-s2']);
     expect(uploadedNb!.pages[0].strokes.map((s) => s.id)).toEqual(['local-s1']);
     expect(uploadedNb!.pages[1].strokes.map((s) => s.id)).toEqual(['remote-s2']);
+  });
+
+  it('prevents silent E2EE-to-plaintext downgrade after restart for both existing and new notebooks', async () => {
+    const cfgWithPass: GitHubSyncConfig = {
+      ...baseConfig,
+      basePath: 'e2ee-downgrade',
+      rememberToken: true,
+      e2eePassphrase: 'secret-passphrase',
+      rememberE2eePassphrase: false,
+      autoSync: true,
+    };
+    saveGitHubConfig(cfgWithPass);
+
+    // Simulate app restart: passphrase is NOT persisted, but e2eeEnabled MUST stay true
+    const reloaded = loadGitHubConfig();
+    expect(reloaded.e2eePassphrase).toBe('');
+    expect(reloaded.e2eeEnabled).toBe(true);
+
+    const existingNb = makeNotebook('nb-e2ee-existing', 'Secret Journal', 2000);
+    const putCalls: string[] = [];
+
+    // 1. Seed encrypted upload with passphrase
+    const seedFetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      if (method === 'GET') return new Response('Not Found', { status: 404 });
+      if (method === 'PUT') return new Response(JSON.stringify({ content: { sha: 'sha-enc-1' } }), { status: 201 });
+      return new Response('Not Found', { status: 404 });
+    }) as unknown as typeof fetch;
+    const r1 = await syncAllWithGitHub(cfgWithPass, [existingNb], seedFetch);
+    expect(r1.uploaded).toBe(1);
+
+    // 2. After restart (e2eePassphrase=''), edit existingNb AND add brandNewNb -> ZERO plaintext PUTs allowed!
+    const editedExisting = { ...existingNb, title: 'Secret Journal Edited', updatedAt: 5000 };
+    const brandNewNb = makeNotebook('nb-e2ee-new', 'Brand New Secret', 6000);
+    const restartFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (method === 'GET' && url.includes('/contents/e2ee-downgrade?ref=main')) {
+        return new Response(
+          JSON.stringify([
+            {
+              type: 'file',
+              name: 'nb-e2ee-existing.inkfolio.json',
+              path: 'e2ee-downgrade/nb-e2ee-existing.inkfolio.json',
+              sha: 'sha-enc-1',
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (method === 'PUT') {
+        putCalls.push(url);
+        return new Response(JSON.stringify({ content: { sha: 'sha-leak' } }), { status: 200 });
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const r2 = await syncAllWithGitHub(reloaded, [editedExisting, brandNewNb], restartFetch);
+    expect(r2.uploaded).toBe(0);
+    expect(putCalls).toHaveLength(0);
+    expect(r2.warnings.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('keeps preserved remote asset refs intact (not corrupted to .enc) when blob is missing locally under E2EE', async () => {
+    const cfg: GitHubSyncConfig = {
+      ...baseConfig,
+      basePath: 'e2ee-preserved-ref',
+      e2eePassphrase: 'e2ee-pass-key',
+    };
+    const fakeSha = 'b'.repeat(64);
+    const remoteAssetPath = `assets/${'d'.repeat(64)}.enc`;
+    const nbBase = makeNotebook('nb-pres-e2ee', 'Preserved E2EE', 2000);
+    nbBase.pages[0].pdfAssetId = 'pdf-remote-only';
+    const remotePkg = {
+      format: 'inkfolio-v2' as const,
+      exportedAt: 2000,
+      notebook: nbBase,
+      assetRefs: [
+        {
+          id: 'pdf-remote-only',
+          sha256: fakeSha,
+          mimeType: 'application/pdf',
+          name: 'remote.pdf',
+          sizeBytes: 1024,
+          createdAt: 1000,
+          ext: 'pdf',
+          remotePath: remoteAssetPath,
+          encrypted: true,
+        },
+      ],
+    };
+    const { encryptJsonWithPassphrase, decryptJsonWithPassphrase } = await import('../e2ee');
+    const remoteEnv = await encryptJsonWithPassphrase(JSON.stringify(remotePkg), cfg.e2eePassphrase!);
+
+    // Seed baseline using matching remote
+    const seedFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (method === 'GET' && url.includes('/contents/e2ee-preserved-ref?ref=main')) {
+        return new Response(
+          JSON.stringify([
+            {
+              type: 'file',
+              name: 'nb-pres-e2ee.inkfolio.json',
+              path: 'e2ee-preserved-ref/nb-pres-e2ee.inkfolio.json',
+              sha: 'sha-p1',
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (method === 'GET' && url.includes('nb-pres-e2ee.inkfolio.json')) {
+        return new Response(
+          JSON.stringify({
+            type: 'file',
+            name: 'nb-pres-e2ee.inkfolio.json',
+            path: 'e2ee-preserved-ref/nb-pres-e2ee.inkfolio.json',
+            sha: 'sha-p1',
+            content: encodeUtf8ToBase64(JSON.stringify(remoteEnv)),
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as unknown as typeof fetch;
+    // Simulate having asset locally during seed, then missing locally during subsequent edit
+    const { encryptBytesWithPassphrase } = await import('../e2ee');
+    const encAsset = await encryptBytesWithPassphrase(new Uint8Array([1, 2, 3]), cfg.e2eePassphrase!);
+    const seedWithAssetFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes(remoteAssetPath)) {
+        return new Response(
+          JSON.stringify({
+            type: 'file',
+            name: `${'d'.repeat(64)}.enc`,
+            path: `e2ee-preserved-ref/${remoteAssetPath}`,
+            sha: 'sha-asset',
+            content: Buffer.from(encAsset).toString('base64'),
+          }),
+          { status: 200 }
+        );
+      }
+      return seedFetch(input, init);
+    }) as unknown as typeof fetch;
+    await syncAllWithGitHub(cfg, [], seedWithAssetFetch);
+
+    // Clear local asset cache so blob is absent locally when editing and pushing
+    memAssets.clear();
+    const nbEdited = { ...structuredClone(nbBase), title: 'Preserved E2EE Edited', updatedAt: 5000 };
+    let uploadedPlainPkg = null as { assetRefs?: Array<{ remotePath: string }> } | null;
+    const pushFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (method === 'PUT' && url.includes('nb-pres-e2ee.inkfolio.json')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { content: string };
+        const env = JSON.parse(decodeBase64ToUtf8(body.content));
+        uploadedPlainPkg = JSON.parse(await decryptJsonWithPassphrase(env, cfg.e2eePassphrase!));
+        return new Response(JSON.stringify({ content: { sha: 'sha-p2' } }), { status: 200 });
+      }
+      return seedFetch(input, init);
+    }) as unknown as typeof fetch;
+
+    const r = await syncAllWithGitHub(cfg, [nbEdited], pushFetch);
+    expect(r.uploaded).toBe(1);
+    // Remote path MUST remain the original preserved path, not rewritten to assets/${fakeSha}.enc
+    expect(uploadedPlainPkg?.assetRefs?.[0]?.remotePath).toBe(remoteAssetPath);
+  });
+
+  it('redacts notebook titles in Git DELETE commit messages under E2EE', async () => {
+    const now = Date.now();
+    const cfg: GitHubSyncConfig = {
+      ...baseConfig,
+      basePath: 'e2ee-redact-del',
+      e2eePassphrase: 'del-secret-key',
+    };
+    const nbSecret = makeNotebook('nb-del-e2ee', 'Top Secret Diary Title', now - 10_000);
+    recordNotebookTombstone(nbSecret.id, now - 1_000);
+    const { encryptJsonWithPassphrase } = await import('../e2ee');
+    const env = await encryptJsonWithPassphrase(
+      JSON.stringify({ format: 'inkfolio-v1', exportedAt: now - 10_000, notebook: nbSecret, assets: [] }),
+      cfg.e2eePassphrase!
+    );
+
+    const deleteMessages: string[] = [];
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (method === 'GET' && url.includes('/contents/e2ee-redact-del?ref=main')) {
+        return new Response(
+          JSON.stringify([
+            {
+              type: 'file',
+              name: 'nb-del-e2ee.inkfolio.json',
+              path: 'e2ee-redact-del/nb-del-e2ee.inkfolio.json',
+              sha: 'sha-del-1',
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (method === 'GET' && url.includes('nb-del-e2ee.inkfolio.json')) {
+        return new Response(
+          JSON.stringify({
+            type: 'file',
+            name: 'nb-del-e2ee.inkfolio.json',
+            path: 'e2ee-redact-del/nb-del-e2ee.inkfolio.json',
+            sha: 'sha-del-1',
+            content: encodeUtf8ToBase64(JSON.stringify(env)),
+          }),
+          { status: 200 }
+        );
+      }
+      if (method === 'DELETE') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { message?: string };
+        deleteMessages.push(body.message ?? '');
+        return new Response(JSON.stringify({ commit: { sha: 'c-del' } }), { status: 200 });
+      }
+      if (method === 'PUT') {
+        return new Response(JSON.stringify({ content: { sha: 'sha-tomb' } }), { status: 200 });
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    await syncAllWithGitHub(cfg, [], mockFetch);
+    expect(deleteMessages).toHaveLength(1);
+    expect(deleteMessages[0]).not.toContain('Top Secret Diary Title');
+    expect(deleteMessages[0]).toContain('encrypted notebook');
+  });
+
+  it('does not double-count downloaded when 3-way auto-merge hits a mid-sync 409 conflict', async () => {
+    const cfg: GitHubSyncConfig = { ...baseConfig, basePath: 'merge-409-count' };
+    const makePage = (id: string, strokeId?: string) => ({
+      id,
+      width: 794,
+      height: 1123,
+      template: 'ruled' as const,
+      lineSpacing: 32,
+      strokes: strokeId
+        ? [
+            {
+              id: strokeId,
+              tool: 'ballpoint' as const,
+              color: '#000',
+              size: 2,
+              opacity: 1,
+              points: [{ x: 10, y: 10, pressure: 0.5, tiltX: 0, tiltY: 0, t: 1 }],
+              bbox: { minX: 10, minY: 10, maxX: 10, maxY: 10 },
+            },
+          ]
+        : [],
+      textBlocks: [],
+      imageBlocks: [],
+    });
+
+    const baseNb = makeNotebook('nb-m409', 'Merge 409', 2000);
+    baseNb.pages = [makePage('p1'), makePage('p2')];
+
+    const seedFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (method === 'GET' && url.includes('/contents/merge-409-count?ref=main')) {
+        return new Response(
+          JSON.stringify([
+            {
+              type: 'file',
+              name: 'nb-m409.inkfolio.json',
+              path: 'merge-409-count/nb-m409.inkfolio.json',
+              sha: 'sha-1',
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          type: 'file',
+          name: 'nb-m409.inkfolio.json',
+          path: 'merge-409-count/nb-m409.inkfolio.json',
+          sha: 'sha-1',
+          content: encodeUtf8ToBase64(
+            JSON.stringify({ format: 'inkfolio-v1', exportedAt: 2000, notebook: baseNb, assets: [] })
+          ),
+        }),
+        { status: 200 }
+      );
+    }) as unknown as typeof fetch;
+    await syncAllWithGitHub(cfg, [baseNb], seedFetch);
+
+    const localNb = { ...baseNb, updatedAt: 3000, pages: [makePage('p1', 'ls1'), makePage('p2')] };
+    const remoteV2 = { ...baseNb, updatedAt: 3500, pages: [makePage('p1'), makePage('p2', 'rs2')] };
+    const remoteV3 = { ...baseNb, updatedAt: 4000, title: 'Remote V3', pages: [makePage('p1'), makePage('p2', 'rs3')] };
+    let fileGets = 0;
+
+    const raceFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (method === 'GET' && url.includes('/contents/merge-409-count?ref=main')) {
+        return new Response(
+          JSON.stringify([
+            {
+              type: 'file',
+              name: 'nb-m409.inkfolio.json',
+              path: 'merge-409-count/nb-m409.inkfolio.json',
+              sha: 'sha-2',
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (method === 'GET' && url.includes('nb-m409.inkfolio.json')) {
+        fileGets++;
+        const nb = fileGets === 1 ? remoteV2 : remoteV3;
+        return new Response(
+          JSON.stringify({
+            type: 'file',
+            name: 'nb-m409.inkfolio.json',
+            path: 'merge-409-count/nb-m409.inkfolio.json',
+            sha: fileGets === 1 ? 'sha-2' : 'sha-3',
+            content: encodeUtf8ToBase64(
+              JSON.stringify({ format: 'inkfolio-v1', exportedAt: nb.updatedAt, notebook: nb, assets: [] })
+            ),
+          }),
+          { status: 200 }
+        );
+      }
+      if (method === 'PUT') {
+        return new Response(JSON.stringify({ message: 'sha does not match' }), { status: 409 });
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const res = await syncAllWithGitHub(cfg, [localNb], raceFetch);
+    expect(res.uploaded).toBe(0);
+    expect(res.downloaded).toBe(1);
+    expect(res.importedNotebooks.some((n) => n.id === 'nb-m409' && n.title === 'Remote V3')).toBe(true);
   });
 });

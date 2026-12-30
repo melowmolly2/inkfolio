@@ -1,4 +1,4 @@
-import { BookmarkSimple, Copy, Plus, Trash } from '@phosphor-icons/react';
+import { ArrowDown, ArrowUp, BookmarkSimple, Copy, Plus, Trash } from '@phosphor-icons/react';
 import {
   LINE_SPACING_STEP,
   MAX_LINE_SPACING,
@@ -20,6 +20,7 @@ interface PageHeaderBarProps {
   setPageTemplate: (pageId: string, template: PaperTemplate) => void;
   setPageLineSpacing: (pageId: string, lineSpacing: number) => void;
   togglePageBookmark: (pageId: string) => void;
+  addPageBefore: (beforePageId: string) => void;
   addPage: (afterPageId: string) => void;
   duplicatePage: (pageId: string) => void;
   deletePage: (pageId: string) => void;
@@ -33,6 +34,7 @@ export function PageHeaderBar({
   setPageTemplate,
   setPageLineSpacing,
   togglePageBookmark,
+  addPageBefore,
   addPage,
   duplicatePage,
   deletePage,
@@ -135,11 +137,24 @@ export function PageHeaderBar({
         </button>
         <button
           type="button"
+          data-testid="page-add-above-btn"
+          onClick={() => addPageBefore(page.id)}
+          title={t('page.ctxInsertAbove')}
+          aria-label={t('page.ctxInsertAbove')}
+          className="flex items-center gap-0.5 rounded px-1.5 py-0.5 hover:bg-zinc-200/70 dark:hover:bg-zinc-800"
+        >
+          <Plus size={11} />
+          <ArrowUp size={11} />
+        </button>
+        <button
+          type="button"
+          data-testid="page-add-below-btn"
           onClick={() => addPage(page.id)}
           title={t('page.insertBelow')}
           className="flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-zinc-200/70 dark:hover:bg-zinc-800"
         >
           <Plus size={12} />
+          <ArrowDown size={11} />
           <span>{t('overview.addPage')}</span>
         </button>
         <button

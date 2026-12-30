@@ -62,6 +62,7 @@ export function TabBar() {
               aria-selected={isActive}
               tabIndex={0}
               onKeyDown={(e) => {
+                if (e.target !== e.currentTarget) return;
                 if (e.key === 'Enter' || e.key === ' ') {
                   e.preventDefault();
                   selectNotebook(nb.id);
@@ -121,7 +122,7 @@ export function TabBar() {
         }`}
       >
         <Columns size={14} />
-        <span className="hidden md:inline">Split</span>
+        <span className="hidden md:inline">{t('tabs.openSplit')}</span>
       </button>
     </div>
   );

@@ -4,7 +4,11 @@ import {
   ArrowClockwise,
   ArrowCounterClockwise,
   CornersIn,
+  Eraser,
+  Feather,
+  Pen,
   Plus,
+  Shapes,
 } from '@phosphor-icons/react';
 import { FloatingToolbar } from './components/FloatingToolbar';
 import { PageCanvas } from './components/PageCanvas';
@@ -22,8 +26,9 @@ import {
   renderStrokesToPngDataUrl,
   runHandwritingOcr,
 } from './engine/handwritingOcr';
+import { handleWindowPasteEvent } from './components/canvas/canvasClipboard';
 import { getTheme } from './engine/themes';
-import { clampZoom, computeWheelZoom } from './engine/zoom';
+import { clampZoom, computeWheelZoom, stepZoom } from './engine/zoom';
 import { parseCollabInviteLink } from './storage/collabCrypto';
 import { computeNotebookContentHash, isTauriRuntime } from './storage/localSync';
 import { checkForAppUpdate } from './storage/updater';
@@ -91,7 +96,9 @@ export function App() {
     activePageId,
     zoom,
     setZoom,
+    activeTool,
     setActiveTool,
+    togglePenEraser,
     undo,
     redo,
     setSearchOpen,
@@ -102,6 +109,9 @@ export function App() {
     syncSystemTheme,
     focusMode,
     setFocusMode,
+    zenMode,
+    setZenMode,
+    toggleZenMode,
     clearSelection,
     deleteSelection,
     copySelection,
@@ -140,7 +150,9 @@ export function App() {
         activePageId: s.activePageId,
         zoom: s.zoom,
         setZoom: s.setZoom,
+        activeTool: s.activeTool,
         setActiveTool: s.setActiveTool,
+        togglePenEraser: s.togglePenEraser,
         undo: s.undo,
         redo: s.redo,
         setSearchOpen: s.setSearchOpen,
@@ -151,6 +163,9 @@ export function App() {
         syncSystemTheme: s.syncSystemTheme,
         focusMode: s.focusMode,
         setFocusMode: s.setFocusMode,
+        zenMode: s.zenMode,
+        setZenMode: s.setZenMode,
+        toggleZenMode: s.toggleZenMode,
         clearSelection: s.clearSelection,
         deleteSelection: s.deleteSelection,
         copySelection: s.copySelection,
@@ -184,13 +199,13 @@ export function App() {
   const cleanupSplitDragRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
-    if (!splitNotebookId || focusMode) {
+    if (!splitNotebookId || focusMode || zenMode) {
       cleanupSplitDragRef.current?.();
     }
     return () => {
       cleanupSplitDragRef.current?.();
     };
-  }, [splitNotebookId, focusMode]);
+  }, [splitNotebookId, focusMode, zenMode]);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const previousToolRef = useRef(useAppStore.getState().activeTool);
@@ -219,7 +234,7 @@ export function App() {
     if (!initialized || !isTauriRuntime() || typeof window === 'undefined') return;
     let cancelled = false;
     const timer = window.setTimeout(() => {
-      const version = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.3.0';
+      const version = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.4.0';
       void checkForAppUpdate(version).then((res) => {
         if (cancelled || res.status !== 'available') return;
         useAppStore.getState().showToast(
@@ -246,17 +261,56 @@ export function App() {
     void import('./storage/collabSession').then(({ startCollabSession }) => {
       if (cancelled) return;
       const st = useAppStore.getState();
-      const targetNb =
-        st.notebooks.find((n) => n.id === st.activeNotebookId) ?? st.notebooks[0];
-      if (!targetNb) return;
+      const collabNotebookId = `collab-${parsed.roomId}`;
+      const existingNb = st.notebooks.find((n) => n.id === collabNotebookId);
+      let targetNb = existingNb;
+      if (!targetNb) {
+        const now = Date.now();
+        targetNb = {
+          id: collabNotebookId,
+          title: `Shared Room ${parsed.roomId.slice(0, 8)}`,
+          folderId: null,
+          tags: ['collab'],
+          coverColor: '#2563eb',
+          defaultTemplate: 'blank',
+          defaultPageSize: 'a4',
+          starred: false,
+          createdAt: now,
+          updatedAt: now,
+          pages: [
+            {
+              id: `page-${crypto.randomUUID()}`,
+              width: 794,
+              height: 1123,
+              template: 'blank',
+              lineSpacing: 28,
+              strokes: [],
+              textBlocks: [],
+              imageBlocks: [],
+            },
+          ],
+        };
+        useAppStore.setState((s) => ({
+          notebooks: [targetNb!, ...s.notebooks],
+          openTabIds: s.openTabIds.includes(targetNb!.id)
+            ? s.openTabIds
+            : [...s.openTabIds, targetNb!.id],
+          activeNotebookId: targetNb!.id,
+          activePageId: targetNb!.pages[0]?.id ?? null,
+          selection: null,
+        }));
+      } else {
+        st.selectNotebook(targetNb.id);
+      }
+      const boundId = targetNb.id;
       const session = startCollabSession({
         roomId: parsed.roomId,
         key: parsed.key,
-        notebookId: targetNb.id,
+        notebookId: boundId,
         relayUrl: parsed.relayUrl,
         callbacks: {
-          onRemoteUpdate: (pages, title) => {
-            useAppStore.getState().applyCollabNotebookUpdate(targetNb.id, pages, title);
+          onRemoteUpdate: (pages, title, metaPatch) => {
+            useAppStore.getState().applyCollabNotebookUpdate(boundId, pages, title, metaPatch);
           },
           onPeersChange: (peers) => {
             useAppStore.getState().setRemotePeers(peers);
@@ -284,13 +338,24 @@ export function App() {
     let cancelled = false;
     void import('./storage/collabSession').then(({ getActiveCollabSession }) => {
       if (cancelled) return;
-      let lastRef: unknown = null;
+      const initialNb = useAppStore
+        .getState()
+        .notebooks.find((n) => n.id === collabNotebookId);
+      let lastPagesRef: unknown = initialNb ? initialNb.pages : null;
+      let lastTitle: string | null = initialNb ? initialNb.title : null;
+      let lastMetaKey: string | null = initialNb
+        ? `${initialNb.defaultTemplate}|${initialNb.defaultPageSize}|${initialNb.defaultLineSpacing ?? ''}`
+        : null;
       unsub = useAppStore.subscribe((state) => {
         const session = getActiveCollabSession();
         if (!session || session.notebookId !== collabNotebookId) return;
         const nb = state.notebooks.find((n) => n.id === collabNotebookId);
-        if (!nb || nb.pages === lastRef) return;
-        lastRef = nb.pages;
+        if (!nb) return;
+        const metaKey = `${nb.defaultTemplate}|${nb.defaultPageSize}|${nb.defaultLineSpacing ?? ''}`;
+        if (nb.pages === lastPagesRef && nb.title === lastTitle && metaKey === lastMetaKey) return;
+        lastPagesRef = nb.pages;
+        lastTitle = nb.title;
+        lastMetaKey = metaKey;
         session.syncFromLocalNotebook(nb);
       });
     });
@@ -315,6 +380,10 @@ export function App() {
       if (cancelled || inFlight[provider]) return;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       if (reason === 'interval' && typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return;
+      }
+      if (isPointerDrawingActive()) {
+        timers.push(window.setTimeout(() => void runAutoSync(provider, reason), 2000));
         return;
       }
       const now = Date.now();
@@ -428,13 +497,28 @@ export function App() {
   }, [initialized]);
 
   // Background handwriting OCR indexer (runs when idle ~6s after stroke edits)
+  const autoOcrInFlightRef = useRef(false);
+  const autoOcrBackoffUntilRef = useRef(0);
   const activeNbUpdatedAt = activeNb?.updatedAt ?? 0;
   useEffect(() => {
     if (!initialized || typeof window === 'undefined') return;
     let cancelled = false;
     let timerId: number | null = null;
-    let inFlight = false;
-    let backoffUntil = 0;
+
+    const isRemoteOcrProvider = (cfg: ReturnType<typeof loadOcrConfig>): boolean => {
+      if (cfg.provider === 'windows' || cfg.provider === 'local-math') return false;
+      if (cfg.provider === 'ollama') {
+        try {
+          const host = new URL(cfg.endpoint).hostname.toLowerCase();
+          if (host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]') {
+            return false;
+          }
+        } catch {
+          return false;
+        }
+      }
+      return true;
+    };
 
     const scheduleIdleScan = (delayMs = 6000) => {
       if (cancelled) return;
@@ -448,17 +532,19 @@ export function App() {
     };
 
     const runOnePage = async () => {
-      if (cancelled || inFlight) return;
-      if (Date.now() < backoffUntil) return;
+      if (cancelled || autoOcrInFlightRef.current) return;
+      if (Date.now() < autoOcrBackoffUntilRef.current) return;
       if (isPointerDrawingActive()) {
         scheduleIdleScan(4000);
         return;
       }
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
 
       const cfg = loadOcrConfig();
       if (!cfg.autoIndex || !isOcrConfigReady(cfg)) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false && isRemoteOcrProvider(cfg)) {
+        return;
+      }
 
       const state = useAppStore.getState();
       const nb = state.notebooks.find((n) => n.id === state.activeNotebookId);
@@ -473,7 +559,7 @@ export function App() {
       for (const p of orderedPages) {
         const fp = computeStrokesFingerprint(p.strokes);
         if (!fp) continue;
-        if (p.ocrFingerprint === fp && Boolean(p.ocrText?.trim())) continue;
+        if (p.ocrFingerprint === fp) continue;
         targetPage = p;
         targetFp = fp;
         break;
@@ -484,7 +570,7 @@ export function App() {
       const rendered = renderStrokesToPngDataUrl(hwStrokes);
       if (!rendered) return;
 
-      inFlight = true;
+      autoOcrInFlightRef.current = true;
       try {
         const text = await runHandwritingOcr(
           rendered.base64,
@@ -509,16 +595,22 @@ export function App() {
         }
         scheduleIdleScan(2000);
       } catch (err) {
-        backoffUntil = Date.now() + 60_000;
+        autoOcrBackoffUntilRef.current = Date.now() + 60_000;
         console.warn('[InkFolio auto-ocr]', err);
       } finally {
-        inFlight = false;
+        autoOcrInFlightRef.current = false;
       }
     };
 
-    const onCfgChanged = () => scheduleIdleScan(2500);
+    const onCfgChanged = () => {
+      autoOcrBackoffUntilRef.current = 0;
+      scheduleIdleScan(2500);
+    };
     const onStorage = (ev: StorageEvent) => {
-      if (ev.key === OCR_CONFIG_STORAGE_KEY) scheduleIdleScan(2500);
+      if (ev.key === OCR_CONFIG_STORAGE_KEY) {
+        autoOcrBackoffUntilRef.current = 0;
+        scheduleIdleScan(2500);
+      }
     };
 
     scheduleIdleScan(6000);
@@ -552,12 +644,13 @@ export function App() {
 
   const handleFitWidth = useCallback(() => {
     const el = scrollRef.current;
-    const page = activeNb?.pages[0];
+    const page =
+      activeNb?.pages.find((p) => p.id === activePageId) ?? activeNb?.pages[0];
     if (!el || !page) return;
     const horizontalInset = focusMode ? 10 : 18;
     const available = Math.max(320, el.clientWidth - horizontalInset);
     setZoom(available / page.width);
-  }, [activeNb, focusMode, setZoom]);
+  }, [activeNb, activePageId, focusMode, setZoom]);
 
   const toggleFocusMode = useCallback(
     async (explicit?: boolean) => {
@@ -598,9 +691,9 @@ export function App() {
 
       if (next) {
         setTimeout(() => {
-          const page = useAppStore
-            .getState()
-            .notebooks.find((n) => n.id === useAppStore.getState().activeNotebookId)?.pages[0];
+          const st = useAppStore.getState();
+          const nb = st.notebooks.find((n) => n.id === st.activeNotebookId);
+          const page = nb?.pages.find((p) => p.id === st.activePageId) ?? nb?.pages[0];
           const el = scrollRef.current;
           if (page && el) {
             setZoom(Math.max(320, el.clientWidth - 24) / page.width);
@@ -617,6 +710,35 @@ export function App() {
       if (!(target instanceof HTMLElement)) return false;
       const tag = target.tagName;
       return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+    };
+
+    const isInteractiveControl = (target: EventTarget | null) => {
+      if (!(target instanceof HTMLElement)) return false;
+      return Boolean(
+        target.closest('button, a, [role="button"], [role="tab"], [role="menuitem"], summary')
+      );
+    };
+
+    const hasOpenModal = () => {
+      const st = useAppStore.getState();
+      if (
+        st.collabModalOpen ||
+        st.helpModalOpen ||
+        Boolean(st.conflictModalNotebookId) ||
+        st.ocrModalOpen ||
+        st.webdavModalOpen ||
+        st.exportOpen ||
+        st.newNotebookOpen ||
+        st.pageOverviewOpen ||
+        st.searchOpen ||
+        st.onboardingOpen
+      ) {
+        return true;
+      }
+      return (
+        typeof document !== 'undefined' &&
+        Boolean(document.querySelector('[role="dialog"][aria-modal="true"]'))
+      );
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
@@ -659,13 +781,13 @@ export function App() {
 
       if (mod && (e.key === '=' || e.key === '+' || e.code === 'NumpadAdd')) {
         e.preventDefault();
-        setZoom(useAppStore.getState().zoom + 0.1);
+        setZoom(stepZoom(useAppStore.getState().zoom, 1));
         return;
       }
 
       if (mod && (e.key === '-' || e.code === 'NumpadSubtract')) {
         e.preventDefault();
-        setZoom(useAppStore.getState().zoom - 0.1);
+        setZoom(stepZoom(useAppStore.getState().zoom, -1));
         return;
       }
 
@@ -730,8 +852,10 @@ export function App() {
       }
 
       if (isEditingText(e.target)) return;
+      if (hasOpenModal()) return;
 
       if (e.code === 'Space' && !e.repeat) {
+        if (isInteractiveControl(e.target)) return;
         e.preventDefault();
         const currentTool = useAppStore.getState().activeTool;
         if (currentTool !== 'pan') {
@@ -773,17 +897,28 @@ export function App() {
         return;
       }
 
-      if (e.key === 'Escape' && useAppStore.getState().selection) {
+      if (e.key === 'Escape' && !e.defaultPrevented && useAppStore.getState().selection) {
         clearSelection();
         return;
       }
 
-      if (e.key === 'Escape' && useAppStore.getState().focusMode) {
+      if (e.key === 'Escape' && !e.defaultPrevented && useAppStore.getState().focusMode) {
         void toggleFocusMode(false);
         return;
       }
 
-      if (mod) return;
+      if (e.key === 'Escape' && !e.defaultPrevented && useAppStore.getState().zenMode) {
+        setZenMode(false);
+        return;
+      }
+
+      if (e.altKey && !mod && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        toggleZenMode();
+        return;
+      }
+
+      if (mod || e.altKey) return;
 
       if (e.key === '?') {
         e.preventDefault();
@@ -801,8 +936,17 @@ export function App() {
         case 'e':
           setActiveTool('eraser');
           break;
+        case 'x':
+          togglePenEraser();
+          break;
+        case 'g':
+          setActiveTool('shape');
+          break;
         case 'l':
           setActiveTool('lasso');
+          break;
+        case 's':
+          setActiveTool('snip');
           break;
         case 't':
           setActiveTool('text');
@@ -859,6 +1003,9 @@ export function App() {
     redo,
     setActiveTool,
     setFocusMode,
+    setZenMode,
+    togglePenEraser,
+    toggleZenMode,
     setNewNotebookOpen,
     setPageOverviewOpen,
     setSearchOpen,
@@ -946,40 +1093,12 @@ export function App() {
   // Clipboard paste (images or InkFolio selection)
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
-
-      const items = Array.from(e.clipboardData?.items ?? []);
-      const plainText = e.clipboardData?.getData('text/plain') || '';
-      const internalClip = useAppStore.getState().clipboard;
-      const targetPageId = activePageId ?? activeNb?.pages[0]?.id;
-      const shouldPreferInternal =
-        internalClip &&
-        targetPageId &&
-        (plainText.startsWith('inkfolio:selection:') ||
-          (!internalClip.markerSynced &&
-            Date.now() - internalClip.copiedAt < 8000 &&
-            internalClip.imageBlocks.length === 0));
-      if (shouldPreferInternal) {
-        e.preventDefault();
-        pasteClipboard(targetPageId);
-        return;
-      }
-
-      const imgItem = items.find((it) => it.type.startsWith('image/'));
-      if (imgItem && targetPageId) {
-        const file = imgItem.getAsFile();
-        if (file) {
-          e.preventDefault();
-          void addImageFromFile(targetPageId, file);
-          return;
-        }
-      }
-
-      if (internalClip && targetPageId) {
-        e.preventDefault();
-        pasteClipboard(targetPageId);
-      }
+      handleWindowPasteEvent(e, {
+        targetPageId: activePageId ?? activeNb?.pages[0]?.id,
+        getInternalClip: () => useAppStore.getState().clipboard,
+        pasteClipboard,
+        addImageFromFile,
+      });
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
@@ -1016,11 +1135,75 @@ export function App() {
 
   return (
     <div className="flex h-dvh w-full flex-col overflow-hidden bg-zinc-100 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
-      {!focusMode && (
+      {!focusMode && !zenMode && (
         <>
           <TopBar onFitWidth={handleFitWidth} onToggleFocusMode={() => void toggleFocusMode()} />
           <TabBar />
         </>
+      )}
+
+      {zenMode && !focusMode && (
+        <div
+          data-testid="zen-exit-pill"
+          className="fixed top-3 right-3 z-40 flex items-center gap-1 rounded-full border border-zinc-200/90 bg-white/90 px-2 py-1 shadow-lg backdrop-blur-md dark:border-zinc-700/80 dark:bg-zinc-900/90"
+        >
+          <button
+            type="button"
+            disabled={!canUndo}
+            onClick={undo}
+            title={t('topbar.undo')}
+            className="flex h-7 w-7 items-center justify-center rounded-full text-zinc-700 hover:bg-zinc-100 disabled:opacity-35 dark:text-zinc-300 dark:hover:bg-zinc-800"
+          >
+            <ArrowCounterClockwise size={14} />
+          </button>
+          <button
+            type="button"
+            disabled={!canRedo}
+            onClick={redo}
+            title={t('topbar.redo')}
+            className="flex h-7 w-7 items-center justify-center rounded-full text-zinc-700 hover:bg-zinc-100 disabled:opacity-35 dark:text-zinc-300 dark:hover:bg-zinc-800"
+          >
+            <ArrowClockwise size={14} />
+          </button>
+          <span className="h-4 w-px bg-zinc-200 dark:bg-zinc-700" />
+          <button
+            type="button"
+            onClick={togglePenEraser}
+            title={t('zen.quickPenEraser')}
+            aria-label={t('zen.quickPenEraser')}
+            className={`flex h-7 w-7 items-center justify-center rounded-full transition-colors ${
+              activeTool === 'eraser'
+                ? 'bg-blue-600 text-white'
+                : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800'
+            }`}
+          >
+            {activeTool === 'eraser' ? <Eraser size={14} /> : <Pen size={14} />}
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTool('shape')}
+            title={t('tool.shape')}
+            aria-label={t('tool.shape')}
+            className={`flex h-7 w-7 items-center justify-center rounded-full transition-colors ${
+              activeTool === 'shape'
+                ? 'bg-blue-600 text-white'
+                : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800'
+            }`}
+          >
+            <Shapes size={14} />
+          </button>
+          <span className="h-4 w-px bg-zinc-200 dark:bg-zinc-700" />
+          <button
+            type="button"
+            data-testid="zen-exit-btn"
+            onClick={() => setZenMode(false)}
+            title={t('app.exitZenTitle')}
+            className="flex h-7 items-center gap-1 rounded-full bg-blue-600 px-2.5 text-xs font-medium text-white hover:bg-blue-700"
+          >
+            <Feather size={13} />
+            <span>{t('app.exitZen')}</span>
+          </button>
+        </div>
       )}
 
       {focusMode && (
@@ -1059,8 +1242,8 @@ export function App() {
       )}
 
       <div ref={workspaceRowRef} className="flex flex-1 min-h-0 overflow-hidden">
-        {!focusMode && <Sidebar />}
-        {!focusMode && pdfOutlineOpen && (
+        {!focusMode && !zenMode && <Sidebar />}
+        {!focusMode && !zenMode && pdfOutlineOpen && (
           <Suspense fallback={null}>
             <PdfOutlinePanel />
           </Suspense>
@@ -1076,7 +1259,7 @@ export function App() {
             {activeNb ? (
               <div
                 className={`mx-auto flex min-w-fit flex-col items-center gap-7 pt-6 pb-28 ${
-                  focusMode ? 'px-1' : 'px-2'
+                  focusMode || zenMode ? 'px-1' : 'px-2'
                 }`}
               >
                 {activeNb.pages.map((page, idx) => (
@@ -1115,7 +1298,7 @@ export function App() {
             )}
           </main>
 
-          {activeNb?.defaultPageSize === 'infinite' && !focusMode && (() => {
+          {activeNb?.defaultPageSize === 'infinite' && !focusMode && !zenMode && (() => {
             const activeInfinitePage =
               activeNb.pages.find((p) => p.id === activePageId) ?? activeNb.pages[0];
             return activeInfinitePage ? (
@@ -1126,7 +1309,7 @@ export function App() {
           })()}
         </div>
 
-        {splitNotebookId && !focusMode && (
+        {splitNotebookId && !focusMode && !zenMode && (
           <>
             <div
               role="separator"
@@ -1185,7 +1368,7 @@ export function App() {
         {ocrModalOpen && <OcrModal />}
         {helpModalOpen && <HelpModal />}
         {collabModalOpen && <CollabModal />}
-        {onboardingOpen && <OnboardingTour />}
+        {onboardingOpen && !zenMode && <OnboardingTour />}
         {conflictModalNotebookId && <ConflictDiffModal />}
       </Suspense>
       <ToastHost />

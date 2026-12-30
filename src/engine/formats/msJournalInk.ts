@@ -16,7 +16,7 @@ function readVarint(buf: Uint8Array, startPos: number): { val: number; pos: numb
   let val = 0n;
   let shift = 0n;
   let pos = startPos;
-  while (pos < buf.length && shift <= 56n) {
+  while (pos < buf.length && shift <= 63n) {
     const byte = buf[pos++];
     val |= BigInt(byte & 0x7f) << shift;
     if ((byte & 0x80) === 0) break;
@@ -288,7 +288,7 @@ export async function importMsJournalInkBuffer(
     }
 
     const pagesRes = db.exec(
-      'SELECT hex(id) as id, page_order, page_type_id, style_id FROM pages ORDER BY page_order ASC'
+      'SELECT id, hex(id) as id_hex, page_order, page_type_id, style_id FROM pages ORDER BY page_order ASC'
     );
     const pageRows = pagesRes[0]?.values ?? [];
 
@@ -303,9 +303,10 @@ export async function importMsJournalInkBuffer(
     }
 
     const rasterStmt = db.prepare(
-      'SELECT bytes FROM blobs WHERE hex(owner_id) = ? AND ordinal IN (0, 1) ORDER BY ordinal ASC LIMIT 1'
+      'SELECT bytes FROM blobs WHERE owner_id = ? AND ordinal IN (0, 1) ORDER BY ordinal ASC LIMIT 1'
     );
-    const readRasterBytes = (ownerId: string): Uint8Array | null => {
+    const readRasterBytes = (ownerId: Uint8Array | string | null): Uint8Array | null => {
+      if (ownerId === null) return null;
       try {
         rasterStmt.bind([ownerId]);
         if (rasterStmt.step()) {
@@ -321,21 +322,29 @@ export async function importMsJournalInkBuffer(
     // Embedded PDF raster pages per page_id
     const pdfImagesByPage = new Map<
       string,
-      { ownerId: string; x: number; y: number; width: number; height: number }[]
+      {
+        ownerId: Uint8Array | string | null;
+        ownerHex: string;
+        x: number;
+        y: number;
+        width: number;
+        height: number;
+      }[]
     >();
     try {
       const pdfRes = db.exec(
-        'SELECT hex(page_id), hex(pdf_page_id), x, y, width, height FROM pdf_pages'
+        'SELECT hex(page_id), pdf_page_id, hex(pdf_page_id), x, y, width, height FROM pdf_pages'
       );
       for (const row of pdfRes[0]?.values ?? []) {
         const pageHex = String(row[0]);
         const list = pdfImagesByPage.get(pageHex) ?? [];
         list.push({
-          ownerId: String(row[1]),
-          x: Number(row[2]) || 0,
-          y: Number(row[3]) || 0,
-          width: Number(row[4]) || 644,
-          height: Number(row[5]) || 912,
+          ownerId: (row[1] as Uint8Array | string | null) ?? null,
+          ownerHex: String(row[2]),
+          x: Number(row[3]) || 0,
+          y: Number(row[4]) || 0,
+          width: Number(row[5]) || 644,
+          height: Number(row[6]) || 912,
         });
         pdfImagesByPage.set(pageHex, list);
       }
@@ -346,21 +355,29 @@ export async function importMsJournalInkBuffer(
     // Embedded image content objects per page_id
     const objectsByPage = new Map<
       string,
-      { ownerId: string; x: number; y: number; width: number; height: number }[]
+      {
+        ownerId: Uint8Array | string | null;
+        ownerHex: string;
+        x: number;
+        y: number;
+        width: number;
+        height: number;
+      }[]
     >();
     try {
       const objRes = db.exec(
-        'SELECT hex(page_id), hex(id), x, y, width, height FROM content_objects'
+        'SELECT hex(page_id), id, hex(id), x, y, width, height FROM content_objects'
       );
       for (const row of objRes[0]?.values ?? []) {
         const pageHex = String(row[0]);
         const list = objectsByPage.get(pageHex) ?? [];
         list.push({
-          ownerId: String(row[1]),
-          x: Number(row[2]) || 40,
-          y: Number(row[3]) || 40,
-          width: Number(row[4]) || 300,
-          height: Number(row[5]) || 200,
+          ownerId: (row[1] as Uint8Array | string | null) ?? null,
+          ownerHex: String(row[2]),
+          x: Number(row[3]) || 40,
+          y: Number(row[4]) || 40,
+          width: Number(row[5]) || 300,
+          height: Number(row[6]) || 200,
         });
         objectsByPage.set(pageHex, list);
       }
@@ -375,16 +392,18 @@ export async function importMsJournalInkBuffer(
 
     try {
       for (const row of pageRows) {
-        const pageHex = String(row[0]);
-        const pageTypeId = Number(row[2]) || 0;
-        const styleId = String(row[3] ?? '');
+        const pageIdRaw = (row[0] as Uint8Array | string | null) ?? null;
+        const pageHex = String(row[1]);
+        const pageTypeId = Number(row[3]) || 0;
+        const styleId = String(row[4] ?? '');
 
         const inkBytes = inkMap.get(pageHex);
         const strokes = inkBytes ? parseMsJournalInkBlob(inkBytes) : [];
 
         const imageBlocks: ImageBlock[] = [];
         const attachRaster = (
-          ownerId: string,
+          ownerId: Uint8Array | string | null,
+          ownerHex: string,
           x: number,
           y: number,
           width: number,
@@ -397,7 +416,7 @@ export async function importMsJournalInkBuffer(
           const mime = isPngBytes(imgBytes) ? 'image/png' : 'image/jpeg';
           const ext = mime === 'image/png' ? 'png' : 'jpg';
           const assetId = `ink-img-${crypto.randomUUID()}`;
-          pendingAssets.push(makeAssetRecord(assetId, mime, `${ownerId}.${ext}`, imgBytes));
+          pendingAssets.push(makeAssetRecord(assetId, mime, `${ownerHex}.${ext}`, imgBytes));
           imageBlocks.push({
             id: `ib-${crypto.randomUUID()}`,
             assetId,
@@ -409,15 +428,15 @@ export async function importMsJournalInkBuffer(
         };
 
         for (const pImg of pdfImagesByPage.get(pageHex) ?? []) {
-          attachRaster(pImg.ownerId, pImg.x, pImg.y, pImg.width, pImg.height);
+          attachRaster(pImg.ownerId, pImg.ownerHex, pImg.x, pImg.y, pImg.width, pImg.height);
         }
         for (const obj of objectsByPage.get(pageHex) ?? []) {
-          attachRaster(obj.ownerId, obj.x, obj.y, obj.width, obj.height);
+          attachRaster(obj.ownerId, obj.ownerHex, obj.x, obj.y, obj.width, obj.height);
         }
 
         // Fallback: if page had no vector strokes and no embedded PDF/photo, attach ordinal 0 PNG snapshot
         if (strokes.length === 0 && imageBlocks.length === 0) {
-          const previewPng = readRasterBytes(pageHex);
+          const previewPng = readRasterBytes(pageIdRaw);
           if (
             previewPng &&
             isPngBytes(previewPng) &&

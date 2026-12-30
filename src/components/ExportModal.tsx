@@ -42,6 +42,23 @@ function ExportModalContent() {
   }, []);
 
   const activeNb = notebooks.find((n) => n.id === activeNotebookId);
+
+  useEffect(() => {
+    if (!activeNb) {
+      setExportOpen(false);
+      return;
+    }
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (!busyRef.current) setExportOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [activeNb, setExportOpen]);
+
   if (!activeNb) return null;
 
   const activePage =
@@ -102,6 +119,8 @@ function ExportModalContent() {
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
       onClick={() => {
         if (!busy) setExportOpen(false);
       }}
@@ -109,7 +128,7 @@ function ExportModalContent() {
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md rounded-2xl border border-zinc-200 bg-white p-5 shadow-2xl dark:border-zinc-700 dark:bg-zinc-900 space-y-4"
+        className="w-full max-h-[90vh] max-w-md overflow-y-auto rounded-2xl border border-zinc-200 bg-white p-5 shadow-2xl dark:border-zinc-700 dark:bg-zinc-900 space-y-4"
       >
         <div className="flex items-center justify-between">
           <div>

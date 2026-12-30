@@ -12,7 +12,7 @@
     ProcessorArchitecture="x64" />
 
   <Properties>
-    <DisplayName>InkFolio Notes</DisplayName>
+    <DisplayName>InkFolio</DisplayName>
     <PublisherDisplayName>__MSIX_PUBLISHER_DISPLAY_NAME__</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
@@ -46,7 +46,7 @@
       Executable="inkfolio.exe"
       EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
-        DisplayName="InkFolio Notes"
+        DisplayName="InkFolio"
         Description="Lightweight handwritten note-taking app with stylus, PDF, and Markdown/KaTeX support"
         BackgroundColor="transparent"
         Square150x150Logo="Assets\Square150x150Logo.png"

@@ -60,12 +60,26 @@ function ensureWorker(): Worker {
       req.resolve(msg.text);
     }
   });
-  w.addEventListener('error', (err) => {
-    const error = new Error(err.message || 'Offline Math OCR worker error');
+  const resetBrokenWorker = (message: string) => {
+    if (workerInstance === w) {
+      workerInstance = null;
+    }
+    try {
+      w.terminate();
+    } catch {
+      // Ignore termination errors on already-dead workers
+    }
+    const error = new Error(message);
     for (const req of pending.values()) {
       req.reject(error);
     }
     pending.clear();
+  };
+  w.addEventListener('error', (err) => {
+    resetBrokenWorker(err.message || 'Offline Math OCR worker error');
+  });
+  w.addEventListener('messageerror', () => {
+    resetBrokenWorker('Offline Math OCR worker message deserialization error');
   });
   workerInstance = w;
   return w;
@@ -80,7 +94,12 @@ export async function preloadOfflineMathModel(opts?: {
   const id = nextRequestId++;
   await new Promise<string>((resolve, reject) => {
     pending.set(id, { resolve, reject, onProgress: opts?.onProgress });
-    w.postMessage({ type: 'preload', id, modelId });
+    try {
+      w.postMessage({ type: 'preload', id, modelId });
+    } catch (err) {
+      pending.delete(id);
+      reject(err instanceof Error ? err : new Error(String(err)));
+    }
   });
 }
 
@@ -100,7 +119,12 @@ export async function runOfflineMathOcr(
 
   return new Promise<string>((resolve, reject) => {
     pending.set(id, { resolve, reject, onProgress: opts?.onProgress });
-    w.postMessage({ type: 'recognize', id, modelId, dataUrl });
+    try {
+      w.postMessage({ type: 'recognize', id, modelId, dataUrl });
+    } catch (err) {
+      pending.delete(id);
+      reject(err instanceof Error ? err : new Error(String(err)));
+    }
   });
 }
 

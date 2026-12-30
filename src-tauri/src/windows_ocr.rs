@@ -62,19 +62,26 @@ pub fn is_windows_ocr_available() -> bool {
 }
 
 #[tauri::command]
-pub fn run_windows_ocr(png_base64: String, language_hint: Option<String>) -> Result<String, String> {
-    let bytes = decode_and_validate_png(&png_base64)?;
+pub async fn run_windows_ocr(
+    png_base64: String,
+    language_hint: Option<String>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes = decode_and_validate_png(&png_base64)?;
 
-    #[cfg(windows)]
-    {
-        run_winrt_ocr(&bytes, map_language_hint(language_hint.as_deref()))
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = bytes;
-        let _ = language_hint;
-        Err("Windows Native OCR is only available on Windows desktop".to_string())
-    }
+        #[cfg(windows)]
+        {
+            run_winrt_ocr(&bytes, map_language_hint(language_hint.as_deref()))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = bytes;
+            let _ = language_hint;
+            Err("Windows Native OCR is only available on Windows desktop".to_string())
+        }
+    })
+    .await
+    .map_err(|e| format!("Windows OCR task failed: {e}"))?
 }
 
 #[cfg(windows)]
@@ -114,6 +121,19 @@ fn run_winrt_ocr(png_bytes: &[u8], bcp47_hint: Option<&str>) -> Result<String, S
         .map_err(|e| format!("Failed to start bitmap decoder: {e}"))?
         .join()
         .map_err(|e| format!("Failed to decode PNG image: {e}"))?;
+
+    let width = decoder
+        .OrientedPixelWidth()
+        .map_err(|e| format!("Failed to read PNG width: {e}"))?;
+    let height = decoder
+        .OrientedPixelHeight()
+        .map_err(|e| format!("Failed to read PNG height: {e}"))?;
+    let max_dim = OcrEngine::MaxImageDimension().unwrap_or(16_384).min(16_384);
+    if width == 0 || height == 0 || width > max_dim || height > max_dim {
+        return Err(format!(
+            "Invalid OCR image dimensions: {width}x{height} (max {max_dim})"
+        ));
+    }
 
     let raw_bitmap = decoder
         .GetSoftwareBitmapAsync()

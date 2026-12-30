@@ -306,5 +306,11 @@ describe('infiniteCanvas engine', () => {
     expect(edgeTile.tiled).toBe(true);
     expect(edgeTile.x + edgeTile.w).toBe(8000);
     expect(edgeTile.y + edgeTile.h).toBe(12000);
+
+    // Standard A4 page at 400% zoom enables compact viewport tiling to stay sharp within VRAM caps
+    const deepZoomTile = computeCanvasTileRect(794, 1123, 500, 800, 1200, 800, 4);
+    expect(deepZoomTile.tiled).toBe(true);
+    expect(deepZoomTile.w).toBeLessThan(794);
+    expect(deepZoomTile.h).toBeLessThan(1123);
   });
 });

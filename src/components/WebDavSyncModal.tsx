@@ -27,6 +27,8 @@ import {
 import { useAppStore } from '../store/useAppStore';
 
 type CloudProviderTab = 'github' | 'webdav';
+type GitHubSyncConfigWithE2ee = GitHubSyncConfig & { e2eeEnabled?: boolean };
+type WebDavConfigWithE2ee = WebDavConfig & { e2eeEnabled?: boolean };
 
 const CLOUD_TAB_STORAGE_KEY = 'inkfolio:cloud:provider';
 const AUTO_SYNC_INTERVAL_OPTIONS = [2, 5, 10, 15, 30] as const;
@@ -48,11 +50,11 @@ export function WebDavSyncModal() {
 }
 
 function CloudSyncModalContent() {
-  const { t } = useT();
+  const { t, lang } = useT();
   const { setWebdavModalOpen, notebooks, mergeSyncedNotebooks, showToast } = useAppStore();
   const [tab, setTab] = useState<CloudProviderTab>(() => loadInitialTab());
-  const [webdavConfig, setWebdavConfig] = useState<WebDavConfig>(() => loadWebDavConfig());
-  const [githubConfig, setGithubConfig] = useState<GitHubSyncConfig>(() => loadGitHubConfig());
+  const [webdavConfig, setWebdavConfig] = useState<WebDavConfigWithE2ee>(() => loadWebDavConfig());
+  const [githubConfig, setGithubConfig] = useState<GitHubSyncConfigWithE2ee>(() => loadGitHubConfig());
   const [testing, setTesting] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string; warnings?: string[] } | null>(null);
@@ -75,14 +77,26 @@ function CloudSyncModalContent() {
     }
   };
 
-  const updateWebDav = (patch: Partial<WebDavConfig>) => {
-    const next = { ...webdavConfig, ...patch };
+  const updateWebDav = (patch: Partial<WebDavConfigWithE2ee>) => {
+    const next: WebDavConfigWithE2ee = { ...webdavConfig, ...patch };
+    if (next.autoSync && next.password.trim() && patch.rememberPassword !== false) {
+      next.rememberPassword = true;
+    }
+    if ('e2eePassphrase' in patch) {
+      next.e2eeEnabled = Boolean(patch.e2eePassphrase?.trim());
+    }
     setWebdavConfig(next);
     saveWebDavConfig(next);
   };
 
-  const updateGitHub = (patch: Partial<GitHubSyncConfig>) => {
-    const next = { ...githubConfig, ...patch };
+  const updateGitHub = (patch: Partial<GitHubSyncConfigWithE2ee>) => {
+    const next: GitHubSyncConfigWithE2ee = { ...githubConfig, ...patch };
+    if (next.autoSync && next.token.trim() && patch.rememberToken !== false) {
+      next.rememberToken = true;
+    }
+    if ('e2eePassphrase' in patch) {
+      next.e2eeEnabled = Boolean(patch.e2eePassphrase?.trim());
+    }
     setGithubConfig(next);
     saveGitHubConfig(next);
   };
@@ -169,6 +183,18 @@ function CloudSyncModalContent() {
     tab === 'github'
       ? Boolean(githubConfig.repo.trim() && githubConfig.token.trim())
       : Boolean(webdavConfig.serverUrl.trim());
+
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (!syncing) setWebdavModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [syncing, setWebdavModalOpen]);
 
   return (
     <div
@@ -344,9 +370,20 @@ function CloudSyncModalContent() {
               </div>
 
               <div className="space-y-1.5 rounded-xl border border-emerald-200/80 bg-emerald-50/50 px-3 py-2.5 dark:border-emerald-900/60 dark:bg-emerald-950/25">
-                <div className="flex items-center gap-1.5 text-xs font-medium text-emerald-800 dark:text-emerald-300">
-                  <Lock size={13} />
-                  <span>{t('e2ee.title')}</span>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-emerald-800 dark:text-emerald-300">
+                    <Lock size={13} />
+                    <span>{t('e2ee.title')}</span>
+                  </div>
+                  {githubConfig.e2eeEnabled && !githubConfig.e2eePassphrase?.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => updateGitHub({ e2eeEnabled: false, e2eePassphrase: '' })}
+                      className="rounded px-1.5 py-0.5 text-[10px] font-medium text-amber-700 hover:bg-amber-100 dark:text-amber-300 dark:hover:bg-amber-900/40"
+                    >
+                      {lang === 'vi' ? 'Tắt E2EE' : 'Disable E2EE'}
+                    </button>
+                  )}
                 </div>
                 <input
                   type="password"
@@ -364,6 +401,18 @@ function CloudSyncModalContent() {
                   />
                   <span>{t('e2ee.remember')}</span>
                 </label>
+                {githubConfig.autoSync &&
+                  (githubConfig.e2eeEnabled || Boolean(githubConfig.e2eePassphrase?.trim())) &&
+                  !githubConfig.rememberE2eePassphrase && (
+                    <div className="flex items-start gap-1.5 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
+                      <WarningCircle size={13} className="mt-0.5 shrink-0" />
+                      <span>
+                        {lang === 'vi'
+                          ? 'Đồng bộ tự động đang bật cùng E2EE nhưng chưa lưu mật khẩu trên thiết bị — đồng bộ nền sẽ bỏ qua tải lên để tránh ghi đè bản không mã hóa.'
+                          : 'Auto-sync is enabled with E2EE, but the passphrase is not saved on this device — background sync will skip uploads until you remember or re-enter it.'}
+                      </span>
+                    </div>
+                  )}
                 <p className="text-[10px] leading-snug text-zinc-500 dark:text-zinc-400">
                   {t('e2ee.hint')}
                 </p>
@@ -479,9 +528,20 @@ function CloudSyncModalContent() {
               </div>
 
               <div className="space-y-1.5 rounded-xl border border-emerald-200/80 bg-emerald-50/50 px-3 py-2.5 dark:border-emerald-900/60 dark:bg-emerald-950/25">
-                <div className="flex items-center gap-1.5 text-xs font-medium text-emerald-800 dark:text-emerald-300">
-                  <Lock size={13} />
-                  <span>{t('e2ee.title')}</span>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-emerald-800 dark:text-emerald-300">
+                    <Lock size={13} />
+                    <span>{t('e2ee.title')}</span>
+                  </div>
+                  {webdavConfig.e2eeEnabled && !webdavConfig.e2eePassphrase?.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => updateWebDav({ e2eeEnabled: false, e2eePassphrase: '' })}
+                      className="rounded px-1.5 py-0.5 text-[10px] font-medium text-amber-700 hover:bg-amber-100 dark:text-amber-300 dark:hover:bg-amber-900/40"
+                    >
+                      {lang === 'vi' ? 'Tắt E2EE' : 'Disable E2EE'}
+                    </button>
+                  )}
                 </div>
                 <input
                   type="password"
@@ -499,6 +559,18 @@ function CloudSyncModalContent() {
                   />
                   <span>{t('e2ee.remember')}</span>
                 </label>
+                {webdavConfig.autoSync &&
+                  (webdavConfig.e2eeEnabled || Boolean(webdavConfig.e2eePassphrase?.trim())) &&
+                  !webdavConfig.rememberE2eePassphrase && (
+                    <div className="flex items-start gap-1.5 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
+                      <WarningCircle size={13} className="mt-0.5 shrink-0" />
+                      <span>
+                        {lang === 'vi'
+                          ? 'Đồng bộ tự động đang bật cùng E2EE nhưng chưa lưu mật khẩu trên thiết bị — đồng bộ nền sẽ bỏ qua tải lên để tránh ghi đè bản không mã hóa.'
+                          : 'Auto-sync is enabled with E2EE, but the passphrase is not saved on this device — background sync will skip uploads until you remember or re-enter it.'}
+                      </span>
+                    </div>
+                  )}
                 <p className="text-[10px] leading-snug text-zinc-500 dark:text-zinc-400">
                   {t('e2ee.hint')}
                 </p>

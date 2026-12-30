@@ -59,24 +59,69 @@ function CollabModalContent() {
 
   const launchSession = (opts: { roomId?: string; key?: string; relayUrl?: string }) => {
     const state = useAppStore.getState();
-    const activeNb =
-      state.notebooks.find((n) => n.id === state.activeNotebookId) ?? state.notebooks[0];
-    if (!activeNb) return;
+    let targetNb = opts.roomId
+      ? state.notebooks.find((n) => n.id === `collab-${opts.roomId}`)
+      : (state.notebooks.find((n) => n.id === state.activeNotebookId) ?? state.notebooks[0]);
+
+    if (opts.roomId && !targetNb) {
+      const now = Date.now();
+      targetNb = {
+        id: `collab-${opts.roomId}`,
+        title: `Shared Room ${opts.roomId.slice(0, 8)}`,
+        folderId: null,
+        tags: ['collab'],
+        coverColor: '#2563eb',
+        defaultTemplate: 'blank',
+        defaultPageSize: 'a4',
+        starred: false,
+        createdAt: now,
+        updatedAt: now,
+        pages: [
+          {
+            id: `page-${crypto.randomUUID()}`,
+            width: 794,
+            height: 1123,
+            template: 'blank',
+            lineSpacing: 28,
+            strokes: [],
+            textBlocks: [],
+            imageBlocks: [],
+          },
+        ],
+      };
+      useAppStore.setState((s) => ({
+        notebooks: [targetNb!, ...s.notebooks],
+        openTabIds: s.openTabIds.includes(targetNb!.id)
+          ? s.openTabIds
+          : [...s.openTabIds, targetNb!.id],
+        activeNotebookId: targetNb!.id,
+        activePageId: targetNb!.pages[0]?.id ?? null,
+        selection: null,
+      }));
+    } else if (opts.roomId && targetNb) {
+      state.selectNotebook(targetNb.id);
+    }
+
+    if (!targetNb) return;
+    const boundId = targetNb.id;
 
     const cleanName = displayName.trim();
     const cleanRelay = (opts.relayUrl ?? relayUrl).trim();
+    if (opts.relayUrl !== undefined) {
+      setRelayUrl(cleanRelay);
+    }
     writeStorage(COLLAB_NAME_KEY, cleanName);
     writeStorage(COLLAB_RELAY_KEY, cleanRelay);
 
     const session = startCollabSession({
       roomId: opts.roomId,
       key: opts.key,
-      notebookId: activeNb.id,
+      notebookId: boundId,
       relayUrl: cleanRelay || undefined,
       localName: cleanName || undefined,
       callbacks: {
-        onRemoteUpdate: (pages, title) => {
-          applyCollabNotebookUpdate(activeNb.id, pages, title);
+        onRemoteUpdate: (pages, title, metaPatch) => {
+          applyCollabNotebookUpdate(boundId, pages, title, metaPatch);
         },
         onPeersChange: (peers) => {
           setRemotePeers(peers);
@@ -92,7 +137,7 @@ function CollabModalContent() {
 
     // Only seed when hosting a brand-new room; joiners request existing state first
     if (!opts.roomId) {
-      session.seedFromNotebook(activeNb);
+      session.seedFromNotebook(targetNb);
     }
     setCollabInfo(session.getInfo());
     setRemotePeers([]);

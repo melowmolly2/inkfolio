@@ -1,4 +1,13 @@
-import type { BBox, Notebook, Page, PenPreset, PenTool, RulerState, ToolConfig } from '../types/note';
+import type {
+  BBox,
+  Notebook,
+  Page,
+  PenPreset,
+  PenTool,
+  RulerState,
+  SelectionState,
+  ToolConfig,
+} from '../types/note';
 
 export const DEFAULT_TOOL_CONFIGS: Record<PenTool, ToolConfig> = {
   ballpoint: { color: '#18181b', size: 3.2, opacity: 1 },
@@ -22,7 +31,23 @@ export const DEFAULT_RULER_STATE: RulerState = {
   length: 460,
 };
 
-export const MAX_HISTORY = 60;
+export const MAX_HISTORY = 40;
+export const MAX_HISTORY_NOTEBOOKS = 3;
+
+export function pruneHistoryMap<T>(
+  history: Record<string, T>,
+  activeNotebookId: string,
+  activeStack: T
+): Record<string, T> {
+  const next: Record<string, T> = {};
+  const otherKeys = Object.keys(history).filter((id) => id !== activeNotebookId);
+  const keptOthers = otherKeys.slice(-(MAX_HISTORY_NOTEBOOKS - 1));
+  for (const id of keptOthers) {
+    next[id] = history[id];
+  }
+  next[activeNotebookId] = activeStack;
+  return next;
+}
 export const FOLDER_SYNC_DEBOUNCE_MS = 10_000;
 
 export function collectNotebookAssetIds(nb: Notebook): string[] {
@@ -30,7 +55,7 @@ export function collectNotebookAssetIds(nb: Notebook): string[] {
   for (const p of nb.pages) {
     if (p.pdfAssetId) ids.push(p.pdfAssetId);
     for (const ib of p.imageBlocks) {
-      ids.push(ib.assetId);
+      if (ib.assetId) ids.push(ib.assetId);
     }
     if (p.audioRecordings) {
       for (const rec of p.audioRecordings) {
@@ -57,33 +82,80 @@ export function clonePages(pages: Page[]): Page[] {
 
 export function computeUnionBBox(
   page: Page,
-  strokeIds: string[],
-  textIds: string[],
-  imageIds: string[]
+  strokeIds: readonly string[] | ReadonlySet<string>,
+  textIds: readonly string[] | ReadonlySet<string>,
+  imageIds: readonly string[] | ReadonlySet<string>
 ): BBox {
+  const strokeSet: ReadonlySet<string> =
+    strokeIds instanceof Set ? strokeIds : new Set(strokeIds);
+  const textSet: ReadonlySet<string> = textIds instanceof Set ? textIds : new Set(textIds);
+  const imageSet: ReadonlySet<string> = imageIds instanceof Set ? imageIds : new Set(imageIds);
+
   const bbox: BBox = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
-  for (const s of page.strokes) {
-    if (!strokeIds.includes(s.id)) continue;
-    bbox.minX = Math.min(bbox.minX, s.bbox.minX);
-    bbox.minY = Math.min(bbox.minY, s.bbox.minY);
-    bbox.maxX = Math.max(bbox.maxX, s.bbox.maxX);
-    bbox.maxY = Math.max(bbox.maxY, s.bbox.maxY);
+  if (strokeSet.size > 0) {
+    for (const s of page.strokes) {
+      if (!strokeSet.has(s.id)) continue;
+      bbox.minX = Math.min(bbox.minX, s.bbox.minX);
+      bbox.minY = Math.min(bbox.minY, s.bbox.minY);
+      bbox.maxX = Math.max(bbox.maxX, s.bbox.maxX);
+      bbox.maxY = Math.max(bbox.maxY, s.bbox.maxY);
+    }
   }
-  for (const tb of page.textBlocks) {
-    if (!textIds.includes(tb.id)) continue;
-    bbox.minX = Math.min(bbox.minX, tb.x);
-    bbox.minY = Math.min(bbox.minY, tb.y);
-    bbox.maxX = Math.max(bbox.maxX, tb.x + tb.width);
-    bbox.maxY = Math.max(bbox.maxY, tb.y + tb.height);
+  if (textSet.size > 0) {
+    for (const tb of page.textBlocks) {
+      if (!textSet.has(tb.id)) continue;
+      bbox.minX = Math.min(bbox.minX, tb.x);
+      bbox.minY = Math.min(bbox.minY, tb.y);
+      bbox.maxX = Math.max(bbox.maxX, tb.x + tb.width);
+      bbox.maxY = Math.max(bbox.maxY, tb.y + tb.height);
+    }
   }
-  for (const ib of page.imageBlocks) {
-    if (!imageIds.includes(ib.id)) continue;
-    bbox.minX = Math.min(bbox.minX, ib.x);
-    bbox.minY = Math.min(bbox.minY, ib.y);
-    bbox.maxX = Math.max(bbox.maxX, ib.x + ib.width);
-    bbox.maxY = Math.max(bbox.maxY, ib.y + ib.height);
+  if (imageSet.size > 0) {
+    for (const ib of page.imageBlocks) {
+      if (!imageSet.has(ib.id)) continue;
+      bbox.minX = Math.min(bbox.minX, ib.x);
+      bbox.minY = Math.min(bbox.minY, ib.y);
+      bbox.maxX = Math.max(bbox.maxX, ib.x + ib.width);
+      bbox.maxY = Math.max(bbox.maxY, ib.y + ib.height);
+    }
   }
   return bbox;
+}
+
+export function reconcileSelectionWithPage(
+  selection: SelectionState,
+  page: Page | undefined
+): SelectionState | null {
+  if (!page) return null;
+  const pageStrokeIds = new Set(page.strokes.map((s) => s.id));
+  const pageTextIds = new Set(page.textBlocks.map((tb) => tb.id));
+  const pageImageIds = new Set(page.imageBlocks.map((ib) => ib.id));
+
+  const strokeIds = selection.strokeIds.filter((id) => pageStrokeIds.has(id));
+  const textIds = selection.textIds.filter((id) => pageTextIds.has(id));
+  const imageIds = selection.imageIds.filter((id) => pageImageIds.has(id));
+
+  if (strokeIds.length === 0 && textIds.length === 0 && imageIds.length === 0) {
+    return null;
+  }
+
+  const bbox = computeUnionBBox(page, strokeIds, textIds, imageIds);
+  if (
+    !Number.isFinite(bbox.minX) ||
+    !Number.isFinite(bbox.minY) ||
+    !Number.isFinite(bbox.maxX) ||
+    !Number.isFinite(bbox.maxY)
+  ) {
+    return null;
+  }
+
+  return {
+    ...selection,
+    strokeIds,
+    textIds,
+    imageIds,
+    bbox,
+  };
 }
 
 export function fitImageDimensions(

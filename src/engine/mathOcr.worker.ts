@@ -15,13 +15,16 @@ interface ProgressPayload {
   total?: number;
 }
 
-type ImageToTextFn = (
+type ImageToTextFn = ((
   image: string,
   options?: { max_new_tokens?: number }
-) => Promise<Array<{ generated_text?: string }> | { generated_text?: string }>;
+) => Promise<Array<{ generated_text?: string }> | { generated_text?: string }>) & {
+  dispose?: () => Promise<void>;
+};
 
 let cachedModelId: string | null = null;
 let cachedPipePromise: Promise<ImageToTextFn> | null = null;
+let taskQueue: Promise<void> = Promise.resolve();
 
 async function detectDevice(): Promise<'webgpu' | 'wasm'> {
   try {
@@ -40,8 +43,19 @@ function getPipeline(modelId: string, requestId: number): Promise<ImageToTextFn>
   if (cachedPipePromise && cachedModelId === modelId) {
     return cachedPipePromise;
   }
+
+  const prevPromise = cachedPipePromise;
   cachedModelId = modelId;
-  cachedPipePromise = (async () => {
+  let currentPromise!: Promise<ImageToTextFn>;
+  currentPromise = (async () => {
+    if (prevPromise) {
+      try {
+        const prevPipe = await prevPromise;
+        await prevPipe.dispose?.();
+      } catch {
+        // Ignore cleanup errors from a failed or already-disposed pipeline
+      }
+    }
     const device = await detectDevice();
     const pipe = await pipeline('image-to-text', modelId, {
       dtype: 'q8',
@@ -60,18 +74,22 @@ function getPipeline(modelId: string, requestId: number): Promise<ImageToTextFn>
     });
     return pipe as unknown as ImageToTextFn;
   })().catch((err) => {
-    cachedModelId = null;
-    cachedPipePromise = null;
+    if (cachedPipePromise === currentPromise) {
+      cachedModelId = null;
+      cachedPipePromise = null;
+    }
     throw err;
   });
-  return cachedPipePromise;
+  cachedPipePromise = currentPromise;
+  return currentPromise;
 }
 
 self.addEventListener('message', (event: MessageEvent<WorkerRequest>) => {
   const msg = event.data;
   if (!msg) return;
 
-  void (async () => {
+  // Serialize preload/inference on a single queue so onnxruntime-web sessions never overlap.
+  taskQueue = taskQueue.then(async () => {
     try {
       const pipe = await getPipeline(msg.modelId, msg.id);
       if (msg.type === 'preload') {
@@ -92,5 +110,5 @@ self.addEventListener('message', (event: MessageEvent<WorkerRequest>) => {
         message: err instanceof Error ? err.message : String(err),
       });
     }
-  })();
+  });
 });

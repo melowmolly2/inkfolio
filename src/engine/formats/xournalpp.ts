@@ -10,6 +10,7 @@ import type {
   StrokePoint,
   TextBlock,
 } from '../../types/note';
+import { isClosedShapeKind } from '../shapeBuilder';
 import { computeBBox } from '../strokeRenderer';
 
 const PT_PER_PX = 0.75; // 72pt / 96px
@@ -36,9 +37,15 @@ function mapTemplateToXopp(template: PaperTemplate): string {
     case 'blank':
       return 'plain';
     case 'grid':
+    case 'engineering':
+    case 'hanzi':
       return 'graph';
     case 'dot':
       return 'dotted';
+    case 'isometric':
+      return 'isometric';
+    case 'music':
+      return 'staves';
     case 'ruled':
     case 'cornell':
     default:
@@ -54,6 +61,10 @@ function mapXoppToTemplate(style: string): PaperTemplate {
       return 'grid';
     case 'dotted':
       return 'dot';
+    case 'isometric':
+      return 'isometric';
+    case 'staves':
+      return 'music';
     case 'lined':
     case 'ruled':
     default:
@@ -88,7 +99,7 @@ function parseXoppColor(raw: string): { hex: string; opacity: number } {
     white: '#ffffff',
   };
   const low = raw.trim().toLowerCase();
-  if (named[low]) return { hex: named[low], opacity: 1 };
+  if (Object.hasOwn(named, low)) return { hex: named[low], opacity: 1 };
   if (low.startsWith('#')) {
     const clean = low.slice(1);
     if (clean.length === 8) {
@@ -112,15 +123,20 @@ function strokeToSampledPoints(stroke: Stroke): { x: number; y: number; pressure
     const cy = s.cy ?? 0;
     const rx = s.rx ?? 20;
     const ry = s.ry ?? rx;
+    const rot = s.rotation ?? 0;
+    const cos = Math.cos(rot);
+    const sin = Math.sin(rot);
     const out: { x: number; y: number; pressure: number }[] = [];
     for (let i = 0; i <= 36; i++) {
       const a = (i / 36) * Math.PI * 2;
-      out.push({ x: cx + rx * Math.cos(a), y: cy + ry * Math.sin(a), pressure: 0.5 });
+      const lx = rx * Math.cos(a);
+      const ly = ry * Math.sin(a);
+      out.push({ x: cx + lx * cos - ly * sin, y: cy + lx * sin + ly * cos, pressure: 0.5 });
     }
     return out;
   }
   const pts = [...s.points];
-  if ((s.kind === 'rectangle' || s.kind === 'triangle') && pts.length > 0) {
+  if (isClosedShapeKind(s.kind) && pts.length > 0) {
     pts.push(pts[0]);
   }
   return pts.map((p) => ({ x: p.x, y: p.y, pressure: 0.5 }));
@@ -166,6 +182,30 @@ export function exportNotebookToXoppXml(notebook: Notebook): string {
       lines.push(
         `<stroke tool="${tool}" ts="0" fn="" color="${col}" width="${widths.join(' ')}">${coords.join(' ')}</stroke>`
       );
+
+      if (
+        (stroke.shape?.kind === 'arrow' || stroke.shape?.kind === 'doubleArrow') &&
+        stroke.shape.points.length >= 2
+      ) {
+        const sPts = stroke.shape.points;
+        const headLen = Math.max(11, Math.max(1.2, stroke.size * 0.72) * 4.2);
+        const spread = Math.PI / 6.5;
+        const emitHead = (p1: { x: number; y: number }, p2: { x: number; y: number }) => {
+          const angle = Math.atan2(p2.y - p1.y, p2.x - p1.x);
+          const ax = p2.x - headLen * Math.cos(angle - spread);
+          const ay = p2.y - headLen * Math.sin(angle - spread);
+          const bx = p2.x - headLen * Math.cos(angle + spread);
+          const by = p2.y - headLen * Math.sin(angle + spread);
+          const hCoords = [ax, ay, p2.x, p2.y, bx, by].map((v) => (v * PT_PER_PX).toFixed(2));
+          lines.push(
+            `<stroke tool="${tool}" ts="0" fn="" color="${col}" width="${baseWidthPt.toFixed(2)}">${hCoords.join(' ')}</stroke>`
+          );
+        };
+        emitHead(sPts[sPts.length - 2], sPts[sPts.length - 1]);
+        if (stroke.shape.kind === 'doubleArrow') {
+          emitHead(sPts[1], sPts[0]);
+        }
+      }
     }
 
     for (const tb of page.textBlocks) {
@@ -250,8 +290,13 @@ export async function exportNotebookToXopp(notebook: Notebook): Promise<SaveFile
 }
 
 function getAttr(attrStr: string, name: string, fallback = ''): string {
-  const m = new RegExp(`${name}="([^"]*)"`, 'i').exec(attrStr);
-  return m ? m[1] : fallback;
+  const m = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i').exec(attrStr);
+  return m ? (m[1] ?? m[2] ?? fallback) : fallback;
+}
+
+function parseFiniteFloat(raw: string, fallback: number): number {
+  const parsed = Number.parseFloat(raw);
+  return Number.isFinite(parsed) ? parsed : fallback;
 }
 
 function base64ToUint8(b64: string): Uint8Array {
@@ -352,9 +397,10 @@ export async function importXoppBuffer(
     while ((tMatch = textRegex.exec(pBody)) !== null) {
       const tAttrs = tMatch[1];
       const content = unescapeXml(tMatch[2]);
-      const x = (parseFloat(getAttr(tAttrs, 'x', '40')) || 40) * PX_PER_PT;
-      const y = (parseFloat(getAttr(tAttrs, 'y', '40')) || 40) * PX_PER_PT;
-      const sizePt = parseFloat(getAttr(tAttrs, 'size', '12')) || 12;
+      const x = parseFiniteFloat(getAttr(tAttrs, 'x', '40'), 40) * PX_PER_PT;
+      const y = parseFiniteFloat(getAttr(tAttrs, 'y', '40'), 40) * PX_PER_PT;
+      const rawSizePt = parseFiniteFloat(getAttr(tAttrs, 'size', '12'), 12);
+      const sizePt = rawSizePt > 0 ? rawSizePt : 12;
       const { hex } = parseXoppColor(getAttr(tAttrs, 'color', '#18181b'));
       textBlocks.push({
         id: `txt-${crypto.randomUUID()}`,
@@ -375,10 +421,10 @@ export async function importXoppBuffer(
       const iAttrs = iMatch[1];
       const b64 = iMatch[2].trim();
       if (!b64) continue;
-      const left = (parseFloat(getAttr(iAttrs, 'left', '40')) || 40) * PX_PER_PT;
-      const top = (parseFloat(getAttr(iAttrs, 'top', '40')) || 40) * PX_PER_PT;
-      const right = (parseFloat(getAttr(iAttrs, 'right', '340')) || 340) * PX_PER_PT;
-      const bottom = (parseFloat(getAttr(iAttrs, 'bottom', '240')) || 240) * PX_PER_PT;
+      const left = parseFiniteFloat(getAttr(iAttrs, 'left', '40'), 40) * PX_PER_PT;
+      const top = parseFiniteFloat(getAttr(iAttrs, 'top', '40'), 40) * PX_PER_PT;
+      const right = parseFiniteFloat(getAttr(iAttrs, 'right', '340'), 340) * PX_PER_PT;
+      const bottom = parseFiniteFloat(getAttr(iAttrs, 'bottom', '240'), 240) * PX_PER_PT;
       try {
         const bytes = base64ToUint8(b64);
         const assetId = `xopp-img-${crypto.randomUUID()}`;

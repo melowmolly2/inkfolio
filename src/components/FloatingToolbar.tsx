@@ -1,8 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import {
+  ArrowUpRight,
+  ArrowsLeftRight,
   CaretDown,
   CaretUp,
+  Circle,
+  Crop,
+  Diamond,
   Eraser,
   EyeSlash,
   FilePdf,
@@ -10,15 +15,21 @@ import {
   Highlighter,
   Image as ImageIcon,
   Lasso,
+  LineSegment,
+  PaintBucket,
   Pen,
   PenNib,
   PencilSimple,
   Plus,
+  Rectangle,
   Ruler,
+  Shapes,
   SlidersHorizontal,
   Sparkle,
   Stamp,
+  Star,
   TextT,
+  Triangle,
   X,
 } from '@phosphor-icons/react';
 import {
@@ -35,7 +46,7 @@ import { adaptInkColor, getHighlighterSwatches, getInkSwatches } from '../engine
 import type { StampKind } from '../engine/stamps';
 import { useT, type TranslationKey } from '../i18n';
 import { useAppStore } from '../store/useAppStore';
-import type { ActiveTool, PenPreset, PenTool } from '../types/note';
+import type { ActiveTool, PenPreset, PenTool, ShapePresetKind } from '../types/note';
 import { ColorPickerPopover } from './ColorPickerPopover';
 
 const BUILTIN_PRESET_KEYS: Record<string, 'preset.black' | 'preset.blue' | 'preset.red' | 'preset.hl'> = {
@@ -70,6 +81,14 @@ export function FloatingToolbar() {
   const { t } = useT();
   const {
     activeTool,
+    lastPenTool,
+    shapePreset,
+    setShapePreset,
+    shapeDashed,
+    toggleShapeDashed,
+    shapeFilled,
+    toggleShapeFilled,
+    zenMode,
     setActiveTool,
     toolConfigs,
     updateToolConfig,
@@ -108,12 +127,21 @@ export function FloatingToolbar() {
     snapshotHistory,
     addImageFromFile,
     appendPdfToCurrentNotebook,
+    showToast,
   } = useAppStore(
     useShallow((s) => {
       const nb = s.notebooks.find((n) => n.id === s.activeNotebookId) ?? null;
       const page = nb?.pages.find((p) => p.id === s.activePageId) ?? nb?.pages[0] ?? null;
       return {
         activeTool: s.activeTool,
+        lastPenTool: s.lastPenTool,
+        shapePreset: s.shapePreset,
+        setShapePreset: s.setShapePreset,
+        shapeDashed: s.shapeDashed,
+        toggleShapeDashed: s.toggleShapeDashed,
+        shapeFilled: s.shapeFilled,
+        toggleShapeFilled: s.toggleShapeFilled,
+        zenMode: s.zenMode,
         setActiveTool: s.setActiveTool,
         toolConfigs: s.toolConfigs,
         updateToolConfig: s.updateToolConfig,
@@ -152,6 +180,7 @@ export function FloatingToolbar() {
         snapshotHistory: s.snapshotHistory,
         addImageFromFile: s.addImageFromFile,
         appendPdfToCurrentNotebook: s.appendPdfToCurrentNotebook,
+        showToast: s.showToast,
       };
     })
   );
@@ -160,6 +189,16 @@ export function FloatingToolbar() {
   const [stampsOpen, setStampsOpen] = useState(false);
   const [colorPickerOpen, setColorPickerOpen] = useState(false);
   const [collapsed, setCollapsed] = useState<boolean>(readInitialCollapsed);
+  const [zenExpanded, setZenExpanded] = useState(false);
+  const [prevZenMode, setPrevZenMode] = useState(zenMode);
+  if (zenMode !== prevZenMode) {
+    setPrevZenMode(zenMode);
+    setZenExpanded(false);
+    setSettingsOpen(false);
+    setStampsOpen(false);
+    setColorPickerOpen(false);
+  }
+  const isCollapsed = zenMode ? !zenExpanded : collapsed;
   const imageInputRef = useRef<HTMLInputElement>(null);
   const pdfInputRef = useRef<HTMLInputElement>(null);
   const sliderSnapshotTakenRef = useRef(false);
@@ -176,6 +215,18 @@ export function FloatingToolbar() {
   };
 
   const toggleCollapsed = () => {
+    if (zenMode) {
+      setZenExpanded((prev) => {
+        const next = !prev;
+        if (!next) {
+          setSettingsOpen(false);
+          setStampsOpen(false);
+          setColorPickerOpen(false);
+        }
+        return next;
+      });
+      return;
+    }
     setCollapsed((prev) => {
       const next = !prev;
       if (next) {
@@ -187,6 +238,11 @@ export function FloatingToolbar() {
       return next;
     });
   };
+
+  const toggleCollapsedRef = useRef(toggleCollapsed);
+  useEffect(() => {
+    toggleCollapsedRef.current = toggleCollapsed;
+  });
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -202,15 +258,7 @@ export function FloatingToolbar() {
         return;
       }
       e.preventDefault();
-      setCollapsed((prev) => {
-        const next = !prev;
-        if (next) {
-          setSettingsOpen(false);
-          setStampsOpen(false);
-        }
-        persistCollapsed(next);
-        return next;
-      });
+      toggleCollapsedRef.current();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -218,7 +266,11 @@ export function FloatingToolbar() {
 
   const hasActivePage = activePageId !== null && activePageTemplate !== null;
 
-  const currentPen: PenTool = isPenTool(activeTool) ? activeTool : 'ballpoint';
+  const currentPen: PenTool = isPenTool(activeTool)
+    ? activeTool
+    : activeTool === 'shape'
+      ? lastPenTool
+      : 'ballpoint';
   const config = toolConfigs[currentPen];
   const swatches =
     currentPen === 'highlighter'
@@ -233,8 +285,10 @@ export function FloatingToolbar() {
     { id: 'highlighter', label: t('tool.highlighter'), shortcut: 'H', icon: <Highlighter size={17} /> },
     { id: 'eraser', label: t('tool.eraser'), shortcut: 'E', icon: <Eraser size={17} /> },
     { id: 'lasso', label: t('tool.lasso'), shortcut: 'L', icon: <Lasso size={17} /> },
+    { id: 'snip', label: t('tool.snip'), shortcut: 'S', icon: <Crop size={17} /> },
     { id: 'text', label: t('tool.text'), shortcut: 'T', icon: <TextT size={17} /> },
     { id: 'tape', label: t('tool.tape'), shortcut: '', icon: <EyeSlash size={17} /> },
+    { id: 'shape', label: t('tool.shape'), shortcut: 'G', icon: <Shapes size={17} /> },
     { id: 'laser', label: t('tool.laser'), shortcut: 'K', icon: <Sparkle size={17} /> },
     { id: 'pan', label: t('tool.pan'), shortcut: 'Space', icon: <Hand size={17} /> },
   ];
@@ -251,7 +305,45 @@ export function FloatingToolbar() {
     { id: 'flowchart', label: t('stamp.flowchart') },
   ];
 
-  if (collapsed) {
+  const shapeOptions: { id: ShapePresetKind; label: string; icon: React.ReactNode }[] = [
+    { id: 'line', label: t('shape.line'), icon: <LineSegment size={15} /> },
+    { id: 'arrow', label: t('shape.arrow'), icon: <ArrowUpRight size={15} /> },
+    { id: 'doubleArrow', label: t('shape.doubleArrow'), icon: <ArrowsLeftRight size={15} /> },
+    { id: 'rectangle', label: t('shape.rectangle'), icon: <Rectangle size={15} /> },
+    {
+      id: 'roundedRect',
+      label: t('shape.roundedRect'),
+      icon: (
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+          <rect x="2" y="3" width="12" height="10" rx="3" />
+        </svg>
+      ),
+    },
+    { id: 'circle', label: t('shape.circle'), icon: <Circle size={15} /> },
+    {
+      id: 'ellipse',
+      label: t('shape.ellipse'),
+      icon: (
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+          <ellipse cx="8" cy="8" rx="6.5" ry="4.2" />
+        </svg>
+      ),
+    },
+    { id: 'triangle', label: t('shape.triangle'), icon: <Triangle size={15} /> },
+    {
+      id: 'rightTriangle',
+      label: t('shape.rightTriangle'),
+      icon: (
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round">
+          <polygon points="3,2.5 13.5,13 3,13" />
+        </svg>
+      ),
+    },
+    { id: 'diamond', label: t('shape.diamond'), icon: <Diamond size={15} /> },
+    { id: 'star', label: t('shape.star'), icon: <Star size={15} /> },
+  ];
+
+  if (isCollapsed) {
     const activeToolMeta = toolItems.find((item) => item.id === activeTool);
     return (
       <div
@@ -572,10 +664,76 @@ export function FloatingToolbar() {
           isHighlighter={currentPen === 'highlighter'}
           onSelect={(hex) => {
             updateToolConfig(currentPen, { color: hex });
-            if (!isPenTool(activeTool)) setActiveTool(currentPen);
+            if (!isPenTool(activeTool) && activeTool !== 'shape') setActiveTool(currentPen);
           }}
           onClose={() => setColorPickerOpen(false)}
         />
+      )}
+
+      {/* Quick Shape Preset Bar when Shape tool is active */}
+      {activeTool === 'shape' && (
+        <div
+          data-testid="shape-preset-bar"
+          className="pointer-events-auto flex max-w-[96vw] flex-wrap items-center justify-center gap-1 rounded-2xl border border-zinc-200/90 bg-white/92 px-2.5 py-1.5 shadow-lg backdrop-blur-md dark:border-zinc-700/80 dark:bg-zinc-900/92"
+        >
+          {shapeOptions.map((opt) => {
+            const selected = shapePreset === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                data-testid={`shape-preset-${opt.id}`}
+                onClick={() => setShapePreset(opt.id)}
+                title={opt.label}
+                aria-label={opt.label}
+                aria-pressed={selected}
+                className={`flex h-7 w-7 items-center justify-center rounded-lg transition-colors ${
+                  selected
+                    ? 'bg-blue-600 text-white shadow-xs'
+                    : 'text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white'
+                }`}
+              >
+                {opt.icon}
+              </button>
+            );
+          })}
+          <div className="mx-0.5 h-5 w-px bg-zinc-200 dark:bg-zinc-700" />
+          <button
+            type="button"
+            data-testid="shape-dashed-toggle"
+            onClick={toggleShapeDashed}
+            title={t('shape.dashed')}
+            aria-label={t('shape.dashed')}
+            aria-pressed={shapeDashed}
+            className={`flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] font-medium transition-colors ${
+              shapeDashed
+                ? 'bg-blue-600 text-white'
+                : 'text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800'
+            }`}
+          >
+            <svg width="16" height="4" viewBox="0 0 16 4" stroke="currentColor" strokeWidth="1.6" strokeDasharray="3 2">
+              <line x1="0" y1="2" x2="16" y2="2" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            data-testid="shape-fill-toggle"
+            onClick={toggleShapeFilled}
+            title={t('shape.fill')}
+            aria-label={t('shape.fill')}
+            aria-pressed={shapeFilled}
+            className={`flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] font-medium transition-colors ${
+              shapeFilled
+                ? 'bg-blue-600 text-white'
+                : 'text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800'
+            }`}
+          >
+            <PaintBucket size={14} />
+          </button>
+          <span className="hidden lg:inline pl-1 text-[10px] text-zinc-400 dark:text-zinc-500">
+            {t('shape.hint')}
+          </span>
+        </div>
       )}
 
       {/* Quick 1-tap Pen Presets Strip */}
@@ -702,6 +860,11 @@ export function FloatingToolbar() {
               {t('eraser.highlighter')}
             </button>
           </div>
+        ) : activeTool === 'snip' ? (
+          <div className="flex items-center gap-1.5 px-2 text-[11px] font-medium text-blue-700 dark:text-blue-300">
+            <Crop size={14} weight="bold" />
+            <span>{t('snip.hint')}</span>
+          </div>
         ) : activeTool === 'tape' ? (
           <div className="flex items-center gap-1.5 px-1">
             {['#f59e0b', '#3b82f6', '#10b981', '#ec4899'].map((hex) => (
@@ -751,7 +914,9 @@ export function FloatingToolbar() {
                     title={sw.labelKey ? t(sw.labelKey as TranslationKey) : sw.name}
                     onClick={() => {
                       updateToolConfig(currentPen, { color: sw.hex });
-                      if (!isPenTool(activeTool)) setActiveTool(currentPen);
+                      if (!isPenTool(activeTool) && activeTool !== 'shape') {
+                        setActiveTool(currentPen);
+                      }
                     }}
                     className={`h-5 w-5 rounded-full border transition-transform ${
                       selected
@@ -859,6 +1024,7 @@ export function FloatingToolbar() {
             disabled={!hasActivePage}
             onClick={() => {
               setSettingsOpen(false);
+              setColorPickerOpen(false);
               setStampsOpen((v) => !v);
             }}
             title={t('toolbar.stamps')}
@@ -891,6 +1057,7 @@ export function FloatingToolbar() {
             type="button"
             onClick={() => {
               setStampsOpen(false);
+              setColorPickerOpen(false);
               setSettingsOpen((v) => !v);
             }}
             title={t('toolbar.settings')}
@@ -922,7 +1089,11 @@ export function FloatingToolbar() {
           className="hidden"
           onChange={(e) => {
             const file = e.target.files?.[0];
-            if (file && activePageId) void addImageFromFile(activePageId, file);
+            if (file && activePageId) {
+              void addImageFromFile(activePageId, file).catch((err) => {
+                showToast(err instanceof Error ? err.message : String(err));
+              });
+            }
             e.target.value = '';
           }}
         />
@@ -933,7 +1104,11 @@ export function FloatingToolbar() {
           className="hidden"
           onChange={(e) => {
             const file = e.target.files?.[0];
-            if (file) void appendPdfToCurrentNotebook(file);
+            if (file) {
+              void appendPdfToCurrentNotebook(file).catch((err) => {
+                showToast(err instanceof Error ? err.message : String(err));
+              });
+            }
             e.target.value = '';
           }}
         />

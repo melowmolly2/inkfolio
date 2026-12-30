@@ -1,5 +1,6 @@
 import type { Notebook, Page, PenTool, Stroke, StrokePoint } from '../../types/note';
 import { saveExportedBlob, type SaveFileResult } from '../saveFile';
+import { isClosedShapeKind } from '../shapeBuilder';
 import { computeBBox } from '../strokeRenderer';
 
 function escapeXml(str: string): string {
@@ -65,10 +66,35 @@ export function exportNotebookToInkMLString(notebook: Notebook): string {
     traceGroups.push(`  <traceGroup xml:id="${escapeXml(page.id)}">`);
     for (const stroke of page.strokes) {
       const bId = getBrushId(stroke.tool, stroke.color, stroke.size);
-      const pts =
-        stroke.shape && stroke.shape.points.length >= 2
-          ? stroke.shape.points.map((p) => ({ x: p.x, y: p.y, pressure: 0.5 }))
-          : stroke.points;
+      let pts: { x: number; y: number; pressure: number }[];
+      if (stroke.shape?.kind === 'circle' || stroke.shape?.kind === 'ellipse') {
+        const cx = stroke.shape.cx ?? 0;
+        const cy = stroke.shape.cy ?? 0;
+        const rx = stroke.shape.rx ?? 10;
+        const ry = stroke.shape.ry ?? rx;
+        const rot = stroke.shape.rotation ?? 0;
+        const cos = Math.cos(rot);
+        const sin = Math.sin(rot);
+        pts = [];
+        for (let i = 0; i <= 36; i++) {
+          const a = (i / 36) * Math.PI * 2;
+          const lx = rx * Math.cos(a);
+          const ly = ry * Math.sin(a);
+          pts.push({
+            x: cx + lx * cos - ly * sin,
+            y: cy + lx * sin + ly * cos,
+            pressure: 0.5,
+          });
+        }
+      } else if (stroke.shape && stroke.shape.points.length >= 2) {
+        const shapePts = stroke.shape.points.map((p) => ({ x: p.x, y: p.y, pressure: 0.5 }));
+        if (isClosedShapeKind(stroke.shape.kind)) {
+          shapePts.push(shapePts[0]);
+        }
+        pts = shapePts;
+      } else {
+        pts = stroke.points;
+      }
       if (pts.length === 0) continue;
       const traceBody = pts
         .map((p) => `${p.x.toFixed(1)} ${(p.y + yOffset).toFixed(1)} ${p.pressure.toFixed(3)}`)

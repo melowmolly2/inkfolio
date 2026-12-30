@@ -1,24 +1,36 @@
 import { useEffect, useRef } from 'react';
-import { ArrowClockwise, Eye, Lock, LockOpen, Trash } from '@phosphor-icons/react';
+import { ArrowClockwise, Eye, Lock, LockOpen, MoonStars, Trash } from '@phosphor-icons/react';
+import { useShallow } from 'zustand/react/shallow';
 import { useT } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import type { ImageBlock } from '../../types/note';
+import { computeRotatedImageResize } from './imageBlockGeometry';
 
 export function ImageBlockOverlay({
   pageId,
+  pageWidth,
+  pageHeight,
   block,
   zoom,
   isSelected,
   interactive,
 }: {
   pageId: string;
+  pageWidth?: number;
+  pageHeight?: number;
   block: ImageBlock;
   zoom: number;
   isSelected: boolean;
   interactive: boolean;
 }) {
   const { t } = useT();
-  const { updateImageBlock, deleteImageBlock, snapshotHistory } = useAppStore();
+  const { updateImageBlock, deleteImageBlock, snapshotHistory } = useAppStore(
+    useShallow((s) => ({
+      updateImageBlock: s.updateImageBlock,
+      deleteImageBlock: s.deleteImageBlock,
+      snapshotHistory: s.snapshotHistory,
+    }))
+  );
   const cleanupPointerRef = useRef<(() => void) | null>(null);
   useEffect(() => () => cleanupPointerRef.current?.(), []);
 
@@ -39,12 +51,14 @@ export function ImageBlockOverlay({
     const sy = e.clientY;
     const ox = block.x;
     const oy = block.y;
+    const safeZoom = Math.max(0.1, zoom);
     let snapshotted = false;
     const onMove = (mv: PointerEvent) => {
       if (mv.pointerId !== pointerId) return;
-      const dx = (mv.clientX - sx) / zoom;
-      const dy = (mv.clientY - sy) / zoom;
-      if (!snapshotted && (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5)) {
+      const dx = (mv.clientX - sx) / safeZoom;
+      const dy = (mv.clientY - sy) / safeZoom;
+      if (!snapshotted) {
+        if (Math.abs(dx) <= 0.5 && Math.abs(dy) <= 0.5) return;
         snapshotHistory();
         snapshotted = true;
       }
@@ -75,7 +89,10 @@ export function ImageBlockOverlay({
         updateImageBlock(
           pageId,
           block.id,
-          { x: Math.max(0, ox + (up.clientX - sx) / zoom), y: Math.max(0, oy + (up.clientY - sy) / zoom) },
+          {
+            x: Math.max(0, ox + (up.clientX - sx) / safeZoom),
+            y: Math.max(0, oy + (up.clientY - sy) / safeZoom),
+          },
           false
         );
       }
@@ -101,38 +118,30 @@ export function ImageBlockOverlay({
     }
     const sx = e.clientX;
     const sy = e.clientY;
-    const ow = block.width;
-    const oh = block.height;
-    const ratio = ow / Math.max(1, oh);
+    const safeZoom = Math.max(0.1, zoom);
+    const origin = {
+      x: block.x,
+      y: block.y,
+      width: block.width,
+      height: block.height,
+      rotation: block.rotation,
+    };
     let snapshotted = false;
 
-    const computeSize = (clientX: number, clientY: number, shiftKey: boolean) => {
-      const dx = (clientX - sx) / zoom;
-      const dy = (clientY - sy) / zoom;
-      const minSide = 16;
-      if (shiftKey) {
-        return {
-          width: Math.max(minSide, Math.round(ow + dx)),
-          height: Math.max(minSide, Math.round(oh + dy)),
-        };
-      }
-      if (Math.abs(dx) >= Math.abs(dy)) {
-        const minW = Math.max(minSide, Math.round(minSide * ratio));
-        const nw = Math.max(minW, Math.round(ow + dx));
-        return { width: nw, height: Math.max(minSide, Math.round(nw / ratio)) };
-      }
-      const minH = Math.max(minSide, Math.round(minSide / ratio));
-      const nh = Math.max(minH, Math.round(oh + dy));
-      return { width: Math.max(minSide, Math.round(nh * ratio)), height: nh };
+    const computePatch = (clientX: number, clientY: number, shiftKey: boolean) => {
+      const rawDx = (clientX - sx) / safeZoom;
+      const rawDy = (clientY - sy) / safeZoom;
+      return computeRotatedImageResize(origin, rawDx, rawDy, shiftKey);
     };
 
     const onMove = (mv: PointerEvent) => {
       if (mv.pointerId !== pointerId) return;
-      if (!snapshotted && (Math.abs(mv.clientX - sx) > 0.5 || Math.abs(mv.clientY - sy) > 0.5)) {
+      if (!snapshotted) {
+        if (Math.abs(mv.clientX - sx) <= 0.5 && Math.abs(mv.clientY - sy) <= 0.5) return;
         snapshotHistory();
         snapshotted = true;
       }
-      updateImageBlock(pageId, block.id, computeSize(mv.clientX, mv.clientY, mv.shiftKey), false);
+      updateImageBlock(pageId, block.id, computePatch(mv.clientX, mv.clientY, mv.shiftKey), false);
     };
     const cleanup = () => {
       window.removeEventListener('pointermove', onMove);
@@ -151,7 +160,7 @@ export function ImageBlockOverlay({
       if (up.pointerId !== pointerId) return;
       cleanup();
       if (snapshotted) {
-        updateImageBlock(pageId, block.id, computeSize(up.clientX, up.clientY, up.shiftKey), false);
+        updateImageBlock(pageId, block.id, computePatch(up.clientX, up.clientY, up.shiftKey), false);
       }
     };
     cleanupPointerRef.current = cleanup;
@@ -175,6 +184,59 @@ export function ImageBlockOverlay({
     updateImageBlock(pageId, block.id, { locked: !block.locked });
   };
 
+  const toggleSmartDark = () => {
+    updateImageBlock(pageId, block.id, { smartDarkInvert: !block.smartDarkInvert });
+  };
+
+  const toolbarWidthPx = 176;
+  const toolbarHeightPx = 44;
+  const rotNorm = (((block.rotation ?? 0) % 360) + 360) % 360;
+  let toolbarVClass = '-bottom-10';
+  let toolbarHClass = 'left-0';
+  if (typeof pageHeight === 'number' && typeof pageWidth === 'number') {
+    const pageWpx = pageWidth * zoom;
+    const pageHpx = pageHeight * zoom;
+    if (rotNorm === 180) {
+      const fitsVisuallyAbove = block.y * zoom >= toolbarHeightPx;
+      const fitsVisuallyBelow = (block.y + block.height) * zoom + toolbarHeightPx <= pageHpx;
+      const inside = !fitsVisuallyAbove && !fitsVisuallyBelow;
+      toolbarVClass = fitsVisuallyAbove ? '-bottom-10' : fitsVisuallyBelow ? '-top-10' : 'bottom-1.5';
+      const fitsVisuallyRightToLeft = (block.x + block.width) * zoom >= toolbarWidthPx;
+      toolbarHClass = fitsVisuallyRightToLeft
+        ? inside
+          ? 'left-1.5'
+          : 'left-0'
+        : inside
+          ? 'right-1.5'
+          : 'right-0';
+    } else if (rotNorm === 90 || rotNorm === 270) {
+      const cx = (block.x + block.width / 2) * zoom;
+      const cy = (block.y + block.height / 2) * zoom;
+      const halfVisW = (block.height / 2) * zoom;
+      const halfVisH = (block.width / 2) * zoom;
+      const nearEdge =
+        cx - halfVisW < toolbarHeightPx ||
+        cx + halfVisW > pageWpx - toolbarHeightPx ||
+        cy - halfVisH < toolbarHeightPx ||
+        cy + halfVisH > pageHpx - toolbarHeightPx;
+      toolbarVClass = nearEdge ? 'bottom-1.5' : '-bottom-10';
+      toolbarHClass = nearEdge ? 'left-1.5' : 'left-0';
+    } else {
+      const fitsBelow = (block.y + block.height) * zoom + toolbarHeightPx <= pageHpx;
+      const fitsAbove = block.y * zoom >= toolbarHeightPx;
+      const inside = !fitsBelow && !fitsAbove;
+      toolbarVClass = fitsBelow ? '-bottom-10' : fitsAbove ? '-top-10' : 'bottom-1.5';
+      const alignRight = block.x * zoom + toolbarWidthPx > pageWpx;
+      toolbarHClass = alignRight
+        ? inside
+          ? 'right-1.5'
+          : 'right-0'
+        : inside
+          ? 'left-1.5'
+          : 'left-0';
+    }
+  }
+
   return (
     <div
       onPointerDown={handleDrag}
@@ -187,7 +249,7 @@ export function ImageBlockOverlay({
         transformOrigin: 'center center',
         touchAction: 'none',
       }}
-      className={`group absolute z-[5] rounded transition-all ${
+      className={`group absolute z-[5] rounded transition-shadow ${
         !interactive
           ? 'pointer-events-none'
           : block.locked
@@ -201,10 +263,24 @@ export function ImageBlockOverlay({
     >
       <div
         onPointerDown={(e) => e.stopPropagation()}
-        className={`absolute -top-9 right-0 items-center gap-1 rounded-lg border border-zinc-200 bg-white/95 px-1.5 py-1 shadow-md backdrop-blur-md dark:border-zinc-700 dark:bg-zinc-900/95 ${
+        className={`absolute ${toolbarVClass} ${toolbarHClass} items-center gap-1 whitespace-nowrap rounded-lg border border-zinc-200 bg-white/95 px-1.5 py-1 shadow-md backdrop-blur-md dark:border-zinc-700 dark:bg-zinc-900/95 ${
           isSelected ? 'flex' : 'hidden group-hover:flex'
         }`}
       >
+        <button
+          type="button"
+          data-testid="image-smart-dark-btn"
+          aria-pressed={Boolean(block.smartDarkInvert)}
+          onClick={toggleSmartDark}
+          title={block.smartDarkInvert ? t('page.smartDarkActive') : t('page.smartDark')}
+          className={`flex h-6 w-6 items-center justify-center rounded transition-colors ${
+            block.smartDarkInvert
+              ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950/70 dark:text-indigo-300'
+              : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800'
+          }`}
+        >
+          <MoonStars size={13} weight={block.smartDarkInvert ? 'fill' : 'regular'} />
+        </button>
         <button
           type="button"
           onClick={rotate90}

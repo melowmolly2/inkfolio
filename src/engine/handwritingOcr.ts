@@ -15,6 +15,13 @@ export interface OcrConfig {
 
 export const OCR_CONFIG_STORAGE_KEY = 'inkfolio:ocr:config';
 export const OCR_CONFIG_CHANGED_EVENT = 'inkfolio:ocr-config-changed';
+const OCR_HTTP_TIMEOUT_MS = 60_000;
+
+/**
+ * Keeps OCR cloud API keys in session-only memory instead of persisting plaintext
+ * credentials into localStorage.
+ */
+const sessionOcrApiKeys = new Map<OcrProvider, string>();
 
 export const OCR_PROVIDER_PRESETS: Record<OcrProvider, { endpoint: string; model: string; requiresKey: boolean }> = {
   windows: {
@@ -86,6 +93,18 @@ export function loadOcrConfig(): OcrConfig {
         : defaultProvider;
     const preset = OCR_PROVIDER_PRESETS[provider];
     const autoIndexMode: OcrMode = parsed.autoIndexMode === 'math' ? 'math' : 'text';
+    // Migrate and scrub any legacy plaintext apiKey previously stored in localStorage
+    if (typeof parsed.apiKey === 'string' && parsed.apiKey.trim()) {
+      if (!sessionOcrApiKeys.has(provider)) {
+        sessionOcrApiKeys.set(provider, parsed.apiKey);
+      }
+      try {
+        const { apiKey: _scrubbed, ...safeRest } = parsed;
+        localStorage.setItem(OCR_CONFIG_STORAGE_KEY, JSON.stringify(safeRest));
+      } catch {
+        // Ignore storage scrub errors
+      }
+    }
     return {
       provider,
       endpoint:
@@ -96,7 +115,7 @@ export function loadOcrConfig(): OcrConfig {
         typeof parsed.model === 'string' && parsed.model.trim()
           ? parsed.model.trim()
           : preset.model,
-      apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey : '',
+      apiKey: sessionOcrApiKeys.get(provider) ?? '',
       autoIndex: Boolean(parsed.autoIndex),
       autoIndexMode,
     };
@@ -106,9 +125,15 @@ export function loadOcrConfig(): OcrConfig {
 }
 
 export function saveOcrConfig(config: OcrConfig): void {
+  if (config.apiKey.trim()) {
+    sessionOcrApiKeys.set(config.provider, config.apiKey);
+  } else {
+    sessionOcrApiKeys.delete(config.provider);
+  }
   try {
     if (typeof localStorage === 'undefined') return;
-    localStorage.setItem(OCR_CONFIG_STORAGE_KEY, JSON.stringify(config));
+    const { apiKey: _redacted, ...persisted } = config;
+    localStorage.setItem(OCR_CONFIG_STORAGE_KEY, JSON.stringify(persisted));
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent(OCR_CONFIG_CHANGED_EVENT));
     }
@@ -182,39 +207,46 @@ export function renderStrokesToPngDataUrl(
   const scale = Math.min(2, maxDimension / Math.max(rawW, rawH));
 
   const canvas = document.createElement('canvas');
-  canvas.width = Math.max(1, Math.round(rawW * scale));
-  canvas.height = Math.max(1, Math.round(rawH * scale));
+  try {
+    canvas.width = Math.max(1, Math.round(rawW * scale));
+    canvas.height = Math.max(1, Math.round(rawH * scale));
 
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return null;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
 
-  // High-contrast white background for maximum OCR accuracy regardless of active theme
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
+    // High-contrast white background for maximum OCR accuracy regardless of active theme
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-  ctx.save();
-  ctx.scale(scale, scale);
-  ctx.translate(-bbox.minX + padding, -bbox.minY + padding);
+    ctx.save();
+    ctx.scale(scale, scale);
+    ctx.translate(-bbox.minX + padding, -bbox.minY + padding);
 
-  for (const stroke of strokes) {
-    const isVeryLight =
-      stroke.color.toLowerCase() === '#ffffff' ||
-      stroke.color.toLowerCase() === '#f8fafc' ||
-      stroke.color.toLowerCase() === '#fafafa';
-    const highContrastStroke = isVeryLight ? { ...stroke, color: '#111827' } : stroke;
-    renderStroke(ctx, highContrastStroke, false);
+    for (const stroke of strokes) {
+      const isVeryLight =
+        stroke.color.toLowerCase() === '#ffffff' ||
+        stroke.color.toLowerCase() === '#f8fafc' ||
+        stroke.color.toLowerCase() === '#fafafa';
+      const highContrastStroke = isVeryLight ? { ...stroke, color: '#111827' } : stroke;
+      renderStroke(ctx, highContrastStroke, false);
+    }
+    ctx.restore();
+
+    const width = canvas.width;
+    const height = canvas.height;
+    const dataUrl = canvas.toDataURL('image/png');
+    const base64 = dataUrl.replace(/^data:image\/png;base64,/, '');
+    return {
+      dataUrl,
+      base64,
+      width,
+      height,
+      bbox,
+    };
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
   }
-  ctx.restore();
-
-  const dataUrl = canvas.toDataURL('image/png');
-  const base64 = dataUrl.replace(/^data:image\/png;base64,/, '');
-  return {
-    dataUrl,
-    base64,
-    width: canvas.width,
-    height: canvas.height,
-    bbox,
-  };
 }
 
 export function buildOcrPrompt(mode: OcrMode, language: string): string {
@@ -257,13 +289,39 @@ export function normalizeOcrOutput(rawText: string, mode: OcrMode): string {
   return text.trim();
 }
 
+function createOcrTimeoutSignal(
+  externalSignal?: AbortSignal,
+  timeoutMs = OCR_HTTP_TIMEOUT_MS
+): { signal: AbortSignal; cleanup: () => void } {
+  const controller = new AbortController();
+  const onExternalAbort = () => controller.abort(externalSignal?.reason);
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort(externalSignal.reason);
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+  const timer = setTimeout(() => {
+    controller.abort(new Error(`OCR request timed out after ${Math.round(timeoutMs / 1000)}s`));
+  }, timeoutMs);
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timer);
+      externalSignal?.removeEventListener('abort', onExternalAbort);
+    },
+  };
+}
+
 export async function runHandwritingOcr(
   base64Png: string,
   config: OcrConfig,
   mode: OcrMode,
   language: string,
   fetchImpl: typeof fetch = fetch,
-  onProgress?: (p: import('./offlineMathOcr').MathOcrProgress) => void
+  onProgress?: (p: import('./offlineMathOcr').MathOcrProgress) => void,
+  signal?: AbortSignal
 ): Promise<string> {
   if (config.provider === 'windows') {
     const { invoke } = await import('@tauri-apps/api/core');
@@ -291,32 +349,41 @@ export async function runHandwritingOcr(
     if (!config.apiKey.trim()) {
       throw new Error('Google Gemini API Key is required');
     }
-    const url = `${endpoint}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(config.apiKey.trim())}`;
-    const res = await fetchImpl(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [
-          {
-            parts: [
-              { text: prompt },
-              { inline_data: { mime_type: 'image/png', data: base64Png } },
-            ],
-          },
-        ],
-      }),
-    });
-    if (!res.ok) {
-      throw new Error(`Gemini OCR error (HTTP ${res.status})`);
+    const url = `${endpoint}/models/${encodeURIComponent(model)}:generateContent`;
+    const reqSignal = createOcrTimeoutSignal(signal);
+    try {
+      const res = await fetchImpl(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': config.apiKey.trim(),
+        },
+        signal: reqSignal.signal,
+        body: JSON.stringify({
+          contents: [
+            {
+              parts: [
+                { text: prompt },
+                { inline_data: { mime_type: 'image/png', data: base64Png } },
+              ],
+            },
+          ],
+        }),
+      });
+      if (!res.ok) {
+        throw new Error(`Gemini OCR error (HTTP ${res.status})`);
+      }
+      const data = (await res.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
+      const raw =
+        data.candidates?.[0]?.content?.parts
+          ?.map((p) => p.text ?? '')
+          .join('') ?? '';
+      return normalizeOcrOutput(raw, mode);
+    } finally {
+      reqSignal.cleanup();
     }
-    const data = (await res.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    };
-    const raw =
-      data.candidates?.[0]?.content?.parts
-        ?.map((p) => p.text ?? '')
-        .join('') ?? '';
-    return normalizeOcrOutput(raw, mode);
   }
 
   // OpenAI or Ollama (OpenAI-compatible /chat/completions)
@@ -328,32 +395,38 @@ export async function runHandwritingOcr(
     headers.Authorization = `Bearer ${config.apiKey.trim()}`;
   }
   const url = `${endpoint}/chat/completions`;
-  const res = await fetchImpl(url, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      model,
-      messages: [
-        {
-          role: 'user',
-          content: [
-            { type: 'text', text: prompt },
-            {
-              type: 'image_url',
-              image_url: { url: `data:image/png;base64,${base64Png}` },
-            },
-          ],
-        },
-      ],
-      temperature: 0.1,
-    }),
-  });
-  if (!res.ok) {
-    throw new Error(`OCR endpoint error (HTTP ${res.status})`);
+  const reqSignal = createOcrTimeoutSignal(signal);
+  try {
+    const res = await fetchImpl(url, {
+      method: 'POST',
+      headers,
+      signal: reqSignal.signal,
+      body: JSON.stringify({
+        model,
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: prompt },
+              {
+                type: 'image_url',
+                image_url: { url: `data:image/png;base64,${base64Png}` },
+              },
+            ],
+          },
+        ],
+        temperature: 0.1,
+      }),
+    });
+    if (!res.ok) {
+      throw new Error(`OCR endpoint error (HTTP ${res.status})`);
+    }
+    const data = (await res.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+    const raw = data.choices?.[0]?.message?.content ?? '';
+    return normalizeOcrOutput(raw, mode);
+  } finally {
+    reqSignal.cleanup();
   }
-  const data = (await res.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-  };
-  const raw = data.choices?.[0]?.message?.content ?? '';
-  return normalizeOcrOutput(raw, mode);
 }

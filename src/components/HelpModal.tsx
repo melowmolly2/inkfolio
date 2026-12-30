@@ -28,7 +28,7 @@ import { useAppStore } from '../store/useAppStore';
 
 type HelpTab = 'guide' | 'shortcuts' | 'gestures' | 'about';
 
-const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.3.0';
+const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.4.0';
 
 export function HelpModal() {
   const open = useAppStore((s) => s.helpModalOpen);
@@ -209,7 +209,10 @@ function HelpModalContent() {
                   <ShortcutRow keys={['P']} label={t('tool.ballpoint')} />
                   <ShortcutRow keys={['H']} label={t('tool.highlighter')} />
                   <ShortcutRow keys={['E']} label={t('tool.eraser')} />
+                  <ShortcutRow keys={['X']} label={t('zen.quickPenEraser')} />
+                  <ShortcutRow keys={['G']} label={t('tool.shape')} />
                   <ShortcutRow keys={['L']} label={t('tool.lasso')} />
+                  <ShortcutRow keys={['S']} label={t('help.shortcutSnip')} />
                   <ShortcutRow keys={['T']} label={t('tool.text')} />
                   <ShortcutRow keys={['K']} label={t('tool.laser')} />
                   <ShortcutRow keys={['R']} label={t('help.shortcutRuler')} />
@@ -227,6 +230,8 @@ function HelpModalContent() {
                   <ShortcutRow keys={['Ctrl', '\\']} label={t('help.shortcutSidebar')} />
                   <ShortcutRow keys={['Ctrl', '+', '-', '0']} label={t('help.shortcutFitWidth')} />
                   <ShortcutRow keys={['F11']} label={t('help.shortcutFocus')} />
+                  <ShortcutRow keys={['Alt', 'Z']} label={t('topbar.zenMode')} />
+                  <ShortcutRow keys={['Alt', 'T']} label={t('toolbar.hideToolbar')} />
                   <ShortcutRow keys={['Ctrl', 'P']} label={t('help.shortcutPrint')} />
                   <ShortcutRow keys={['?']} label={t('help.shortcutHelp')} />
                 </div>

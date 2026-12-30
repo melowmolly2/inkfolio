@@ -5,6 +5,7 @@ import {
   computeStrokesFingerprint,
   getHandwritingStrokesForOcr,
   isOcrConfigReady,
+  isTauriWindowsDesktop,
   loadOcrConfig,
   renderStrokesToPngDataUrl,
   runHandwritingOcr,
@@ -23,6 +24,17 @@ import {
 import { renderMarkdownWithMath } from '../engine/markdownMath';
 import { useT } from '../i18n';
 import { useAppStore } from '../store/useAppStore';
+import type { Stroke } from '../types/note';
+
+const strokesFingerprintCache = new WeakMap<Stroke[], string>();
+
+function getCachedStrokesFingerprint(strokes: Stroke[]): string {
+  const cached = strokesFingerprintCache.get(strokes);
+  if (cached !== undefined) return cached;
+  const fp = computeStrokesFingerprint(strokes);
+  strokesFingerprintCache.set(strokes, fp);
+  return fp;
+}
 
 export function OcrModal() {
   const open = useAppStore((s) => s.ocrModalOpen);
@@ -47,18 +59,23 @@ function OcrModalContent() {
   const activeNb = notebooks.find((n) => n.id === activeNotebookId) ?? null;
   const activePage =
     activeNb?.pages.find((p) => p.id === activePageId) ?? activeNb?.pages[0] ?? null;
+  const activePageKeyId = activePage?.id ?? null;
+  const activePageStrokes = activePage?.strokes ?? null;
 
   const targetStrokes = useMemo(() => {
-    if (!activePage) return [];
-    if (selection && selection.pageId === activePage.id && selection.strokeIds.length > 0) {
+    if (!activePageKeyId || !activePageStrokes) return [];
+    if (selection && selection.pageId === activePageKeyId && selection.strokeIds.length > 0) {
       const idSet = new Set(selection.strokeIds);
-      return activePage.strokes.filter((s) => idSet.has(s.id));
+      return getHandwritingStrokesForOcr(activePageStrokes.filter((s) => idSet.has(s.id)));
     }
-    return activePage.strokes;
-  }, [activePage, selection]);
+    return getHandwritingStrokesForOcr(activePageStrokes);
+  }, [activePageKeyId, activePageStrokes, selection]);
 
   const isSelectionScope = Boolean(
-    activePage && selection && selection.pageId === activePage.id && selection.strokeIds.length > 0
+    activePageKeyId &&
+      selection &&
+      selection.pageId === activePageKeyId &&
+      selection.strokeIds.length > 0
   );
 
   const rendered = useMemo(() => renderStrokesToPngDataUrl(targetStrokes), [targetStrokes]);
@@ -77,6 +94,11 @@ function OcrModalContent() {
   });
   const batchAbortRef = useRef(false);
   const mountedRef = useRef(true);
+  const isBusy = running || batchState.running || preloadingMath;
+  const resultHtml = useMemo(
+    () => (resultText.trim() ? renderMarkdownWithMath(resultText) : ''),
+    [resultText]
+  );
 
   useEffect(() => {
     mountedRef.current = true;
@@ -86,16 +108,28 @@ function OcrModalContent() {
     };
   }, []);
 
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (!isBusy) setOcrModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [isBusy, setOcrModalOpen]);
+
   const indexStats = useMemo(() => {
     if (!activeNb) return { total: 0, indexed: 0, pending: [] as Array<{ id: string; fp: string }> };
     let total = 0;
     let indexed = 0;
     const pending: Array<{ id: string; fp: string }> = [];
     for (const p of activeNb.pages) {
-      const fp = computeStrokesFingerprint(p.strokes);
+      const fp = getCachedStrokesFingerprint(p.strokes);
       if (!fp) continue;
       total++;
-      if (p.ocrFingerprint === fp && Boolean(p.ocrText?.trim())) {
+      if (p.ocrFingerprint === fp) {
         indexed++;
       } else {
         pending.push({ id: p.id, fp });
@@ -105,7 +139,7 @@ function OcrModalContent() {
   }, [activeNb]);
 
   const handleBatchIndex = async () => {
-    if (!activeNb || batchState.running) return;
+    if (!activeNb || isBusy) return;
     if (!isOcrConfigReady(config)) {
       setError(t('ocr.configIncomplete'));
       return;
@@ -120,6 +154,8 @@ function OcrModalContent() {
 
     let done = 0;
     let succeeded = 0;
+    let failed = 0;
+    let lastError: string | null = null;
     try {
       for (const item of queue) {
         if (batchAbortRef.current || !mountedRef.current) break;
@@ -127,30 +163,40 @@ function OcrModalContent() {
         const latestPage = latestNb?.pages.find((p) => p.id === item.id);
         if (!latestPage) {
           done++;
+          if (mountedRef.current) setBatchState({ running: true, done, total: queue.length });
           continue;
         }
         const hw = getHandwritingStrokesForOcr(latestPage.strokes);
         const crop = renderStrokesToPngDataUrl(hw);
         if (!crop) {
           done++;
+          if (mountedRef.current) setBatchState({ running: true, done, total: queue.length });
           continue;
         }
-        const fpAtStart = computeStrokesFingerprint(latestPage.strokes);
-        const output = await runHandwritingOcr(crop.base64, config, mode, lang);
-        if (batchAbortRef.current || !mountedRef.current) break;
-        if (output.trim()) {
-          setPageOcrIndex(activeNb.id, latestPage.id, output.trim(), fpAtStart);
-          succeeded++;
+        const fpAtStart = getCachedStrokesFingerprint(latestPage.strokes);
+        try {
+          const output = await runHandwritingOcr(crop.base64, config, mode, lang);
+          if (batchAbortRef.current || !mountedRef.current) break;
+          if (output.trim()) {
+            setPageOcrIndex(activeNb.id, latestPage.id, output.trim(), fpAtStart);
+            succeeded++;
+          } else {
+            setPageOcrIndex(activeNb.id, latestPage.id, latestPage.ocrText ?? '', fpAtStart);
+          }
+        } catch (pageErr) {
+          failed++;
+          lastError = pageErr instanceof Error ? pageErr.message : String(pageErr);
         }
         done++;
-        setBatchState({ running: true, done, total: queue.length });
+        if (mountedRef.current) setBatchState({ running: true, done, total: queue.length });
       }
-      if (mountedRef.current && succeeded > 0) {
-        showToast(t('ocr.batchDoneToast', { count: succeeded }));
-      }
-    } catch (err) {
       if (mountedRef.current) {
-        setError(err instanceof Error ? err.message : String(err));
+        if (succeeded > 0) {
+          showToast(t('ocr.batchDoneToast', { count: succeeded }));
+        }
+        if (failed > 0 && lastError) {
+          setError(`${lastError} (${failed}/${queue.length})`);
+        }
       }
     } finally {
       if (mountedRef.current) {
@@ -175,7 +221,7 @@ function OcrModalContent() {
   };
 
   const handleRecognize = async () => {
-    if (!rendered) return;
+    if (!rendered || isBusy) return;
     setRunning(true);
     setError(null);
     setMathProgress(null);
@@ -207,6 +253,7 @@ function OcrModalContent() {
   };
 
   const handlePreloadMathModel = async () => {
+    if (isBusy) return;
     setPreloadingMath(true);
     setError(null);
     setMathProgress({ status: 'initiate', file: config.model || DEFAULT_OFFLINE_MATH_MODEL, progress: 0 });
@@ -230,6 +277,7 @@ function OcrModalContent() {
   };
 
   const handleClearMathCache = async () => {
+    if (isBusy) return;
     await clearOfflineMathModelCache();
     showToast(t('ocr.localMathCleared'));
   };
@@ -287,7 +335,9 @@ function OcrModalContent() {
 
   return (
     <div
-      onClick={() => setOcrModalOpen(false)}
+      onClick={() => {
+        if (!isBusy) setOcrModalOpen(false);
+      }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs"
     >
       <div
@@ -301,8 +351,11 @@ function OcrModalContent() {
           </div>
           <button
             type="button"
-            onClick={() => setOcrModalOpen(false)}
-            className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800"
+            disabled={isBusy}
+            onClick={() => {
+              if (!isBusy) setOcrModalOpen(false);
+            }}
+            className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 disabled:opacity-40 dark:hover:bg-zinc-800"
           >
             <X size={16} />
           </button>
@@ -324,8 +377,9 @@ function OcrModalContent() {
                 <div className="flex gap-1">
                   <button
                     type="button"
+                    disabled={isBusy}
                     onClick={() => setMode('text')}
-                    className={`flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+                    className={`flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-45 ${
                       mode === 'text'
                         ? 'bg-blue-600 text-white'
                         : 'bg-zinc-100 text-zinc-700 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-300'
@@ -336,8 +390,9 @@ function OcrModalContent() {
                   </button>
                   <button
                     type="button"
+                    disabled={isBusy}
                     onClick={() => setMode('math')}
-                    className={`flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+                    className={`flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-45 ${
                       mode === 'math'
                         ? 'bg-blue-600 text-white'
                         : 'bg-zinc-100 text-zinc-700 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-300'
@@ -366,10 +421,13 @@ function OcrModalContent() {
               </label>
               <select
                 value={config.provider}
+                disabled={isBusy}
                 onChange={(e) => handleProviderChange(e.target.value as OcrProvider)}
-                className="w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs text-zinc-900 outline-none focus:border-blue-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
+                className="w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs text-zinc-900 outline-none focus:border-blue-500 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
               >
-                <option value="windows">{t('ocr.providerWindows')}</option>
+                {isTauriWindowsDesktop() && (
+                  <option value="windows">{t('ocr.providerWindows')}</option>
+                )}
                 <option value="local-math">{t('ocr.providerLocalMath')}</option>
                 <option value="ollama">{t('ocr.providerOllama')}</option>
                 <option value="gemini">{t('ocr.providerGemini')}</option>
@@ -418,8 +476,9 @@ function OcrModalContent() {
                 <label className="mb-1 block font-medium">{t('ocr.localMathModel')}</label>
                 <select
                   value={config.model || DEFAULT_OFFLINE_MATH_MODEL}
+                  disabled={isBusy}
                   onChange={(e) => updateConfig({ model: e.target.value })}
-                  className="w-full rounded-lg border border-blue-200 bg-white px-2.5 py-1.5 text-xs text-zinc-900 outline-none dark:border-blue-800 dark:bg-zinc-900 dark:text-zinc-100"
+                  className="w-full rounded-lg border border-blue-200 bg-white px-2.5 py-1.5 text-xs text-zinc-900 outline-none disabled:opacity-50 dark:border-blue-800 dark:bg-zinc-900 dark:text-zinc-100"
                 >
                   {OFFLINE_MATH_MODEL_OPTIONS.map((opt) => (
                     <option key={opt.id} value={opt.id}>
@@ -431,7 +490,7 @@ function OcrModalContent() {
               <div className="flex flex-wrap items-center gap-2 pt-0.5">
                 <button
                   type="button"
-                  disabled={running || preloadingMath}
+                  disabled={isBusy}
                   onClick={() => void handlePreloadMathModel()}
                   className="rounded-lg bg-blue-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-blue-700 disabled:opacity-45"
                 >
@@ -441,7 +500,7 @@ function OcrModalContent() {
                 </button>
                 <button
                   type="button"
-                  disabled={running || preloadingMath}
+                  disabled={isBusy}
                   onClick={() => void handleClearMathCache()}
                   className="rounded-lg border border-blue-300 bg-white px-2.5 py-1 text-[11px] font-medium text-blue-800 hover:bg-blue-100 disabled:opacity-45 dark:border-blue-800 dark:bg-zinc-900 dark:text-blue-300"
                 >
@@ -526,7 +585,7 @@ function OcrModalContent() {
               ) : (
                 <button
                   type="button"
-                  disabled={running || indexStats.pending.length === 0}
+                  disabled={isBusy || indexStats.pending.length === 0}
                   onClick={() => void handleBatchIndex()}
                   className="rounded-lg border border-zinc-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-zinc-700 hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-600 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
                 >
@@ -547,7 +606,7 @@ function OcrModalContent() {
               <div className="flex justify-end">
                 <button
                   type="button"
-                  disabled={running}
+                  disabled={isBusy}
                   onClick={() => void handleRecognize()}
                   className="flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-45"
                 >
@@ -568,10 +627,10 @@ function OcrModalContent() {
                 />
               </div>
 
-              {resultText.trim() && (
+              {resultHtml && (
                 <div
                   className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-3 text-sm text-zinc-900 dark:border-zinc-700 dark:bg-zinc-800/50 dark:text-zinc-100"
-                  dangerouslySetInnerHTML={{ __html: renderMarkdownWithMath(resultText) }}
+                  dangerouslySetInnerHTML={{ __html: resultHtml }}
                 />
               )}
 

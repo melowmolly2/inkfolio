@@ -98,6 +98,7 @@ export async function checkForAppUpdate(
           },
         };
       }
+      return { status: 'up-to-date', currentVersion };
     } catch {
       // Unsigned local builds or missing pubkey/endpoint cleanly fall back to GitHub Releases API
     }

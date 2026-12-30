@@ -109,6 +109,8 @@ export function buildFolderTreeOptions(folders: Folder[]): FolderTreeItem[] {
   return result;
 }
 
+const WINDOWS_RESERVED_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+
 function sanitizeFolderSegment(name: string): string {
   const withoutControls = Array.from(name, (ch) => (ch.charCodeAt(0) < 32 ? ' ' : ch)).join('');
   const cleaned = withoutControls
@@ -117,8 +119,11 @@ function sanitizeFolderSegment(name: string): string {
     .trim()
     .replace(/^\.+|\.+$/g, '')
     .slice(0, 60)
+    .trim()
+    .replace(/\.+$/g, '')
     .trim();
   if (!cleaned || cleaned === '.' || cleaned === '..') return 'Folder';
+  if (WINDOWS_RESERVED_NAME_RE.test(cleaned)) return `_${cleaned}`;
   return cleaned;
 }
 

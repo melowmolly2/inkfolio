@@ -41,10 +41,11 @@ const PRESET_COLORS: Record<string, string> = {
   '6': '#7c3aed',
 };
 
-function resolveCanvasColor(raw?: string, fallback = '#2563eb'): string {
-  if (!raw) return fallback;
+function resolveCanvasColor(raw?: unknown, fallback = '#2563eb'): string {
+  if (typeof raw !== 'string') return fallback;
   const trimmed = raw.trim();
-  if (PRESET_COLORS[trimmed]) return PRESET_COLORS[trimmed];
+  if (!trimmed) return fallback;
+  if (Object.hasOwn(PRESET_COLORS, trimmed)) return PRESET_COLORS[trimmed];
   return /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(trimmed) ? trimmed : fallback;
 }
 

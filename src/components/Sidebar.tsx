@@ -55,41 +55,42 @@ export function Sidebar() {
     importExternalFiles,
     importExternalPaths,
     setConflictModalNotebookId,
+    showToast,
   } = useAppStore();
 
   const handleImportExternalClick = async () => {
     const isAndroid = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
     if (isTauriRuntime() && !isAndroid) {
-      const { open } = await import('@tauri-apps/plugin-dialog');
-      const selected = await open({
-        multiple: true,
-        title: t('sidebar.importDialogTitle'),
-        filters: [
-          {
-            name: t('sidebar.importDialogFilter'),
-            extensions: [
-              'ink',
-              'note',
-              'goodnotes',
-              'sdocx',
-              'xopp',
-              'xoj',
-              'excalidraw',
-              'canvas',
-              'svg',
-              'md',
-              'markdown',
-              'inkml',
-              'json',
-              'pdf',
-            ],
-          },
-        ],
-      });
-      if (!selected) return;
-      const paths = Array.isArray(selected) ? selected : [selected];
-      if (paths.length > 0) {
-        void importExternalPaths(paths);
+      try {
+        const { invoke } = await import('@tauri-apps/api/core');
+        const paths = await invoke<string[]>('pick_import_files_dialog', {
+          title: t('sidebar.importDialogTitle'),
+          filterName: t('sidebar.importDialogFilter'),
+          extensions: [
+            'ink',
+            'note',
+            'goodnotes',
+            'sdocx',
+            'xopp',
+            'xoj',
+            'excalidraw',
+            'canvas',
+            'svg',
+            'md',
+            'markdown',
+            'inkml',
+            'json',
+            'pdf',
+          ],
+          multiple: true,
+        });
+        if (Array.isArray(paths) && paths.length > 0) {
+          void importExternalPaths(paths).catch((err) => {
+            showToast(err instanceof Error ? err.message : String(err));
+          });
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err));
       }
       return;
     }
@@ -291,7 +292,11 @@ export function Sidebar() {
           className="hidden"
           onChange={(e) => {
             const file = e.target.files?.[0];
-            if (file) void importPdfIntoNewNotebook(file);
+            if (file) {
+              void importPdfIntoNewNotebook(file).catch((err) => {
+                showToast(err instanceof Error ? err.message : String(err));
+              });
+            }
             e.target.value = '';
           }}
         />
@@ -299,11 +304,15 @@ export function Sidebar() {
           ref={jsonInputRef}
           type="file"
           multiple
-          accept=".ink,.note,.goodnotes,.sdocx,.xopp,.xoj,.excalidraw,.canvas,.svg,.md,.markdown,.inkml,.json,.inkfolio.json,application/json,image/svg+xml"
+          accept=".pdf,.ink,.note,.goodnotes,.sdocx,.xopp,.xoj,.excalidraw,.canvas,.svg,.md,.markdown,.inkml,.json,.inkfolio.json,application/pdf,application/json,image/svg+xml"
           className="hidden"
           onChange={(e) => {
             const files = Array.from(e.target.files ?? []);
-            if (files.length > 0) void importExternalFiles(files);
+            if (files.length > 0) {
+              void importExternalFiles(files).catch((err) => {
+                showToast(err instanceof Error ? err.message : String(err));
+              });
+            }
             e.target.value = '';
           }}
         />

@@ -166,6 +166,7 @@ function appleLz4Decompress(buf: Uint8Array, budget?: Lz4Budget): Uint8Array {
   const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
   let pos = 0;
   let totalDecoded = 0;
+  let totalAllocated = 0;
 
   while (pos + 4 <= buf.length) {
     const m0 = buf[pos];
@@ -185,23 +186,26 @@ function appleLz4Decompress(buf: Uint8Array, budget?: Lz4Budget): Uint8Array {
       if (pos + 12 > buf.length) break;
       const decSize = view.getUint32(pos + 4, true);
       const compSize = view.getUint32(pos + 8, true);
-      if (
-        decSize > MAX_LZ4_BLOCK_BYTES ||
-        totalDecoded + decSize > MAX_LZ4_TOTAL_BYTES ||
-        pos + 12 + compSize > buf.length
-      ) {
-        throw new Error('Khối dữ liệu LZ4 Apple bị lỗi hoặc vượt giới hạn kích thước.');
-      }
       if (budget && budget.used + decSize > budget.limit) {
         throw new GoodNotesBudgetError('Dữ liệu nét vẽ GoodNotes vượt giới hạn giải nén LZ4 an toàn.');
       }
+      if (
+        decSize > MAX_LZ4_BLOCK_BYTES ||
+        totalAllocated + decSize > MAX_LZ4_TOTAL_BYTES ||
+        pos + 12 + compSize > buf.length ||
+        (compSize === 0 && decSize > 0) ||
+        decSize > compSize * 255 + 16
+      ) {
+        throw new Error('Khối dữ liệu LZ4 Apple bị lỗi hoặc vượt giới hạn kích thước.');
+      }
+      if (budget) {
+        budget.used += decSize;
+      }
+      totalAllocated += decSize;
       const src = buf.subarray(pos + 12, pos + 12 + compSize);
       const decoded = lz4BlockDecompress(src, decSize);
-      if (budget) {
-        budget.used += decoded.length;
-        if (budget.used > budget.limit) {
-          throw new GoodNotesBudgetError('Dữ liệu nét vẽ GoodNotes vượt giới hạn giải nén LZ4 an toàn.');
-        }
+      if (decoded.length !== decSize) {
+        throw new Error('Kích thước giải nén LZ4 Apple không khớp với header.');
       }
       chunks.push(decoded);
       totalDecoded += decoded.length;
@@ -210,13 +214,14 @@ function appleLz4Decompress(buf: Uint8Array, budget?: Lz4Budget): Uint8Array {
       // bv4- raw uncompressed block
       if (pos + 8 > buf.length) break;
       const size = view.getUint32(pos + 4, true);
-      if (totalDecoded + size > MAX_LZ4_TOTAL_BYTES || pos + 8 + size > buf.length) {
-        throw new Error('Khối dữ liệu LZ4 thô bị lỗi hoặc vượt giới hạn kích thước.');
-      }
       if (budget && budget.used + size > budget.limit) {
         throw new GoodNotesBudgetError('Dữ liệu nét vẽ GoodNotes vượt giới hạn giải nén LZ4 an toàn.');
       }
+      if (totalAllocated + size > MAX_LZ4_TOTAL_BYTES || pos + 8 + size > buf.length) {
+        throw new Error('Khối dữ liệu LZ4 thô bị lỗi hoặc vượt giới hạn kích thước.');
+      }
       if (budget) budget.used += size;
+      totalAllocated += size;
       chunks.push(buf.subarray(pos + 8, pos + 8 + size));
       totalDecoded += size;
       pos += 8 + size;

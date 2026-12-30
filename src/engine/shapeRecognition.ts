@@ -74,20 +74,46 @@ function tryArrow(points: Pt[], perimeter: number): ShapeData | null {
   if (maxShaftErr > Math.max(7, shaftLen * 0.06)) return null;
 
   // Check if tail forms a sharp turn back near the shaft tip (arrowhead hook)
-  let tailMaxDistFromTip = 0;
-  let tipCandidate = s1;
-  for (const p of tail) {
-    const d = Math.hypot(p.x - s0.x, p.y - s0.y);
-    if (d > Math.hypot(tipCandidate.x - s0.x, tipCandidate.y - s0.y)) {
-      tipCandidate = p;
+  let tipIdx = 0;
+  let maxTipDist = Math.hypot(tail[0].x - s0.x, tail[0].y - s0.y);
+  for (let i = 1; i < tail.length; i++) {
+    const d = Math.hypot(tail[i].x - s0.x, tail[i].y - s0.y);
+    if (d > maxTipDist) {
+      maxTipDist = d;
+      tipIdx = i;
     }
   }
-  for (const p of tail) {
-    tailMaxDistFromTip = Math.max(tailMaxDistFromTip, Math.hypot(p.x - tipCandidate.x, p.y - tipCandidate.y));
+  const tipCandidate = tail[tipIdx];
+  // Must actually reverse after reaching the tip (monotonic/wobbly lines have tip at end)
+  if (tipIdx > tail.length - 2 || maxTipDist < 35) return null;
+
+  const afterTip = tail.slice(tipIdx + 1);
+  const tailEnd = afterTip[afterTip.length - 1];
+  const endDistFromTip = Math.hypot(tailEnd.x - tipCandidate.x, tailEnd.y - tipCandidate.y);
+  if (endDistFromTip < 8) return null;
+
+  const shaftDx = tipCandidate.x - s0.x;
+  const shaftDy = tipCandidate.y - s0.y;
+  const hookDx = tailEnd.x - tipCandidate.x;
+  const hookDy = tailEnd.y - tipCandidate.y;
+  const hookCos = (shaftDx * hookDx + shaftDy * hookDy) / (maxTipDist * endDistFromTip);
+  // Require backward angle turn toward the shaft (cos < -0.25 => > ~104 deg turn)
+  if (hookCos >= -0.25) return null;
+
+  let tailMaxDistFromTip = 0;
+  for (const p of afterTip) {
+    tailMaxDistFromTip = Math.max(
+      tailMaxDistFromTip,
+      Math.hypot(p.x - tipCandidate.x, p.y - tipCandidate.y)
+    );
   }
 
   const tailLen = perimeter - shaftLen;
-  if (tailMaxDistFromTip >= 8 && tailMaxDistFromTip <= shaftLen * 0.45 && tailLen <= shaftLen * 0.9) {
+  if (
+    tailMaxDistFromTip >= 8 &&
+    tailMaxDistFromTip <= shaftLen * 0.45 &&
+    tailLen <= shaftLen * 0.9
+  ) {
     const [snapped0, snapped1] = snapAngleLine(s0, tipCandidate);
     return {
       kind: 'arrow',

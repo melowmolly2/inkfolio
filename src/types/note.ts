@@ -8,12 +8,44 @@ export interface StrokePoint {
 }
 
 export type PenTool = 'ballpoint' | 'fountain' | 'pencil' | 'highlighter';
-export type ActiveTool = PenTool | 'eraser' | 'lasso' | 'text' | 'pan' | 'laser' | 'tape';
+export type ActiveTool =
+  | PenTool
+  | 'eraser'
+  | 'lasso'
+  | 'snip'
+  | 'text'
+  | 'pan'
+  | 'laser'
+  | 'tape'
+  | 'shape';
+export type ShapePresetKind =
+  | 'line'
+  | 'arrow'
+  | 'doubleArrow'
+  | 'rectangle'
+  | 'roundedRect'
+  | 'circle'
+  | 'ellipse'
+  | 'triangle'
+  | 'rightTriangle'
+  | 'diamond'
+  | 'star';
 export type EraserMode = 'stroke' | 'partial' | 'highlighter';
 export type ScratchOutSensitivity = 'strict' | 'balanced' | 'sensitive';
 export type TextFontFamily = 'sans' | 'mono' | 'serif';
 
-export type PaperTemplate = 'blank' | 'ruled' | 'grid' | 'dot' | 'cornell';
+export type PaperTemplate =
+  | 'blank'
+  | 'ruled'
+  | 'grid'
+  | 'dot'
+  | 'cornell'
+  | 'isometric'
+  | 'music'
+  | 'two-column'
+  | 'weekly'
+  | 'hanzi'
+  | 'engineering';
 export type PageSize = 'a4' | 'letter' | 'wide' | 'infinite';
 
 export const PAGE_DIMENSIONS: Record<PageSize, { width: number; height: number; label: string }> = {
@@ -24,13 +56,24 @@ export const PAGE_DIMENSIONS: Record<PageSize, { width: number; height: number; 
 };
 
 export interface ShapeData {
-  kind: 'line' | 'arrow' | 'circle' | 'ellipse' | 'rectangle' | 'triangle';
+  kind:
+    | 'line'
+    | 'arrow'
+    | 'doubleArrow'
+    | 'circle'
+    | 'ellipse'
+    | 'rectangle'
+    | 'triangle'
+    | 'diamond'
+    | 'polygon';
   points: { x: number; y: number }[];
   cx?: number;
   cy?: number;
   rx?: number;
   ry?: number;
   rotation?: number;
+  dashed?: boolean;
+  fillOpacity?: number;
 }
 
 export interface BBox {
@@ -65,6 +108,16 @@ export interface TextBlock {
   bgColor: string;
 }
 
+export interface PdfClipRegion {
+  pageIndex: number;
+  sourcePageWidth: number;
+  sourcePageHeight: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface ImageBlock {
   id: string;
   assetId: string;
@@ -75,6 +128,8 @@ export interface ImageBlock {
   locked?: boolean;
   opacity?: number;
   rotation?: number;
+  smartDarkInvert?: boolean;
+  pdfClip?: PdfClipRegion;
 }
 
 export interface AudioRecording {
@@ -122,6 +177,7 @@ export interface Notebook {
   coverColor: string;
   defaultTemplate: PaperTemplate;
   defaultPageSize: PageSize;
+  defaultLineSpacing?: number;
   starred: boolean;
   createdAt: number;
   updatedAt: number;

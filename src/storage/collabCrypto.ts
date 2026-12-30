@@ -26,15 +26,36 @@ function toArrayBuffer(view: Uint8Array): ArrayBuffer {
   return copy.buffer;
 }
 
-async function importRoomKey(keyB64Url: string): Promise<CryptoKey> {
-  const raw = fromBase64Url(keyB64Url);
-  if (raw.byteLength !== KEY_BYTES) {
-    throw new Error('Invalid collaboration room key length');
+const MAX_CACHED_ROOM_KEYS = 32;
+const roomKeyCache = new Map<string, Promise<CryptoKey>>();
+
+function importRoomKey(keyB64Url: string): Promise<CryptoKey> {
+  const cached = roomKeyCache.get(keyB64Url);
+  if (cached) {
+    return cached;
   }
-  return crypto.subtle.importKey('raw', toArrayBuffer(raw), { name: 'AES-GCM' }, false, [
-    'encrypt',
-    'decrypt',
-  ]);
+  const promise = (async () => {
+    const raw = fromBase64Url(keyB64Url);
+    if (raw.byteLength !== KEY_BYTES) {
+      throw new Error('Invalid collaboration room key length');
+    }
+    return crypto.subtle.importKey('raw', toArrayBuffer(raw), { name: 'AES-GCM' }, false, [
+      'encrypt',
+      'decrypt',
+    ]);
+  })().catch((err) => {
+    roomKeyCache.delete(keyB64Url);
+    throw err;
+  });
+
+  if (roomKeyCache.size >= MAX_CACHED_ROOM_KEYS) {
+    const oldestKey = roomKeyCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      roomKeyCache.delete(oldestKey);
+    }
+  }
+  roomKeyCache.set(keyB64Url, promise);
+  return promise;
 }
 
 export function generateCollabRoomId(): string {
@@ -140,8 +161,18 @@ export function parseCollabInviteLink(input: string): ParsedCollabInvite | null 
   if (!ROOM_ID_RE.test(roomId) || !KEY_B64_RE.test(key)) {
     return null;
   }
-  const safeRelay =
-    relay && /^wss?:\/\//i.test(relay) ? relay : undefined;
+  let safeRelay: string | undefined;
+  if (relay) {
+    try {
+      const u = new URL(relay);
+      const isLocal = u.hostname === 'localhost' || u.hostname === '127.0.0.1';
+      if (u.protocol === 'wss:' || (u.protocol === 'ws:' && isLocal)) {
+        safeRelay = relay;
+      }
+    } catch {
+      safeRelay = undefined;
+    }
+  }
 
   return { roomId, key, ...(safeRelay ? { relayUrl: safeRelay } : {}) };
 }

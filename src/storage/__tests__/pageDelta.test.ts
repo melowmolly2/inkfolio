@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Notebook, Page, Stroke } from '../../types/note';
 import {
+  computeNotebookMetadataHash,
   computeNotebookPageHashes,
   computePageContentHash,
   diffNotebookPages,
@@ -123,5 +124,124 @@ describe('pageDelta helpers', () => {
     const badMerge = mergeNotebookPagesThreeWay(localConflict, remoteConflict, baseHashes);
     expect(badMerge.canAutoMerge).toBe(false);
     expect(badMerge.conflictingPageIds).toEqual(['p1']);
+  });
+
+  it('detects smartDarkInvert toggles and pdfClip region edits in computePageContentHash', () => {
+    const baseClip = {
+      pageIndex: 1,
+      sourcePageWidth: 794,
+      sourcePageHeight: 1123,
+      x: 40,
+      y: 60,
+      width: 300,
+      height: 180,
+    };
+    const basePage: Page = {
+      ...makePage('p-clip'),
+      imageBlocks: [
+        {
+          id: 'ib-1',
+          assetId: 'pdf-asset-1',
+          x: 48,
+          y: 56,
+          width: 300,
+          height: 180,
+          smartDarkInvert: true,
+          pdfClip: baseClip,
+        },
+      ],
+    };
+    const baseHash = computePageContentHash(basePage);
+
+    const toggledDark: Page = {
+      ...basePage,
+      imageBlocks: [{ ...basePage.imageBlocks[0], smartDarkInvert: false }],
+    };
+    expect(computePageContentHash(toggledDark)).not.toBe(baseHash);
+
+    const movedClipPage: Page = {
+      ...basePage,
+      imageBlocks: [
+        {
+          ...basePage.imageBlocks[0],
+          pdfClip: { ...baseClip, pageIndex: 2 },
+        },
+      ],
+    };
+    expect(computePageContentHash(movedClipPage)).not.toBe(baseHash);
+
+    const resizedClip: Page = {
+      ...basePage,
+      imageBlocks: [
+        {
+          ...basePage.imageBlocks[0],
+          pdfClip: { ...baseClip, x: 52, width: 280 },
+        },
+      ],
+    };
+    expect(computePageContentHash(resizedClip)).not.toBe(baseHash);
+  });
+
+  it('tracks defaultTemplate/defaultLineSpacing in metadata hash and 3-way merge', () => {
+    const base = makeNb('nb-meta', [makePage('p1')]);
+    const hBase = computeNotebookMetadataHash(base);
+
+    const local = { ...base, defaultTemplate: 'hanzi' as const, defaultLineSpacing: 46 };
+    expect(computeNotebookMetadataHash(local)).not.toBe(hBase);
+
+    const baseHashes = computeNotebookPageHashes(base);
+    const res = mergeNotebookPagesThreeWay(local, base, baseHashes, hBase);
+    expect(res.canAutoMerge).toBe(true);
+    expect(res.metaConflict).toBe(false);
+    expect(res.merged.defaultTemplate).toBe('hanzi');
+    expect(res.merged.defaultLineSpacing).toBe(46);
+  });
+
+  it('flags conflict instead of silently resurrecting when both sides delete all pages', () => {
+    const base = makeNb('nb-del', [makePage('p1'), makePage('p2')]);
+    const baseHashes = computeNotebookPageHashes(base);
+
+    const localDeletedP1 = makeNb('nb-del', [makePage('p2')]);
+    const remoteDeletedP2 = makeNb('nb-del', [makePage('p1')]);
+
+    const res = mergeNotebookPagesThreeWay(localDeletedP1, remoteDeletedP2, baseHashes);
+    expect(res.canAutoMerge).toBe(false);
+    expect(res.conflictingPageIds.length).toBeGreaterThan(0);
+  });
+
+  it('includes ocrText and ocrFingerprint in computePageContentHash and diffNotebookPages', () => {
+    const pBase = makePage('p-ocr', [makeStroke('s1')]);
+    const hBase = computePageContentHash(pBase);
+
+    const pWithOcr: Page = { ...pBase, ocrText: 'Pythagorean theorem', ocrFingerprint: 'fp-1' };
+    const hWithOcr = computePageContentHash(pWithOcr);
+    expect(hWithOcr).not.toBe(hBase);
+
+    const pWithNewFp: Page = { ...pWithOcr, ocrFingerprint: 'fp-2' };
+    expect(computePageContentHash(pWithNewFp)).not.toBe(hWithOcr);
+
+    const diff = diffNotebookPages(makeNb('nb-ocr', [pBase]), makeNb('nb-ocr', [pWithOcr]));
+    expect(diff[0].status).toBe('modified');
+  });
+
+  it('preserves single-sided page reordering and flags conflicting reorders in 3-way merge', () => {
+    const base = makeNb('nb-ord', [makePage('p1'), makePage('p2'), makePage('p3')]);
+    const baseHashes = computeNotebookPageHashes(base);
+    const baseOrder = base.pages.map((p) => p.id);
+
+    // Local edits p1 (keeps order); remote reorders [p2, p3, p1]
+    const localEdit = makeNb('nb-ord', [makePage('p1', [makeStroke('l1')]), makePage('p2'), makePage('p3')]);
+    const remoteReorder = makeNb('nb-ord', [makePage('p2'), makePage('p3'), makePage('p1')]);
+    const resRemoteOrd = mergeNotebookPagesThreeWay(localEdit, remoteReorder, baseHashes, undefined, baseOrder);
+    expect(resRemoteOrd.canAutoMerge).toBe(true);
+    expect(resRemoteOrd.orderConflict).toBe(false);
+    expect(resRemoteOrd.merged.pages.map((p) => p.id)).toEqual(['p2', 'p3', 'p1']);
+    expect(resRemoteOrd.merged.pages[2].strokes.map((s) => s.id)).toEqual(['l1']);
+
+    // Both sides reorder differently -> conflict!
+    const localReorder = makeNb('nb-ord', [makePage('p3'), makePage('p1'), makePage('p2')]);
+    const resConflict = mergeNotebookPagesThreeWay(localReorder, remoteReorder, baseHashes, undefined, baseOrder);
+    expect(resConflict.canAutoMerge).toBe(false);
+    expect(resConflict.orderConflict).toBe(true);
   });
 });

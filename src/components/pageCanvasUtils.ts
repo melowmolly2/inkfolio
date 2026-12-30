@@ -1,4 +1,3 @@
-import { getAsset } from '../storage/db';
 import type { StrokePoint } from '../types/note';
 
 export const PEN_TOOLS = new Set<string>(['ballpoint', 'fountain', 'pencil', 'highlighter']);
@@ -8,40 +7,6 @@ export interface ActiveDirtyRect {
   y: number;
   w: number;
   h: number;
-}
-
-const MAX_DECODED_IMAGE_CACHE = 32;
-export const decodedImageCache = new Map<string, HTMLImageElement>();
-
-export async function loadCachedAssetImage(assetId: string): Promise<HTMLImageElement | null> {
-  const cached = decodedImageCache.get(assetId);
-  if (cached) {
-    decodedImageCache.delete(assetId);
-    decodedImageCache.set(assetId, cached);
-    return cached;
-  }
-
-  const asset = await getAsset(assetId);
-  if (!asset) return null;
-
-  return new Promise<HTMLImageElement | null>((resolve) => {
-    const url = URL.createObjectURL(asset.blob);
-    const img = new Image();
-    img.onload = () => {
-      URL.revokeObjectURL(url);
-      if (decodedImageCache.size >= MAX_DECODED_IMAGE_CACHE) {
-        const oldestKey = decodedImageCache.keys().next().value;
-        if (oldestKey) decodedImageCache.delete(oldestKey);
-      }
-      decodedImageCache.set(assetId, img);
-      resolve(img);
-    };
-    img.onerror = () => {
-      URL.revokeObjectURL(url);
-      resolve(null);
-    };
-    img.src = url;
-  });
 }
 
 export function toLogicalPoint(

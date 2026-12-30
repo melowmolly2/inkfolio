@@ -1,5 +1,37 @@
 import * as Y from 'yjs';
-import type { ImageBlock, Notebook, Page, Stroke, TapeBlock, TextBlock } from '../types/note';
+import type {
+  AssetRecord,
+  AudioRecording,
+  ImageBlock,
+  Notebook,
+  Page,
+  PageSize,
+  PaperTemplate,
+  Stroke,
+  TapeBlock,
+  TextBlock,
+} from '../types/note';
+
+export type CollabNotebookMetaPatch = Partial<
+  Pick<Notebook, 'defaultTemplate' | 'defaultPageSize' | 'defaultLineSpacing'>
+>;
+
+const VALID_PAPER_TEMPLATES = new Set<string>([
+  'blank',
+  'ruled',
+  'grid',
+  'dot',
+  'cornell',
+  'isometric',
+  'music',
+  'two-column',
+  'weekly',
+  'hanzi',
+  'engineering',
+]);
+
+const VALID_PAGE_SIZES = new Set<string>(['a4', 'letter', 'wide', 'infinite']);
+import { getAsset as dbGetAsset, saveAsset as dbSaveAsset } from './db';
 import {
   buildCollabInviteUrl,
   decryptCollabFrame,
@@ -12,10 +44,77 @@ const FRAME_YJS_UPDATE = 0x01;
 const FRAME_SYNC_REQUEST = 0x02;
 const FRAME_PRESENCE = 0x03;
 const FRAME_LEAVE = 0x04;
+const FRAME_ASSET_REQUEST = 0x05;
+const FRAME_ASSET_CHUNK = 0x06;
+
+export const MAX_COLLAB_ASSET_BYTES = 8 * 1024 * 1024; // 8 MB max inline collab asset
+export const COLLAB_ASSET_CHUNK_BYTES = 240 * 1024; // 240 KB raw chunk (<< 1 MB relay frame cap)
+const MAX_INFLIGHT_ASSET_ASSEMBLIES = 16;
+const MAX_ASSET_HEADER_BYTES = 2048;
 
 const PEER_STALE_MS = 12_000;
+const INCOMING_ASSET_STALE_MS = 60_000;
 const CURSOR_THROTTLE_MS = 50;
 const MAX_RECONNECT_ATTEMPTS = 6;
+
+export interface CollabAssetStore {
+  getAsset: (id: string) => Promise<AssetRecord | undefined>;
+  saveAsset: (asset: AssetRecord) => Promise<void>;
+}
+
+const DEFAULT_ASSET_STORE: CollabAssetStore = {
+  getAsset: async (id: string) => {
+    if (typeof indexedDB === 'undefined') return undefined;
+    try {
+      return await dbGetAsset(id);
+    } catch {
+      return undefined;
+    }
+  },
+  saveAsset: async (asset: AssetRecord) => {
+    if (typeof indexedDB === 'undefined') return;
+    try {
+      await dbSaveAsset(asset);
+    } catch {
+      // Ignore storage failures in restricted contexts
+    }
+  },
+};
+
+interface AssetChunkMeta {
+  assetId: string;
+  mimeType: string;
+  name: string;
+  totalBytes: number;
+  index: number;
+  totalChunks: number;
+}
+
+interface IncomingAssetAssembly {
+  mimeType: string;
+  name: string;
+  totalBytes: number;
+  totalChunks: number;
+  receivedCount: number;
+  chunks: Array<Uint8Array | undefined>;
+  updatedAt: number;
+}
+
+function collectPageAssetIds(pages: Page[]): string[] {
+  const ids = new Set<string>();
+  for (const p of pages) {
+    if (p.pdfAssetId) ids.add(p.pdfAssetId);
+    for (const ib of p.imageBlocks) {
+      if (ib.assetId) ids.add(ib.assetId);
+    }
+    if (p.audioRecordings) {
+      for (const rec of p.audioRecordings) {
+        if (rec.assetId) ids.add(rec.assetId);
+      }
+    }
+  }
+  return Array.from(ids);
+}
 
 const PEER_COLORS = [
   '#2563eb',
@@ -45,7 +144,11 @@ export interface CollabWireAdapter {
 }
 
 export interface CollabSessionCallbacks {
-  onRemoteUpdate: (pages: Page[], title?: string) => void;
+  onRemoteUpdate: (
+    pages: Page[],
+    title?: string,
+    metaPatch?: CollabNotebookMetaPatch
+  ) => void;
   onPeersChange: (peers: RemotePeerState[]) => void;
   onStatusChange: (status: CollabStatus) => void;
 }
@@ -58,6 +161,7 @@ export interface CollabRoomOptions {
   localName?: string;
   baseHref?: string;
   customTransport?: CollabWireAdapter;
+  assetStore?: CollabAssetStore;
   callbacks: CollabSessionCallbacks;
 }
 
@@ -108,14 +212,37 @@ function syncEntityMap<T extends { id: string }>(
   }
 }
 
-function readEntityMap<T>(yMap: Y.Map<string> | undefined): T[] {
+function readEntityMap<T extends { id: string }>(
+  yMap: Y.Map<string> | undefined,
+  order?: string[]
+): T[] {
   if (!yMap) return [];
-  const out: T[] = [];
-  for (const raw of yMap.values()) {
+  const byId = new Map<string, T>();
+  for (const [k, raw] of yMap.entries()) {
     try {
-      out.push(JSON.parse(raw) as T);
+      const parsed = JSON.parse(raw) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+      const obj = parsed as Record<string, unknown>;
+      if (typeof obj.id !== 'string' || !obj.id) continue;
+      byId.set(k, parsed as T);
     } catch {
       // Skip malformed entries
+    }
+  }
+  const out: T[] = [];
+  const seen = new Set<string>();
+  if (Array.isArray(order)) {
+    for (const id of order) {
+      const item = byId.get(id);
+      if (item && !seen.has(id)) {
+        seen.add(id);
+        out.push(item);
+      }
+    }
+  }
+  for (const [id, item] of byId.entries()) {
+    if (!seen.has(id)) {
+      out.push(item);
     }
   }
   return out;
@@ -133,7 +260,26 @@ interface PageMetaSnapshot {
   pdfPageIndex?: number;
   ocrText?: string;
   ocrFingerprint?: string;
+  strokeOrder?: string[];
+  textOrder?: string[];
+  imageOrder?: string[];
+  tapeOrder?: string[];
 }
+
+type CollabEntityField =
+  | 'strokes'
+  | 'textBlocks'
+  | 'imageBlocks'
+  | 'tapeBlocks'
+  | 'audioRecordings';
+
+const COLLAB_ENTITY_FIELDS: CollabEntityField[] = [
+  'strokes',
+  'textBlocks',
+  'imageBlocks',
+  'tapeBlocks',
+  'audioRecordings',
+];
 
 export class CollabRoomSession {
   readonly roomId: string;
@@ -147,10 +293,16 @@ export class CollabRoomSession {
   readonly ydoc: Y.Doc;
 
   private readonly callbacks: CollabSessionCallbacks;
+  private readonly assetStore: CollabAssetStore;
   private readonly metaMap: Y.Map<unknown>;
-  private readonly pagesMap: Y.Map<Y.Map<unknown>>;
+  private readonly pageMetaMap: Y.Map<string>;
   private readonly entityHashes = new Map<string, Map<string, string>>();
   private readonly peers = new Map<number, RemotePeerState>();
+  private readonly referencedAssets = new Set<string>();
+  private readonly knownLocalAssets = new Set<string>();
+  private readonly requestedAssetsAt = new Map<string, number>();
+  private readonly sentAssetsAt = new Map<string, number>();
+  private readonly incomingAssets = new Map<string, IncomingAssetAssembly>();
 
   private status: CollabStatus = 'connecting';
   private destroyed = false;
@@ -183,6 +335,7 @@ export class CollabRoomSession {
     this.localName = opts.localName?.trim() || `User ${this.localClientId % 1000}`;
     this.localColor = pickPeerColor(this.localClientId);
     this.callbacks = opts.callbacks;
+    this.assetStore = opts.assetStore ?? DEFAULT_ASSET_STORE;
 
     const baseHref =
       opts.baseHref ??
@@ -190,7 +343,7 @@ export class CollabRoomSession {
     this.shareUrl = buildCollabInviteUrl(baseHref, this.roomId, this.key, this.relayUrl);
 
     this.metaMap = this.ydoc.getMap('meta');
-    this.pagesMap = this.ydoc.getMap('pages');
+    this.pageMetaMap = this.ydoc.getMap<string>('pageMeta');
 
     this.ydoc.on('update', (update: Uint8Array, origin: unknown) => {
       if (this.destroyed) return;
@@ -198,10 +351,26 @@ export class CollabRoomSession {
         const titleVal = this.metaMap.get('title');
         const nextPages = this.extractPages(this.lastFallbackPages);
         this.lastFallbackPages = nextPages;
+        this.updateReferencedAssets(nextPages);
+        const metaPatch: CollabNotebookMetaPatch = {};
+        const dt = this.metaMap.get('defaultTemplate');
+        if (typeof dt === 'string' && VALID_PAPER_TEMPLATES.has(dt)) {
+          metaPatch.defaultTemplate = dt as PaperTemplate;
+        }
+        const dp = this.metaMap.get('defaultPageSize');
+        if (typeof dp === 'string' && VALID_PAGE_SIZES.has(dp)) {
+          metaPatch.defaultPageSize = dp as PageSize;
+        }
+        const dl = this.metaMap.get('defaultLineSpacing');
+        if (typeof dl === 'number' && Number.isFinite(dl) && dl >= 12 && dl <= 128) {
+          metaPatch.defaultLineSpacing = dl;
+        }
         this.callbacks.onRemoteUpdate(
           nextPages,
-          typeof titleVal === 'string' && titleVal.trim() ? titleVal : undefined
+          typeof titleVal === 'string' && titleVal.trim() ? titleVal : undefined,
+          Object.keys(metaPatch).length > 0 ? metaPatch : undefined
         );
+        void this.ensureReferencedAssets(nextPages);
         return;
       }
       void this.broadcastPlain(packFrame(FRAME_YJS_UPDATE, update));
@@ -235,6 +404,11 @@ export class CollabRoomSession {
       if (changed) {
         this.emitPeers();
       }
+      for (const [assetId, entry] of this.incomingAssets) {
+        if (now - entry.updatedAt > INCOMING_ASSET_STALE_MS) {
+          this.incomingAssets.delete(assetId);
+        }
+      }
     }, 4000);
 
     // Ask existing peers for any CRDT updates we missed
@@ -260,13 +434,41 @@ export class CollabRoomSession {
     this.syncFromLocalNotebook(nb);
   }
 
+  private getPageEntityMap(pageId: string, field: CollabEntityField): Y.Map<string> {
+    return this.ydoc.getMap<string>(`p:${pageId}:${field}`);
+  }
+
+  private updateReferencedAssets(pages: Page[]): void {
+    this.referencedAssets.clear();
+    for (const assetId of collectPageAssetIds(pages)) {
+      this.referencedAssets.add(assetId);
+    }
+  }
+
   syncFromLocalNotebook(nb: Notebook): void {
     if (this.destroyed) return;
     this.lastFallbackPages = nb.pages;
+    this.updateReferencedAssets(nb.pages);
+    for (const assetId of this.referencedAssets) {
+      this.knownLocalAssets.add(assetId);
+    }
 
     this.ydoc.transact(() => {
       if (this.metaMap.get('title') !== nb.title) {
         this.metaMap.set('title', nb.title);
+      }
+      if (this.metaMap.get('defaultTemplate') !== nb.defaultTemplate) {
+        this.metaMap.set('defaultTemplate', nb.defaultTemplate);
+      }
+      if (this.metaMap.get('defaultPageSize') !== nb.defaultPageSize) {
+        this.metaMap.set('defaultPageSize', nb.defaultPageSize);
+      }
+      if (nb.defaultLineSpacing !== undefined) {
+        if (this.metaMap.get('defaultLineSpacing') !== nb.defaultLineSpacing) {
+          this.metaMap.set('defaultLineSpacing', nb.defaultLineSpacing);
+        }
+      } else if (this.metaMap.has('defaultLineSpacing')) {
+        this.metaMap.delete('defaultLineSpacing');
       }
       const nextOrder = nb.pages.map((p) => p.id);
       const prevOrder = this.metaMap.get('pageOrder');
@@ -276,11 +478,6 @@ export class CollabRoomSession {
 
       const activePageIds = new Set(nextOrder);
       for (const p of nb.pages) {
-        let pMap = this.pagesMap.get(p.id);
-        if (!pMap) {
-          pMap = new Y.Map<unknown>();
-          this.pagesMap.set(p.id, pMap);
-        }
         const metaSnap: PageMetaSnapshot = {
           id: p.id,
           width: p.width,
@@ -293,21 +490,19 @@ export class CollabRoomSession {
           ...(p.pdfPageIndex !== undefined ? { pdfPageIndex: p.pdfPageIndex } : {}),
           ...(p.ocrText !== undefined ? { ocrText: p.ocrText } : {}),
           ...(p.ocrFingerprint !== undefined ? { ocrFingerprint: p.ocrFingerprint } : {}),
+          strokeOrder: p.strokes.map((s) => s.id),
+          textOrder: p.textBlocks.map((tb) => tb.id),
+          imageOrder: p.imageBlocks.map((ib) => ib.id),
+          ...(p.tapeBlocks && p.tapeBlocks.length > 0
+            ? { tapeOrder: p.tapeBlocks.map((tp) => tp.id) }
+            : {}),
         };
         const metaJson = JSON.stringify(metaSnap);
-        if (pMap.get('meta') !== metaJson) {
-          pMap.set('meta', metaJson);
+        if (this.pageMetaMap.get(p.id) !== metaJson) {
+          this.pageMetaMap.set(p.id, metaJson);
         }
 
-        const ensureMap = (field: string): Y.Map<string> => {
-          let m = pMap!.get(field) as Y.Map<string> | undefined;
-          if (!m) {
-            m = new Y.Map<string>();
-            pMap!.set(field, m);
-          }
-          return m;
-        };
-        const hashKey = (field: string) => {
+        const hashKey = (field: CollabEntityField) => {
           const k = `${p.id}:${field}`;
           let h = this.entityHashes.get(k);
           if (!h) {
@@ -317,16 +512,43 @@ export class CollabRoomSession {
           return h;
         };
 
-        syncEntityMap<Stroke>(ensureMap('strokes'), p.strokes, hashKey('strokes'));
-        syncEntityMap<TextBlock>(ensureMap('textBlocks'), p.textBlocks, hashKey('textBlocks'));
-        syncEntityMap<ImageBlock>(ensureMap('imageBlocks'), p.imageBlocks, hashKey('imageBlocks'));
-        syncEntityMap<TapeBlock>(ensureMap('tapeBlocks'), p.tapeBlocks, hashKey('tapeBlocks'));
+        // Deterministic top-level Y.Map per (pageId, field) prevents Yjs LWW overwriting
+        // a peer's entire nested Y.Map when two peers initialize the same page concurrently.
+        syncEntityMap<Stroke>(
+          this.getPageEntityMap(p.id, 'strokes'),
+          p.strokes,
+          hashKey('strokes')
+        );
+        syncEntityMap<TextBlock>(
+          this.getPageEntityMap(p.id, 'textBlocks'),
+          p.textBlocks,
+          hashKey('textBlocks')
+        );
+        syncEntityMap<ImageBlock>(
+          this.getPageEntityMap(p.id, 'imageBlocks'),
+          p.imageBlocks,
+          hashKey('imageBlocks')
+        );
+        syncEntityMap<TapeBlock>(
+          this.getPageEntityMap(p.id, 'tapeBlocks'),
+          p.tapeBlocks,
+          hashKey('tapeBlocks')
+        );
+        syncEntityMap<AudioRecording>(
+          this.getPageEntityMap(p.id, 'audioRecordings'),
+          p.audioRecordings,
+          hashKey('audioRecordings')
+        );
       }
 
-      for (const existingPageId of Array.from(this.pagesMap.keys())) {
+      for (const existingPageId of Array.from(this.pageMetaMap.keys())) {
         if (!activePageIds.has(existingPageId)) {
-          this.pagesMap.delete(existingPageId);
-          for (const field of ['strokes', 'textBlocks', 'imageBlocks', 'tapeBlocks']) {
+          this.pageMetaMap.delete(existingPageId);
+          for (const field of COLLAB_ENTITY_FIELDS) {
+            const entityMap = this.getPageEntityMap(existingPageId, field);
+            for (const key of Array.from(entityMap.keys())) {
+              entityMap.delete(key);
+            }
             this.entityHashes.delete(`${existingPageId}:${field}`);
           }
         }
@@ -336,16 +558,48 @@ export class CollabRoomSession {
 
   extractPages(fallbackPages: Page[]): Page[] {
     const orderRaw = this.metaMap.get('pageOrder');
-    const order: string[] = Array.isArray(orderRaw)
-      ? orderRaw.filter((id): id is string => typeof id === 'string')
-      : Array.from(this.pagesMap.keys());
+    const order: string[] = [];
+    const seenOrder = new Set<string>();
+    if (Array.isArray(orderRaw)) {
+      for (const id of orderRaw) {
+        if (typeof id === 'string' && !seenOrder.has(id)) {
+          seenOrder.add(id);
+          order.push(id);
+        }
+      }
+    }
+    const extraPageIds: string[] = [];
+    for (const pageId of this.pageMetaMap.keys()) {
+      if (!seenOrder.has(pageId)) {
+        seenOrder.add(pageId);
+        extraPageIds.push(pageId);
+      }
+    }
+    extraPageIds.sort();
+    order.push(...extraPageIds);
     const fallbackById = new Map(fallbackPages.map((p) => [p.id, p]));
     const out: Page[] = [];
 
     for (const pageId of order) {
-      const pMap = this.pagesMap.get(pageId);
-      if (!pMap) continue;
-      const metaRaw = pMap.get('meta');
+      const hasPageMeta = this.pageMetaMap.has(pageId);
+      const metaRaw = this.pageMetaMap.get(pageId);
+      const strokesMap = this.getPageEntityMap(pageId, 'strokes');
+      const textBlocksMap = this.getPageEntityMap(pageId, 'textBlocks');
+      const imageBlocksMap = this.getPageEntityMap(pageId, 'imageBlocks');
+      const tapeBlocksMap = this.getPageEntityMap(pageId, 'tapeBlocks');
+      const audioMap = this.getPageEntityMap(pageId, 'audioRecordings');
+
+      if (
+        !hasPageMeta &&
+        strokesMap.size === 0 &&
+        textBlocksMap.size === 0 &&
+        imageBlocksMap.size === 0 &&
+        tapeBlocksMap.size === 0 &&
+        audioMap.size === 0
+      ) {
+        continue;
+      }
+
       const fallback = fallbackById.get(pageId);
       let meta: PageMetaSnapshot | null = null;
       if (typeof metaRaw === 'string') {
@@ -355,19 +609,14 @@ export class CollabRoomSession {
           meta = null;
         }
       }
-      const strokes = readEntityMap<Stroke>(pMap.get('strokes') as Y.Map<string> | undefined);
-      const textBlocks = readEntityMap<TextBlock>(
-        pMap.get('textBlocks') as Y.Map<string> | undefined
-      );
-      const imageBlocks = readEntityMap<ImageBlock>(
-        pMap.get('imageBlocks') as Y.Map<string> | undefined
-      );
-      const tapeBlocks = readEntityMap<TapeBlock>(
-        pMap.get('tapeBlocks') as Y.Map<string> | undefined
-      );
+      const strokes = readEntityMap<Stroke>(strokesMap, meta?.strokeOrder);
+      const textBlocks = readEntityMap<TextBlock>(textBlocksMap, meta?.textOrder);
+      const imageBlocks = readEntityMap<ImageBlock>(imageBlocksMap, meta?.imageOrder);
+      const tapeBlocks = readEntityMap<TapeBlock>(tapeBlocksMap, meta?.tapeOrder);
+      const audioRecordings = readEntityMap<AudioRecording>(audioMap);
 
       // Keep local hash cache synced so remote entities aren't echoed back as local diffs
-      const syncHash = <T extends { id: string }>(field: string, items: T[]) => {
+      const syncHash = <T extends { id: string }>(field: CollabEntityField, items: T[]) => {
         const map = new Map<string, string>();
         for (const item of items) {
           map.set(item.id, JSON.stringify(item));
@@ -378,6 +627,7 @@ export class CollabRoomSession {
       syncHash('textBlocks', textBlocks);
       syncHash('imageBlocks', imageBlocks);
       syncHash('tapeBlocks', tapeBlocks);
+      syncHash('audioRecordings', audioRecordings);
 
       out.push({
         id: meta?.id ?? fallback?.id ?? pageId,
@@ -395,6 +645,13 @@ export class CollabRoomSession {
         textBlocks,
         imageBlocks,
         ...(tapeBlocks.length > 0 ? { tapeBlocks } : {}),
+        ...(hasPageMeta
+          ? audioRecordings.length > 0
+            ? { audioRecordings }
+            : {}
+          : fallback?.audioRecordings?.length
+            ? { audioRecordings: fallback.audioRecordings }
+            : {}),
       });
     }
 
@@ -465,7 +722,6 @@ export class CollabRoomSession {
     const leavePayload = this.textEncoder.encode(
       JSON.stringify({ clientId: this.localClientId })
     );
-    void this.broadcastPlain(packFrame(FRAME_LEAVE, leavePayload), true);
 
     if (this.pruneTimer !== null) {
       clearInterval(this.pruneTimer);
@@ -483,25 +739,77 @@ export class CollabRoomSession {
       this.customCleanup();
       this.customCleanup = null;
     }
-    if (this.customTransport) {
-      this.customTransport.close();
-      this.customTransport = null;
-    }
-    if (this.bc) {
-      this.bc.close();
-      this.bc = null;
-    }
-    if (this.ws) {
-      try {
-        this.ws.close();
-      } catch {
-        // Ignore close errors
-      }
-      this.ws = null;
-    }
+
+    const transport = this.customTransport;
+    this.customTransport = null;
+    const bc = this.bc;
+    this.bc = null;
+    const ws = this.ws;
+    this.ws = null;
+
     this.peers.clear();
+    this.referencedAssets.clear();
+    this.incomingAssets.clear();
+    this.requestedAssetsAt.clear();
+    this.sentAssetsAt.clear();
     this.setStatus('offline');
     this.ydoc.destroy();
+
+    if (transport || bc || ws) {
+      void (async () => {
+        try {
+          const encrypted = await encryptCollabFrame(
+            this.key,
+            packFrame(FRAME_LEAVE, leavePayload)
+          );
+          if (transport) {
+            try {
+              transport.send(encrypted);
+            } catch {
+              // Ignore closed transport
+            }
+          }
+          if (bc) {
+            try {
+              bc.postMessage(toExactArrayBuffer(encrypted));
+            } catch {
+              // Ignore closed channel
+            }
+          }
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            try {
+              ws.send(toExactArrayBuffer(encrypted));
+            } catch {
+              // Ignore transient socket error
+            }
+          }
+        } catch {
+          // Ignore encryption failure during teardown
+        } finally {
+          if (transport) {
+            try {
+              transport.close();
+            } catch {
+              // Ignore close errors
+            }
+          }
+          if (bc) {
+            try {
+              bc.close();
+            } catch {
+              // Ignore close errors
+            }
+          }
+          if (ws) {
+            try {
+              ws.close();
+            } catch {
+              // Ignore close errors
+            }
+          }
+        }
+      })();
+    }
   }
 
   private setStatus(status: CollabStatus): void {
@@ -572,8 +880,9 @@ export class CollabRoomSession {
   }
 
   private scheduleReconnect(): void {
-    if (this.destroyed || this.reconnectAttempt >= MAX_RECONNECT_ATTEMPTS) {
-      this.setStatus(this.bc ? 'connected' : 'offline');
+    if (this.destroyed) return;
+    if (this.reconnectAttempt >= MAX_RECONNECT_ATTEMPTS) {
+      this.setStatus(this.relayUrl ? 'offline' : this.bc ? 'connected' : 'offline');
       return;
     }
     this.setStatus('reconnecting');
@@ -638,7 +947,7 @@ export class CollabRoomSession {
     if (frameType === FRAME_SYNC_REQUEST) {
       try {
         const diff = Y.encodeStateAsUpdate(this.ydoc, body);
-        if (diff.byteLength > 0) {
+        if (diff.byteLength > 2) {
           await this.broadcastPlain(packFrame(FRAME_YJS_UPDATE, diff));
         }
       } catch {
@@ -669,7 +978,230 @@ export class CollabRoomSession {
       } catch {
         // Ignore
       }
+      return;
     }
+
+    if (frameType === FRAME_ASSET_REQUEST) {
+      try {
+        const data = JSON.parse(this.textDecoder.decode(body)) as { assetId?: unknown };
+        if (
+          typeof data.assetId === 'string' &&
+          data.assetId.length > 0 &&
+          data.assetId.length <= 128
+        ) {
+          void this.handleAssetRequest(data.assetId);
+        }
+      } catch {
+        // Ignore malformed asset request
+      }
+      return;
+    }
+
+    if (frameType === FRAME_ASSET_CHUNK) {
+      this.handleAssetChunk(body);
+    }
+  }
+
+  private async ensureReferencedAssets(pages: Page[]): Promise<void> {
+    const assetIds = collectPageAssetIds(pages);
+    for (const assetId of assetIds) {
+      if (this.destroyed) return;
+      if (this.knownLocalAssets.has(assetId)) continue;
+      const lastReq = this.requestedAssetsAt.get(assetId) ?? 0;
+      if (Date.now() - lastReq < 10_000) continue;
+      const local = await this.assetStore.getAsset(assetId);
+      if (this.destroyed) return;
+      if (local) {
+        this.knownLocalAssets.add(assetId);
+        continue;
+      }
+      this.requestedAssetsAt.set(assetId, Date.now());
+      const reqPayload = this.textEncoder.encode(JSON.stringify({ assetId }));
+      await this.broadcastPlain(packFrame(FRAME_ASSET_REQUEST, reqPayload));
+    }
+  }
+
+  private async handleAssetRequest(assetId: string): Promise<void> {
+    if (this.destroyed) return;
+    if (!this.referencedAssets.has(assetId)) return;
+    if (Date.now() - (this.sentAssetsAt.get(assetId) ?? 0) < 2500) return;
+    const asset = await this.assetStore.getAsset(assetId);
+    if (
+      this.destroyed ||
+      !asset ||
+      !asset.blob ||
+      asset.blob.size <= 0 ||
+      asset.blob.size > MAX_COLLAB_ASSET_BYTES
+    ) {
+      return;
+    }
+    this.sentAssetsAt.set(assetId, Date.now());
+    this.knownLocalAssets.add(assetId);
+
+    let bytes: Uint8Array;
+    try {
+      bytes = new Uint8Array(await asset.blob.arrayBuffer());
+    } catch {
+      return;
+    }
+    const totalBytes = bytes.byteLength;
+    if (this.destroyed || totalBytes === 0 || totalBytes > MAX_COLLAB_ASSET_BYTES) return;
+    const totalChunks = Math.max(1, Math.ceil(totalBytes / COLLAB_ASSET_CHUNK_BYTES));
+    const mimeType = asset.mimeType || 'application/octet-stream';
+    const name = asset.name || assetId;
+
+    for (let index = 0; index < totalChunks; index++) {
+      if (this.destroyed) return;
+      const start = index * COLLAB_ASSET_CHUNK_BYTES;
+      const end = Math.min(totalBytes, start + COLLAB_ASSET_CHUNK_BYTES);
+      const chunk = bytes.subarray(start, end);
+      const header: AssetChunkMeta = { assetId, mimeType, name, totalBytes, index, totalChunks };
+      const headerBytes = this.textEncoder.encode(JSON.stringify(header));
+      if (headerBytes.byteLength > MAX_ASSET_HEADER_BYTES) return;
+
+      const body = new Uint8Array(4 + headerBytes.byteLength + chunk.byteLength);
+      new DataView(body.buffer).setUint32(0, headerBytes.byteLength, false);
+      body.set(headerBytes, 4);
+      body.set(chunk, 4 + headerBytes.byteLength);
+
+      await this.broadcastPlain(packFrame(FRAME_ASSET_CHUNK, body));
+
+      // Pace multi-megabyte transfers to stay well under relay 4 MB/s & 120 msg/s limits
+      if ((index + 1) % 8 === 0 && index + 1 < totalChunks) {
+        await new Promise((r) => setTimeout(r, 140));
+      }
+    }
+  }
+
+  private handleAssetChunk(body: Uint8Array): void {
+    if (body.byteLength <= 4) return;
+    const headerLen = new DataView(body.buffer, body.byteOffset, body.byteLength).getUint32(
+      0,
+      false
+    );
+    if (headerLen === 0 || headerLen > MAX_ASSET_HEADER_BYTES || 4 + headerLen > body.byteLength) {
+      return;
+    }
+
+    let meta: AssetChunkMeta;
+    try {
+      meta = JSON.parse(
+        this.textDecoder.decode(body.subarray(4, 4 + headerLen))
+      ) as AssetChunkMeta;
+    } catch {
+      return;
+    }
+
+    const maxChunks = Math.ceil(MAX_COLLAB_ASSET_BYTES / COLLAB_ASSET_CHUNK_BYTES) + 1;
+    if (
+      typeof meta.assetId !== 'string' ||
+      meta.assetId.length === 0 ||
+      meta.assetId.length > 128 ||
+      typeof meta.mimeType !== 'string' ||
+      typeof meta.name !== 'string' ||
+      typeof meta.totalBytes !== 'number' ||
+      !Number.isFinite(meta.totalBytes) ||
+      meta.totalBytes <= 0 ||
+      meta.totalBytes > MAX_COLLAB_ASSET_BYTES ||
+      !Number.isInteger(meta.totalChunks) ||
+      meta.totalChunks < 1 ||
+      meta.totalChunks > maxChunks ||
+      !Number.isInteger(meta.index) ||
+      meta.index < 0 ||
+      meta.index >= meta.totalChunks
+    ) {
+      return;
+    }
+
+    if (this.knownLocalAssets.has(meta.assetId)) return;
+    if (!this.referencedAssets.has(meta.assetId)) return;
+
+    const chunkCopy = new Uint8Array(body.byteLength - 4 - headerLen);
+    if (chunkCopy.byteLength === 0 || chunkCopy.byteLength > COLLAB_ASSET_CHUNK_BYTES) {
+      return;
+    }
+    chunkCopy.set(body.subarray(4 + headerLen));
+
+    let entry = this.incomingAssets.get(meta.assetId);
+    if (!entry) {
+      if (this.incomingAssets.size >= MAX_INFLIGHT_ASSET_ASSEMBLIES) {
+        const oldestKey = this.incomingAssets.keys().next().value;
+        if (oldestKey !== undefined) {
+          this.incomingAssets.delete(oldestKey);
+        }
+      }
+      entry = {
+        mimeType: meta.mimeType,
+        name: meta.name,
+        totalBytes: meta.totalBytes,
+        totalChunks: meta.totalChunks,
+        receivedCount: 0,
+        chunks: new Array<Uint8Array | undefined>(meta.totalChunks),
+        updatedAt: Date.now(),
+      };
+      this.incomingAssets.set(meta.assetId, entry);
+    } else if (entry.totalChunks !== meta.totalChunks || entry.totalBytes !== meta.totalBytes) {
+      return;
+    }
+
+    if (!entry.chunks[meta.index]) {
+      entry.chunks[meta.index] = chunkCopy;
+      entry.receivedCount += 1;
+      entry.updatedAt = Date.now();
+    }
+
+    if (entry.receivedCount === entry.totalChunks) {
+      this.incomingAssets.delete(meta.assetId);
+      const assembled = new Uint8Array(entry.totalBytes);
+      let offset = 0;
+      for (let i = 0; i < entry.totalChunks; i++) {
+        const part = entry.chunks[i];
+        if (!part || offset + part.byteLength > entry.totalBytes) return;
+        assembled.set(part, offset);
+        offset += part.byteLength;
+      }
+      if (offset !== entry.totalBytes) return;
+      void this.finalizeReceivedAsset(meta.assetId, entry.mimeType, entry.name, assembled);
+    }
+  }
+
+  private async finalizeReceivedAsset(
+    assetId: string,
+    mimeType: string,
+    name: string,
+    assembled: Uint8Array<ArrayBuffer>
+  ): Promise<void> {
+    if (this.destroyed || !this.referencedAssets.has(assetId)) return;
+    const existing = await this.assetStore.getAsset(assetId);
+    if (this.destroyed) return;
+    if (existing) {
+      this.knownLocalAssets.add(assetId);
+      return;
+    }
+    await this.assetStore.saveAsset({
+      id: assetId,
+      mimeType,
+      name,
+      blob: new Blob([assembled], { type: mimeType }),
+      createdAt: Date.now(),
+    });
+    if (this.destroyed) return;
+    this.knownLocalAssets.add(assetId);
+    const extracted = this.extractPages(this.lastFallbackPages);
+    const refreshed = extracted.map((p) => {
+      const hasMatch =
+        p.pdfAssetId === assetId ||
+        p.imageBlocks.some((ib) => ib.assetId === assetId) ||
+        Boolean(p.audioRecordings?.some((rec) => rec.assetId === assetId));
+      if (!hasMatch) return p;
+      return {
+        ...p,
+        imageBlocks: [...p.imageBlocks],
+        ...(p.audioRecordings ? { audioRecordings: [...p.audioRecordings] } : {}),
+      };
+    });
+    this.lastFallbackPages = refreshed;
+    this.callbacks.onRemoteUpdate(refreshed);
   }
 }
 

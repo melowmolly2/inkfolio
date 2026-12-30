@@ -17,7 +17,7 @@ if (-not $SkipBuild) {
   Write-Host "Building release binary (inkfolio.exe)..." -ForegroundColor Cyan
   Push-Location $repoRoot
   try {
-    npm run tauri -- build --no-bundle
+    npm run tauri -- build --no-bundle --config src-tauri/tauri.microsoftstore.conf.json
     if ($LASTEXITCODE -ne 0) {
       throw "Tauri release build failed with exit code $LASTEXITCODE"
     }
@@ -82,6 +82,6 @@ if ($LASTEXITCODE -ne 0) {
 
 $info = Get-Item $outMsix
 Write-Host "MSIX package ready: $($info.FullName) ($($info.Length) bytes)" -ForegroundColor Green
-if ($Publisher -eq "CN=InkFolio") {
+if ($Publisher -like "*InkFolio*" -or $Publisher -eq "CN=00000000-0000-0000-0000-000000000000") {
   Write-Host "NOTE: Before uploading to Microsoft Partner Center, pass your real Partner Center -IdentityName and -Publisher (CN=...) values." -ForegroundColor Yellow
 }

@@ -1,21 +1,29 @@
+import { memo } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import type { RemotePeerState } from '../../storage/collabTypes';
+import { useAppStore } from '../../store/useAppStore';
+
+const EMPTY_PEERS: RemotePeerState[] = [];
 
 interface RemotePeersOverlayProps {
   pageId: string;
   pageWidth: number;
   pageHeight: number;
   zoom: number;
-  peers: RemotePeerState[];
+  peers?: RemotePeerState[];
 }
 
-export function RemotePeersOverlay({
+export const RemotePeersOverlay = memo(function RemotePeersOverlay({
   pageId,
   pageWidth,
   pageHeight,
   zoom,
   peers,
 }: RemotePeersOverlayProps) {
-  const onPage = peers.filter((p) => p.pageId === pageId);
+  const storePeers = useAppStore(
+    useShallow((s) => (peers ? EMPTY_PEERS : s.remotePeers.filter((p) => p.pageId === pageId)))
+  );
+  const onPage = peers ? peers.filter((p) => p.pageId === pageId) : storePeers;
   if (onPage.length === 0) return null;
 
   return (
@@ -77,4 +85,4 @@ export function RemotePeersOverlay({
       })}
     </svg>
   );
-}
+});

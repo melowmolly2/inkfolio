@@ -88,6 +88,7 @@ describe('Obsidian Rich SVG Sync & Named Bookmarks', () => {
       tags: ['math'],
       defaultTemplate: 'grid',
       defaultPageSize: 'a4',
+      starred: false,
       pages: [makePage({ strokes, bookmarkTitle: 'Đạo hàm & Cực trị', bookmarked: true })],
       createdAt: 1000,
       updatedAt: 2000,
@@ -119,6 +120,7 @@ describe('Conflict-Safe Local Sync & Infinite Page Size', () => {
       tags: [],
       defaultTemplate: 'blank',
       defaultPageSize: 'infinite',
+      starred: false,
       pages: [makePage({ strokes: createStampStrokes('oxy', 100, 100) })],
       createdAt: 1000,
       updatedAt: 2000,
@@ -148,6 +150,7 @@ describe('Native Unicode PDF Export', () => {
       tags: [],
       defaultTemplate: 'blank',
       defaultPageSize: 'a4',
+      starred: false,
       pages: [
         makePage({
           template: 'blank',
@@ -163,6 +166,7 @@ describe('Native Unicode PDF Export', () => {
                 '# Giải tích 1 — Định lý giá trị trung bình\n**Chứng minh:** tồn tại điểm c thuộc khoảng (a, b) sao cho đạo hàm bằng độ dốc cát tuyến.',
               fontSize: 18,
               color: '#1e293b',
+              bgColor: 'transparent',
             },
           ],
         }),
@@ -200,6 +204,7 @@ describe('Native Unicode PDF Export', () => {
       tags: [],
       defaultTemplate: 'blank',
       defaultPageSize: 'a4',
+      starred: false,
       pages: [
         makePage({
           template: 'blank',
@@ -213,6 +218,7 @@ describe('Native Unicode PDF Export', () => {
               content: 'Định lý cơ bản của giải tích',
               fontSize: 16,
               color: '#1e293b',
+              bgColor: 'transparent',
             },
             {
               id: 'tb-rare',
@@ -223,6 +229,7 @@ describe('Native Unicode PDF Export', () => {
               content: '∀x ∈ ℝ, ∃y : x + y = 0 🔥',
               fontSize: 16,
               color: '#1e293b',
+              bgColor: 'transparent',
             },
           ],
         }),
@@ -257,6 +264,7 @@ describe('Native Unicode PDF Export', () => {
       tags: ['math'],
       defaultTemplate: 'grid',
       defaultPageSize: 'a4',
+      starred: false,
       pages: [makePage()],
       createdAt: 1000,
       updatedAt: 2000,

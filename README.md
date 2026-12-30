@@ -17,7 +17,7 @@ Inspired by **Microsoft Journal**, enriched with modern workflows from **GoodNot
 [![CI](https://github.com/melowmolly2/inkfolio/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/melowmolly2/inkfolio/actions/workflows/ci.yml)
 [![Release Desktop App](https://github.com/melowmolly2/inkfolio/actions/workflows/release.yml/badge.svg)](https://github.com/melowmolly2/inkfolio/actions/workflows/release.yml)
 [![Deploy Website](https://github.com/melowmolly2/inkfolio/actions/workflows/pages.yml/badge.svg?branch=main)](https://github.com/melowmolly2/inkfolio/actions/workflows/pages.yml)
-[![Version](https://img.shields.io/badge/Version-v1.3.0-2563eb?style=flat-square)](https://github.com/melowmolly2/inkfolio/releases/latest)
+[![Version](https://img.shields.io/badge/Version-v1.4.0-2563eb?style=flat-square)](https://github.com/melowmolly2/inkfolio/releases/latest)
 [![Microsoft Store](https://img.shields.io/badge/Microsoft%20Store-9NSXBKWG69RB-0078D4?style=flat-square&logo=microsoft&logoColor=white)](https://apps.microsoft.com/detail/9NSXBKWG69RB)
 [![Platforms](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20Web-0f172a?style=flat-square)](#-download--installation)
 [![Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8DB?style=flat-square&logo=tauri&logoColor=white)](https://v2.tauri.app/)
@@ -100,9 +100,9 @@ Inspired by **Microsoft Journal**, enriched with modern workflows from **GoodNot
     <td width="50%" valign="top">
       <h3>3. Paper · PDF · Markdown, KaTeX &amp; Code</h3>
       <ul>
-        <li><b>5 Custom Paper Templates:</b> Blank, Ruled, Grid, Dot Grid, and Cornell Notes with <b>Small / Medium / Large</b> line spacing and auto-append at page bottom.</li>
-        <li><b>PDF Annotation:</b> Import multi-page PDFs, handwrite or highlight directly on pages, and export back to PDF.</li>
-        <li><b>Rich Text Blocks:</b> Full Markdown, inline &amp; block <b>KaTeX</b> formulas (<code>$...$</code>, <code>$$...$$</code>), fenced code snippets, and <b>Sans / Mono / Serif</b> font switching.</li>
+        <li><b>11 Custom Paper Templates:</b> Blank, Ruled, Grid, Dot Grid, Cornell Notes, Two-Column, Isometric, Music Staff, Weekly Planner, Hanzi Tianzige, and Engineering Graph with <b>Small / Medium / Large</b> (or custom) line spacing and auto-append at page bottom.</li>
+        <li><b>PDF Annotation &amp; Snip:</b> Import multi-page PDFs, handwrite or highlight directly on pages, snip regions directly to clipboard or the page below, and export back to PDF.</li>
+        <li><b>Rich Text Blocks &amp; Shapes:</b> Dedicated Shape tool (line, arrow, double arrow, rectangle, diamond, circle, ellipse, triangle, polygon), Markdown, <b>KaTeX</b> formulas (<code>$...$</code>, <code>$$...$$</code>), fenced code snippets, and <b>Sans / Mono / Serif</b> fonts.</li>
       </ul>
     </td>
     <td width="50%" valign="top">
@@ -110,6 +110,7 @@ Inspired by **Microsoft Journal**, enriched with modern workflows from **GoodNot
       <ul>
         <li><b>Page Overview (<code>Ctrl+G</code>):</b> Miniature vector thumbnail grid to jump between pages, filter bookmarked pages, reorder, duplicate, or delete.</li>
         <li><b>Cursor-Centered Smooth Zoom:</b> <code>Ctrl + Scroll</code> or two-finger trackpad pinch zooms smoothly around the pointer; distraction-free fullscreen via <code>F11</code>.</li>
+        <li><b>E2EE Cloud Sync &amp; Live Collab:</b> Optional GitHub/WebDAV sync and real-time collaborative rooms using client-side AES-256-GCM encryption for notes and binary assets.</li>
         <li><b>Smart Themes:</b> <b>Light</b>, <b>Sepia</b>, <b>Dark</b>, <b>Dracula</b>, <b>Monokai</b>, and <b>Nord</b> with automatic ink contrast adaptation.</li>
       </ul>
     </td>
@@ -234,7 +235,7 @@ npm run tauri:build
 
 | Workflow | Trigger | Purpose |
 | :--- | :--- | :--- |
-| [`ci.yml`](.github/workflows/ci.yml) | Push / PR to `main` | Runs `npm run lint`, `npx vitest run`, `npm run build`, and `cargo check` |
+| [`ci.yml`](.github/workflows/ci.yml) | Push / PR to `main` | Runs `tsc`, `oxlint`, `vitest`, `vite build`, `cargo check`/`clippy`/`test`, and Playwright E2E |
 | [`pages.yml`](.github/workflows/pages.yml) | Push to `main` | Builds and deploys the landing page &amp; `/app/` to **GitHub Pages** |
 | [`release.yml`](.github/workflows/release.yml) | Tag `v*` or manual dispatch | Builds **Windows (`.exe`)**, **macOS (`.dmg`)**, **Linux (`.AppImage` / `.deb`)**, and **Android (`.apk`)** in parallel and publishes **GitHub Releases** |
 

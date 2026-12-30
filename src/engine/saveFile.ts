@@ -77,19 +77,18 @@ export async function saveExportedBlob(
   const filter = getFileFilterForName(safeName);
   const isAndroid = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
 
-  // 1. Tauri Desktop native Save As dialog
+  // 1. Tauri Desktop native Save As dialog (allowlisted in Rust state)
   if (isTauriDesktop()) {
-    const { save } = await import('@tauri-apps/plugin-dialog');
-    const selectedPath = await save({
-      title: 'Chọn nơi lưu tệp',
-      defaultPath: safeName,
-      filters: [filter],
+    const { invoke } = await import('@tauri-apps/api/core');
+    const selectedPath = await invoke<string | null>('pick_export_file_dialog', {
+      defaultFilename: safeName,
+      filterName: filter.name,
+      filterExtensions: filter.extensions,
     });
     if (!selectedPath) {
       return { saved: false };
     }
     const dataBase64 = await blobToBase64(blob);
-    const { invoke } = await import('@tauri-apps/api/core');
     const writtenPath = await invoke<string>('write_exported_file', {
       path: selectedPath,
       dataBase64,
@@ -99,6 +98,7 @@ export async function saveExportedBlob(
 
   // 2. Chromium File System Access Save As picker (Web)
   if (typeof window !== 'undefined' && 'showSaveFilePicker' in window && !isAndroid) {
+    let handle: FileSystemFileHandle | null = null;
     try {
       const picker = (
         window as unknown as {
@@ -108,26 +108,35 @@ export async function saveExportedBlob(
           }) => Promise<FileSystemFileHandle>;
         }
       ).showSaveFilePicker;
-      const mime = blob.type || 'application/octet-stream';
+      const mime = blob.type.split(';')[0].trim() || 'application/octet-stream';
       const acceptExts = filter.extensions
         .filter((e) => e !== '*')
         .map((e) => `.${e}`);
-      const handle = await picker({
+      handle = await picker({
         suggestedName: safeName,
         types:
           acceptExts.length > 0
             ? [{ description: filter.name, accept: { [mime]: acceptExts } }]
             : undefined,
       });
-      const writable = await handle.createWritable();
-      await writable.write(blob);
-      await writable.close();
-      return { saved: true, path: handle.name };
     } catch (err) {
       if ((err as DOMException)?.name === 'AbortError') {
         return { saved: false };
       }
       // Fall through to standard download if picker failed
+      handle = null;
+    }
+
+    if (handle) {
+      const writable = await handle.createWritable();
+      try {
+        await writable.write(blob);
+        await writable.close();
+      } catch (writeErr) {
+        await writable.abort().catch(() => {});
+        throw writeErr;
+      }
+      return { saved: true, path: handle.name };
     }
   }
 

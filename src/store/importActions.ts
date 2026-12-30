@@ -7,6 +7,7 @@ import {
   importNotebooksFromFolder,
   importNotebooksViaLocalServer,
   isDirectoryPickerSupported,
+  loadLocalTombstones,
   pickFolderViaLocalServer,
   pickSyncFolder,
   syncNotebookToFolder,
@@ -14,10 +15,13 @@ import {
 } from '../storage/localSync';
 import type { Folder, Notebook, Page, SelectionState } from '../types/note';
 import { scheduleNotebookSave, type SaveSchedulerState } from './saveScheduler';
+import { MAX_HISTORY, pruneHistoryMap } from './storeHelpers';
 
 export interface ImportSliceState extends SaveSchedulerState {
   activeNotebookId: string | null;
   activePageId: string | null;
+  openTabIds: string[];
+  historyByNotebook: Record<string, { past: Page[][]; future: Page[][] }>;
   selection: SelectionState | null;
   language: Language;
   localServerSyncAvailable: boolean;
@@ -34,10 +38,6 @@ export function createImportActions(
     partial:
       | Partial<ImportSliceState>
       | ((state: ImportSliceState) => Partial<ImportSliceState> | ImportSliceState)
-  ) => void,
-  mutateActiveNotebookPages: (
-    mutator: (pages: Page[], nb: Notebook) => Page[] | null,
-    recordHistory?: boolean
   ) => void
 ) {
   return {
@@ -62,6 +62,7 @@ export function createImportActions(
       };
       set((s) => ({
         notebooks: [nb, ...s.notebooks],
+        openTabIds: s.openTabIds.includes(nb.id) ? s.openTabIds : [...s.openTabIds, nb.id],
         activeNotebookId: nb.id,
         activePageId: nb.pages[0]?.id ?? null,
         selection: null,
@@ -73,7 +74,8 @@ export function createImportActions(
     },
 
     appendPdfToCurrentNotebook: async (file: File) => {
-      if (!get().activeNotebookId) {
+      const targetNotebookId = get().activeNotebookId;
+      if (!targetNotebookId) {
         await get().importPdfIntoNewNotebook(file);
         return;
       }
@@ -81,8 +83,32 @@ export function createImportActions(
       get().showToast(translate(lang, 'toast.pdfAppending'));
       const { importPdfFile } = await import('../engine/pdfImport');
       const { pages } = await importPdfFile(file);
-      mutateActiveNotebookPages((existing) => [...existing, ...pages]);
-      if (pages[0]) set({ activePageId: pages[0].id });
+      if (pages.length === 0) return;
+
+      const state = get();
+      const targetNb = state.notebooks.find((n) => n.id === targetNotebookId);
+      if (!targetNb) return;
+
+      const updatedNb: Notebook = {
+        ...targetNb,
+        pages: [...targetNb.pages, ...pages],
+        updatedAt: Date.now(),
+      };
+      const stack = state.historyByNotebook[targetNb.id] ?? { past: [], future: [] };
+      const past = [...stack.past, targetNb.pages].slice(-MAX_HISTORY);
+      const nextHistory = pruneHistoryMap(state.historyByNotebook, targetNb.id, {
+        past,
+        future: [],
+      });
+
+      set((s) => ({
+        notebooks: s.notebooks.map((n) => (n.id === targetNotebookId ? updatedNb : n)),
+        historyByNotebook: nextHistory,
+        ...(s.activeNotebookId === targetNotebookId && pages[0]
+          ? { activePageId: pages[0].id }
+          : {}),
+      }));
+      scheduleNotebookSave(updatedNb, get, set);
       get().showToast(translate(get().language, 'toast.pdfAppended', { count: pages.length }));
     },
 
@@ -98,14 +124,20 @@ export function createImportActions(
         const notebooks = exists
           ? s.notebooks.map((n) => (n.id === nb.id ? nb : n))
           : [nb, ...s.notebooks];
+        const nextHistory = exists ? { ...s.historyByNotebook } : s.historyByNotebook;
+        if (exists) delete nextHistory[nb.id];
         return {
           notebooks,
+          openTabIds: s.openTabIds.includes(nb.id) ? s.openTabIds : [...s.openTabIds, nb.id],
           activeNotebookId: nb.id,
           activePageId: nb.pages[0]?.id ?? null,
+          selection: null,
+          historyByNotebook: nextHistory,
         };
       });
       await saveNotebook(nb);
       scheduleNotebookSave(nb, get, set);
+      await setMeta('activeNotebookId', nb.id);
       get().showToast(translate(get().language, 'toast.notebookImported', { title: nb.title }));
     },
 
@@ -123,11 +155,15 @@ export function createImportActions(
           const notebooks = exists
             ? s.notebooks.map((n) => (n.id === nb.id ? nb : n))
             : [nb, ...s.notebooks];
+          const nextHistory = exists ? { ...s.historyByNotebook } : s.historyByNotebook;
+          if (exists) delete nextHistory[nb.id];
           return {
             notebooks,
+            openTabIds: s.openTabIds.includes(nb.id) ? s.openTabIds : [...s.openTabIds, nb.id],
             activeNotebookId: nb.id,
             activePageId: nb.pages[0]?.id ?? null,
             selection: null,
+            historyByNotebook: nextHistory,
           };
         });
         await saveNotebook(nb);
@@ -380,8 +416,12 @@ export function createImportActions(
         );
         const { importMsJournalInkFromTauriPath } = await import('../engine/formats/msJournalInk');
         const { notebook, omittedRasters } = await importMsJournalInkFromTauriPath(filePath);
+        clearNotebookTombstone(notebook.id);
         set((s) => ({
           notebooks: [notebook, ...s.notebooks],
+          openTabIds: s.openTabIds.includes(notebook.id)
+            ? s.openTabIds
+            : [...s.openTabIds, notebook.id],
           activeNotebookId: notebook.id,
           activePageId: notebook.pages[0]?.id ?? null,
           selection: null,
@@ -443,6 +483,46 @@ export function createImportActions(
     },
 
     connectLocalSyncFolder: async () => {
+      const mergeImportedLocalNotebooks = (imported: Notebook[]) => {
+        if (imported.length === 0) return;
+        const importedMap = new Map(imported.map((n) => [n.id, n]));
+        set((s) => {
+          const currentIds = new Set(s.notebooks.map((n) => n.id));
+          const nextHistory = { ...s.historyByNotebook };
+          const updatedIds = new Set<string>();
+          const merged = s.notebooks.map((n) => {
+            const incoming = importedMap.get(n.id);
+            if (!incoming) return n;
+            updatedIds.add(n.id);
+            delete nextHistory[n.id];
+            return incoming;
+          });
+          for (const n of imported) {
+            if (!currentIds.has(n.id)) {
+              merged.unshift(n);
+            }
+          }
+          merged.sort((a, b) => b.updatedAt - a.updatedAt);
+
+          let nextActivePageId = s.activePageId;
+          let nextSelection = s.selection;
+          if (s.activeNotebookId && updatedIds.has(s.activeNotebookId)) {
+            nextSelection = null;
+            const activeNb = merged.find((n) => n.id === s.activeNotebookId);
+            if (activeNb && !activeNb.pages.some((p) => p.id === nextActivePageId)) {
+              nextActivePageId = activeNb.pages[0]?.id ?? null;
+            }
+          }
+
+          return {
+            notebooks: merged,
+            historyByNotebook: nextHistory,
+            activePageId: nextActivePageId,
+            selection: nextSelection,
+          };
+        });
+      };
+
       try {
         let useLocalServer = get().localServerSyncAvailable;
         if (!useLocalServer) {
@@ -460,17 +540,8 @@ export function createImportActions(
           set({ syncDirPath: picked.syncDir, syncStatus: 'syncing' });
 
           const existingMap = new Map(get().notebooks.map((n) => [n.id, n]));
-          const imported = await importNotebooksViaLocalServer(existingMap);
-          if (imported.length > 0) {
-            const importedMap = new Map(imported.map((n) => [n.id, n]));
-            set((s) => {
-              const merged = s.notebooks.map((n) => importedMap.get(n.id) ?? n);
-              for (const n of imported) {
-                if (!existingMap.has(n.id)) merged.unshift(n);
-              }
-              return { notebooks: merged.sort((a, b) => b.updatedAt - a.updatedAt) };
-            });
-          }
+          const imported = await importNotebooksViaLocalServer(existingMap, loadLocalTombstones());
+          mergeImportedLocalNotebooks(imported);
 
           for (const nb of get().notebooks) {
             await syncNotebookViaLocalServer(nb, get().folders as Folder[]);
@@ -491,22 +562,11 @@ export function createImportActions(
         set({ syncDirHandle: dir, syncStatus: 'syncing' });
 
         const existingMap = new Map(get().notebooks.map((n) => [n.id, n]));
-        const imported = await importNotebooksFromFolder(dir, existingMap);
+        const imported = await importNotebooksFromFolder(dir, existingMap, loadLocalTombstones());
+        mergeImportedLocalNotebooks(imported);
 
-        if (imported.length > 0) {
-          const importedMap = new Map(imported.map((n) => [n.id, n]));
-          set((s) => {
-            const merged = s.notebooks.map((n) => importedMap.get(n.id) ?? n);
-            for (const n of imported) {
-              if (!existingMap.has(n.id)) merged.unshift(n);
-            }
-            return { notebooks: merged };
-          });
-        }
-
-        const active = get().notebooks.find((n) => n.id === get().activeNotebookId);
-        if (active) {
-          await syncNotebookToFolder(dir, active, get().folders as Folder[]);
+        for (const nb of get().notebooks) {
+          await syncNotebookToFolder(dir, nb, get().folders as Folder[]);
         }
         set({ syncStatus: 'synced' });
         get().showToast(translate(get().language, 'toast.folderConnected'));

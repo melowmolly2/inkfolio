@@ -1,20 +1,24 @@
 import {
   ArrowClockwise,
   ArrowsDownUp,
+  ArrowsOutSimple,
   Copy,
   Eraser,
   Export,
   Eye,
+  FilePlus,
   Image as ImageIcon,
   Lasso,
   Lock,
   LockOpen,
   Palette,
+  PencilSimple,
   Plus,
   Printer,
   Scissors,
   TextT,
   Trash,
+  X,
 } from '@phosphor-icons/react';
 import { PAPER_TEMPLATES } from '../../engine/paperRenderer';
 import type { ThemeId } from '../../engine/themes';
@@ -38,6 +42,7 @@ export interface PageContextMenuState {
   clientY: number;
   pageX: number;
   pageY: number;
+  textId: string | null;
   imageId: string | null;
   showTemplates: boolean;
 }
@@ -51,6 +56,10 @@ interface PageContextMenuProps {
   themeId: ThemeId;
   activeSelection: SelectionState | null;
   clipboard: PageClipboardSummary | null;
+  selectTextBlock: (pageId: string, textId: string) => void;
+  onEditTextBlock: (textId: string) => void;
+  onExpandTextBlock: (textId: string) => void;
+  deleteTextBlock: (pageId: string, blockId: string) => void;
   selectImageBlock: (pageId: string, imageId: string) => void;
   copyImageBlock: (pageId: string, imageId: string) => Promise<void>;
   updateImageBlock: (pageId: string, blockId: string, patch: Partial<ImageBlock>) => void;
@@ -71,6 +80,10 @@ interface PageContextMenuProps {
   clearPage: (pageId: string) => void;
   deletePage: (pageId: string) => void;
   showToast: (msg: string) => void;
+  hasSnipRect?: boolean;
+  onCopySnip?: () => void;
+  onPasteSnipBelow?: () => void;
+  onCancelSnip?: () => void;
 }
 
 export function PageContextMenu({
@@ -82,6 +95,10 @@ export function PageContextMenu({
   themeId,
   activeSelection,
   clipboard,
+  selectTextBlock,
+  onEditTextBlock,
+  onExpandTextBlock,
+  deleteTextBlock,
   selectImageBlock,
   copyImageBlock,
   updateImageBlock,
@@ -102,20 +119,152 @@ export function PageContextMenu({
   clearPage,
   deletePage,
   showToast,
+  hasSnipRect,
+  onCopySnip,
+  onPasteSnipBelow,
+  onCancelSnip,
 }: PageContextMenuProps) {
   const { t } = useT();
   const targetImage = contextMenu.imageId
     ? page.imageBlocks.find((item) => item.id === contextMenu.imageId)
     : undefined;
 
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 820;
+  const availableBelow = Math.max(180, vh - contextMenu.clientY - 8);
+
   return (
     <div
       onContextMenu={(ev) => ev.preventDefault()}
       onPointerDown={(ev) => ev.stopPropagation()}
-      style={{ left: contextMenu.clientX, top: contextMenu.clientY }}
-      className="fixed z-50 w-60 rounded-xl border border-zinc-200 bg-white/95 p-1.5 text-xs text-zinc-800 shadow-2xl backdrop-blur-md dark:border-zinc-700 dark:bg-zinc-900/95 dark:text-zinc-100"
+      style={{
+        left: contextMenu.clientX,
+        top: contextMenu.clientY,
+        maxHeight: `${availableBelow}px`,
+      }}
+      className="fixed z-50 w-60 overflow-y-auto rounded-xl border border-zinc-200 bg-white/95 p-1.5 text-xs text-zinc-800 shadow-2xl backdrop-blur-md dark:border-zinc-700 dark:bg-zinc-900/95 dark:text-zinc-100"
     >
-      {contextMenu.imageId ? (
+      {hasSnipRect && onCopySnip && onPasteSnipBelow && (
+        <div data-testid="ctx-snip-actions" className="mb-1">
+          <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-blue-600 dark:text-blue-400">
+            {t('tool.snip')}
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              onCopySnip();
+              setContextMenu(null);
+            }}
+            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left font-medium hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-blue-950/60 dark:hover:text-blue-300"
+          >
+            <Copy size={14} />
+            <span>{t('snip.copy')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onPasteSnipBelow();
+              setContextMenu(null);
+            }}
+            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left font-medium text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/60"
+          >
+            <FilePlus size={14} />
+            <span>{t('snip.pasteBelow')}</span>
+          </button>
+          {onCancelSnip && (
+            <button
+              type="button"
+              onClick={() => {
+                onCancelSnip();
+                setContextMenu(null);
+              }}
+              className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
+            >
+              <X size={14} />
+              <span>{t('snip.cancel')}</span>
+            </button>
+          )}
+          <div className="my-1 h-px bg-zinc-200 dark:bg-zinc-700" />
+        </div>
+      )}
+      {contextMenu.textId ? (
+        <div data-testid="ctx-text-actions">
+          <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+            {t('page.textOptions')}
+          </div>
+          <button
+            type="button"
+            data-testid="ctx-edit-text-btn"
+            onClick={() => {
+              onEditTextBlock(contextMenu.textId!);
+              setContextMenu(null);
+            }}
+            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left font-medium hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-blue-950/60 dark:hover:text-blue-300"
+          >
+            <PencilSimple size={14} />
+            <span>{t('page.editTextBlock')}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="ctx-expand-text-btn"
+            onClick={() => {
+              onExpandTextBlock(contextMenu.textId!);
+              setContextMenu(null);
+            }}
+            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-blue-950/60 dark:hover:text-blue-300"
+          >
+            <ArrowsOutSimple size={14} />
+            <span>{t('page.expandTextBlock')}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="ctx-select-text-btn"
+            onClick={() => {
+              selectTextBlock(page.id, contextMenu.textId!);
+              setContextMenu(null);
+            }}
+            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
+          >
+            <Lasso size={14} />
+            <span>{t('page.selectMoveTextBlock')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              selectTextBlock(page.id, contextMenu.textId!);
+              copySelection();
+              setContextMenu(null);
+            }}
+            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
+          >
+            <Copy size={14} />
+            <span>{t('page.copy')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              selectTextBlock(page.id, contextMenu.textId!);
+              duplicateSelection();
+              setContextMenu(null);
+            }}
+            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
+          >
+            <Plus size={14} />
+            <span>{t('page.ctxDuplicateTextBlock')}</span>
+          </button>
+          <div className="my-1 h-px bg-zinc-200 dark:bg-zinc-700" />
+          <button
+            type="button"
+            onClick={() => {
+              deleteTextBlock(page.id, contextMenu.textId!);
+              setContextMenu(null);
+            }}
+            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/50"
+          >
+            <Trash size={14} />
+            <span>{t('text.delete')}</span>
+          </button>
+        </div>
+      ) : contextMenu.imageId ? (
         <>
           <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
             {t('page.imageOptions')}
@@ -228,7 +377,10 @@ export function PageContextMenu({
           <div className="mb-1 flex items-center gap-1 rounded-lg bg-zinc-100/90 p-1 dark:bg-zinc-800/90">
             <button
               type="button"
-              onClick={() => onPasteAtPosition(contextMenu.pageX, contextMenu.pageY)}
+              onClick={() => {
+                setContextMenu(null);
+                onPasteAtPosition(contextMenu.pageX, contextMenu.pageY);
+              }}
               title={t('page.ctxPasteHere')}
               className="flex flex-1 items-center justify-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium hover:bg-white dark:hover:bg-zinc-700"
             >
@@ -332,6 +484,9 @@ export function PageContextMenu({
                 .then(({ copyPageAsPNG }) => copyPageAsPNG(page, themeId))
                 .then((ok) => {
                   showToast(ok ? t('page.copiedPngToast') : t('page.copyPngFallbackToast'));
+                })
+                .catch((err) => {
+                  showToast(err instanceof Error ? err.message : String(err));
                 });
             }}
             className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
@@ -425,9 +580,13 @@ export function PageContextMenu({
             type="button"
             onClick={() => {
               setContextMenu(null);
-              void import('../../engine/export').then(({ printPages }) =>
-                printPages([page], t('page.printTitle', { n: pageIndex + 1 }))
-              );
+              void import('../../engine/export')
+                .then(({ printPages }) =>
+                  printPages([page], t('page.printTitle', { n: pageIndex + 1 }))
+                )
+                .catch((err) => {
+                  showToast(err instanceof Error ? err.message : String(err));
+                });
             }}
             className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
           >

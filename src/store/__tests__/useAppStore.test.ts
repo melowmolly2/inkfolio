@@ -8,11 +8,17 @@ const memStore = vi.hoisted(() => ({
   meta: new Map<string, unknown>(),
 }));
 
-vi.stubGlobal('window', {
-  innerWidth: 1280,
-  setTimeout: globalThis.setTimeout.bind(globalThis),
-  clearTimeout: globalThis.clearTimeout.bind(globalThis),
-});
+function createWindowStub() {
+  return {
+    innerWidth: 1280,
+    setTimeout: (...args: Parameters<typeof globalThis.setTimeout>) =>
+      globalThis.setTimeout(...args),
+    clearTimeout: (...args: Parameters<typeof globalThis.clearTimeout>) =>
+      globalThis.clearTimeout(...args),
+  };
+}
+
+vi.stubGlobal('window', createWindowStub());
 
 vi.mock('../../storage/db', () => ({
   getAllNotebooks: vi.fn(async () => Array.from(memStore.notebooks.values())),
@@ -59,8 +65,60 @@ vi.mock('../../storage/localSync', async (importOriginal) => {
   };
 });
 
+vi.mock('../../engine/pdfImport', () => ({
+  importPdfFile: vi.fn(),
+}));
+
+vi.mock('../../engine/formats/msJournalInk', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../engine/formats/msJournalInk')>();
+  return {
+    ...actual,
+    importMsJournalInkFromTauriPath: vi.fn(),
+  };
+});
+
+vi.mock('../../engine/imageRender', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../engine/imageRender')>();
+  return {
+    ...actual,
+    compressImageBlobToWebp: vi.fn(actual.compressImageBlobToWebp),
+  };
+});
+
 import { buildFolderTreeOptions, getDescendantFolderIds } from '../../engine/folders';
-import { fitImageDimensions, useAppStore } from '../useAppStore';
+import { importMsJournalInkFromTauriPath } from '../../engine/formats/msJournalInk';
+import { compressImageBlobToWebp } from '../../engine/imageRender';
+import { importPdfFile } from '../../engine/pdfImport';
+import {
+  clearNotebookTombstone,
+  importNotebooksFromFolder,
+  importNotebooksViaLocalServer,
+  isDirectoryPickerSupported,
+  loadLocalTombstones,
+  pickFolderViaLocalServer,
+  pickSyncFolder,
+  recordNotebookTombstone,
+  syncNotebookToFolder,
+  syncNotebookViaLocalServer,
+} from '../../storage/localSync';
+import { deleteNotebookFromDB, saveNotebook } from '../../storage/db';
+import {
+  cancelPendingNotebookSave,
+  scheduleNotebookSave,
+} from '../saveScheduler';
+import { computeUnionBBox } from '../storeHelpers';
+import { fitImageDimensions, flushPendingNotebookSaves, useAppStore } from '../useAppStore';
+
+const INITIAL_STORE_DATA = (() => {
+  const s = useAppStore.getState();
+  const snapshot: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(s)) {
+    if (typeof value !== 'function') {
+      snapshot[key] = value;
+    }
+  }
+  return snapshot;
+})();
 
 function makeStroke(id: string, x1 = 100, y1 = 100, x2 = 160, y2 = 100): Stroke {
   return {
@@ -85,31 +143,32 @@ function makeStroke(id: string, x1 = 100, y1 = 100, x2 = 160, y2 = 100): Stroke 
 describe('useAppStore', () => {
   beforeEach(() => {
     vi.useFakeTimers();
+    vi.stubGlobal('window', createWindowStub());
+    vi.clearAllMocks();
     memStore.notebooks.clear();
     memStore.folders.clear();
     memStore.assets.clear();
     memStore.meta.clear();
 
     useAppStore.setState({
+      ...structuredClone(INITIAL_STORE_DATA),
       initialized: true,
-      folders: [],
-      notebooks: [],
-      activeNotebookId: null,
-      activePageId: null,
-      historyByNotebook: {},
-      selection: null,
-      clipboard: null,
-      activeTool: 'ballpoint',
       penPresets: [
         { id: 'preset-black', name: 'Mực đen', tool: 'ballpoint', color: '#18181b', size: 3.2, opacity: 1 },
       ],
-      toast: null,
     });
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    useAppStore.getState().dismissToast();
+    for (const nb of useAppStore.getState().notebooks) {
+      cancelPendingNotebookSave(nb.id);
+    }
     vi.runOnlyPendingTimers();
+    await Promise.resolve();
+    vi.clearAllTimers();
     vi.useRealTimers();
+    vi.unstubAllGlobals();
   });
 
   it('handles CRUD for Folders and Notebooks including tags, star, move, and delete', () => {
@@ -623,7 +682,6 @@ describe('useAppStore', () => {
   });
 
   it('manages multi-tabs, split view, OCR index text, and WebDAV notebook merging', () => {
-    useAppStore.setState({ openTabIds: [], splitNotebookId: null, splitRatio: 0.45 });
     const store = useAppStore.getState();
     store.createNotebook({
       title: 'Giải tích 1',
@@ -1025,5 +1083,1411 @@ describe('useAppStore', () => {
     expect(pages[0].tapeBlocks?.map((tp) => tp.id)).toEqual([upperTapeId]);
     expect(pages[1].tapeBlocks?.map((tp) => tp.id)).toEqual([lowerTapeId]);
     expect(pages[1].tapeBlocks?.[0].y).toBe(48);
+  });
+
+  it('syncs inkfolio:selection marker when copying an image-only pdfClip via copySelection and preserves it on paste', async () => {
+    const origNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { clipboard: { writeText } },
+    });
+
+    try {
+      const store = useAppStore.getState();
+      store.createNotebook({
+        title: 'PDF Clip Copy Test',
+        folderId: null,
+        coverColor: '#2563eb',
+        template: 'blank',
+        pageSize: 'a4',
+      });
+      const pageId = useAppStore.getState().activePageId!;
+      const pdfClip = {
+        pageIndex: 1,
+        sourcePageWidth: 794,
+        sourcePageHeight: 1123,
+        x: 80,
+        y: 120,
+        width: 240,
+        height: 120,
+      };
+      useAppStore.setState((s) => ({
+        notebooks: s.notebooks.map((nb) =>
+          nb.id === s.activeNotebookId
+            ? {
+                ...nb,
+                pages: nb.pages.map((p) =>
+                  p.id === pageId
+                    ? {
+                        ...p,
+                        imageBlocks: [
+                          {
+                            id: 'ib-clip-1',
+                            assetId: '',
+                            x: 40,
+                            y: 60,
+                            width: 240,
+                            height: 120,
+                            smartDarkInvert: true,
+                            pdfClip,
+                          },
+                        ],
+                      }
+                    : p
+                ),
+              }
+            : nb
+        ),
+      }));
+
+      store.selectImageBlock(pageId, 'ib-clip-1');
+      store.copySelection();
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+
+      expect(writeText).toHaveBeenCalledTimes(1);
+      expect(writeText).toHaveBeenCalledWith(expect.stringMatching(/^inkfolio:selection:\d+$/));
+      expect(useAppStore.getState().clipboard?.markerSynced).toBe(true);
+
+      store.pasteClipboard(pageId, { x: 120, y: 180 });
+      const blocks = useAppStore.getState().notebooks[0].pages[0].imageBlocks;
+      expect(blocks).toHaveLength(2);
+      const pasted = blocks[1];
+      expect(pasted.id).not.toBe('ib-clip-1');
+      expect(pasted.x).toBe(120);
+      expect(pasted.y).toBe(180);
+      expect(pasted.smartDarkInvert).toBe(true);
+      expect(pasted.pdfClip).toEqual(pdfClip);
+    } finally {
+      if (origNav) Object.defineProperty(globalThis, 'navigator', origNav);
+      else Reflect.deleteProperty(globalThis, 'navigator');
+    }
+  });
+
+  it('syncs inkfolio:selection marker via writeText when calling copyImageBlock on a 0-byte pdfClip', async () => {
+    const origNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    const origClipItem = Object.getOwnPropertyDescriptor(globalThis, 'ClipboardItem');
+    const writeText = vi.fn(async () => {});
+    const write = vi.fn(async () => {});
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { clipboard: { writeText, write } },
+    });
+    Object.defineProperty(globalThis, 'ClipboardItem', {
+      configurable: true,
+      value: class FakeClipboardItem {
+        data: Record<string, Blob>;
+        constructor(data: Record<string, Blob>) {
+          this.data = data;
+        }
+      },
+    });
+
+    try {
+      const store = useAppStore.getState();
+      store.createNotebook({
+        title: 'PDF Clip CopyImageBlock Test',
+        folderId: null,
+        coverColor: '#2563eb',
+        template: 'blank',
+        pageSize: 'a4',
+      });
+      const pageId = useAppStore.getState().activePageId!;
+      useAppStore.setState((s) => ({
+        notebooks: s.notebooks.map((nb) =>
+          nb.id === s.activeNotebookId
+            ? {
+                ...nb,
+                pages: nb.pages.map((p) =>
+                  p.id === pageId
+                    ? {
+                        ...p,
+                        imageBlocks: [
+                          {
+                            id: 'ib-clip-2',
+                            assetId: '',
+                            x: 30,
+                            y: 40,
+                            width: 200,
+                            height: 100,
+                            smartDarkInvert: true,
+                            pdfClip: {
+                              pageIndex: 2,
+                              sourcePageWidth: 794,
+                              sourcePageHeight: 1123,
+                              x: 40,
+                              y: 100,
+                              width: 200,
+                              height: 100,
+                            },
+                          },
+                        ],
+                      }
+                    : p
+                ),
+              }
+            : nb
+        ),
+      }));
+
+      await store.copyImageBlock(pageId, 'ib-clip-2');
+
+      expect(write).not.toHaveBeenCalled();
+      expect(writeText).toHaveBeenCalledTimes(1);
+      expect(writeText).toHaveBeenCalledWith(expect.stringMatching(/^inkfolio:selection:\d+$/));
+      expect(useAppStore.getState().clipboard?.markerSynced).toBe(true);
+    } finally {
+      if (origNav) Object.defineProperty(globalThis, 'navigator', origNav);
+      else Reflect.deleteProperty(globalThis, 'navigator');
+      if (origClipItem) Object.defineProperty(globalThis, 'ClipboardItem', origClipItem);
+      else Reflect.deleteProperty(globalThis, 'ClipboardItem');
+    }
+  });
+
+  it('writes PNG + custom web MIME (no text/plain) in copyImageBlock and falls back cleanly', async () => {
+    const origNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    const origClipItem = Object.getOwnPropertyDescriptor(globalThis, 'ClipboardItem');
+    const writeText = vi.fn(async () => {});
+    const write = vi.fn(async () => {});
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { clipboard: { writeText, write } },
+    });
+    Object.defineProperty(globalThis, 'ClipboardItem', {
+      configurable: true,
+      value: class FakeClipboardItem {
+        data: Record<string, Blob>;
+        constructor(data: Record<string, Blob>) {
+          this.data = data;
+        }
+      },
+    });
+
+    try {
+      const store = useAppStore.getState();
+      store.createNotebook({
+        title: 'PNG CopyImageBlock Test',
+        folderId: null,
+        coverColor: '#16a34a',
+        template: 'blank',
+        pageSize: 'a4',
+      });
+      const pageId = useAppStore.getState().activePageId!;
+      const pngBlob = new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' });
+      memStore.assets.set('img-png-1', {
+        id: 'img-png-1',
+        mimeType: 'image/png',
+        name: 'snip.png',
+        blob: pngBlob,
+        createdAt: Date.now(),
+      });
+      useAppStore.setState((s) => ({
+        notebooks: s.notebooks.map((nb) =>
+          nb.id === s.activeNotebookId
+            ? {
+                ...nb,
+                pages: nb.pages.map((p) =>
+                  p.id === pageId
+                    ? {
+                        ...p,
+                        imageBlocks: [
+                          {
+                            id: 'ib-png-1',
+                            assetId: 'img-png-1',
+                            x: 10,
+                            y: 20,
+                            width: 180,
+                            height: 90,
+                            smartDarkInvert: true,
+                          },
+                        ],
+                      }
+                    : p
+                ),
+              }
+            : nb
+        ),
+      }));
+
+      // Tier 1: PNG + custom web MIME (no text/plain)
+      await store.copyImageBlock(pageId, 'ib-png-1');
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(writeText).not.toHaveBeenCalled();
+      const firstCallArg = (write.mock.calls[0] as unknown as [{ data: Record<string, Blob> }[]])[0][0];
+      expect(Object.keys(firstCallArg.data).sort()).toEqual([
+        'image/png',
+        'web application/x-inkfolio-clip',
+      ]);
+      expect(await firstCallArg.data['web application/x-inkfolio-clip'].text()).toMatch(
+        /^inkfolio:selection:\d+$/
+      );
+      expect(firstCallArg.data['image/png'].type).toBe('image/png');
+      expect(useAppStore.getState().clipboard?.markerSynced).toBe(true);
+      expect(useAppStore.getState().clipboard?.customFormatSynced).toBe(true);
+
+      // Tier 2: custom web MIME rejected -> retries pure image/png
+      write.mockClear();
+      write.mockRejectedValueOnce(new Error('Custom web MIME unsupported'));
+      await store.copyImageBlock(pageId, 'ib-png-1');
+      expect(write).toHaveBeenCalledTimes(2);
+      expect(writeText).not.toHaveBeenCalled();
+      const retryArg = (write.mock.calls[1] as unknown as [{ data: Record<string, Blob> }[]])[0][0];
+      expect(Object.keys(retryArg.data)).toEqual(['image/png']);
+      expect(useAppStore.getState().clipboard?.markerSynced).toBe(true);
+      expect(useAppStore.getState().clipboard?.customFormatSynced).toBe(false);
+
+      // Tier 3: both clipboard.write calls throw -> do NOT overwrite OS clipboard with marker text
+      write.mockClear();
+      write.mockRejectedValueOnce(new Error('Blocked 1'));
+      write.mockRejectedValueOnce(new Error('Blocked 2'));
+      await store.copyImageBlock(pageId, 'ib-png-1');
+      expect(writeText).not.toHaveBeenCalled();
+      expect(useAppStore.getState().clipboard?.markerSynced).toBe(false);
+      expect(useAppStore.getState().clipboard?.customFormatSynced).toBe(false);
+    } finally {
+      if (origNav) Object.defineProperty(globalThis, 'navigator', origNav);
+      else Reflect.deleteProperty(globalThis, 'navigator');
+      if (origClipItem) Object.defineProperty(globalThis, 'ClipboardItem', origClipItem);
+      else Reflect.deleteProperty(globalThis, 'ClipboardItem');
+    }
+  });
+
+  it('copySnipBlock syncs PNG + custom web MIME to OS clipboard for sharing outside InkFolio', async () => {
+    const origNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    const origClipItem = Object.getOwnPropertyDescriptor(globalThis, 'ClipboardItem');
+    const writeText = vi.fn(async () => {});
+    const write = vi.fn(async () => {});
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { clipboard: { writeText, write } },
+    });
+    Object.defineProperty(globalThis, 'ClipboardItem', {
+      configurable: true,
+      value: class FakeClipboardItem {
+        data: Record<string, Blob>;
+        constructor(data: Record<string, Blob>) {
+          this.data = data;
+        }
+      },
+    });
+
+    try {
+      const pngBlob = new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' });
+      memStore.assets.set('img-snip-os-1', {
+        id: 'img-snip-os-1',
+        mimeType: 'image/png',
+        name: 'snip.png',
+        blob: pngBlob,
+        createdAt: Date.now(),
+      });
+
+      useAppStore.getState().copySnipBlock(
+        {
+          assetId: 'img-snip-os-1',
+          width: 240,
+          height: 120,
+          smartDarkInvert: true,
+        },
+        30,
+        40
+      );
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(writeText).not.toHaveBeenCalled();
+      const arg = (write.mock.calls[0] as unknown as [{ data: Record<string, Blob> }[]])[0][0];
+      expect(Object.keys(arg.data).sort()).toEqual([
+        'image/png',
+        'web application/x-inkfolio-clip',
+      ]);
+      expect(useAppStore.getState().clipboard?.customFormatSynced).toBe(true);
+    } finally {
+      if (origNav) Object.defineProperty(globalThis, 'navigator', origNav);
+      else Reflect.deleteProperty(globalThis, 'navigator');
+      if (origClipItem) Object.defineProperty(globalThis, 'ClipboardItem', origClipItem);
+      else Reflect.deleteProperty(globalThis, 'ClipboardItem');
+    }
+  });
+
+  it('selectTextBlock selects a single text block with exact bbox and activePageId', () => {
+    const store = useAppStore.getState();
+    store.createNotebook({
+      title: 'Select Text Test',
+      folderId: null,
+      coverColor: '#2563eb',
+      template: 'ruled',
+      pageSize: 'a4',
+    });
+    const pageId = useAppStore.getState().activePageId!;
+    const textId = store.addTextBlock(pageId, {
+      x: 120,
+      y: 200,
+      width: 280,
+      height: 90,
+      content: 'Hello',
+      fontSize: 18,
+      color: '#18181b',
+      bgColor: 'transparent',
+    });
+
+    store.selectTextBlock(pageId, textId);
+    const state = useAppStore.getState();
+    expect(state.activePageId).toBe(pageId);
+    expect(state.selection).toEqual({
+      pageId,
+      strokeIds: [],
+      textIds: [textId],
+      imageIds: [],
+      bbox: { minX: 120, minY: 200, maxX: 400, maxY: 290 },
+    });
+  });
+
+  it('createNotebook clamps and persists defaultLineSpacing and uses it on fallback addPage', () => {
+    const store = useAppStore.getState();
+    store.createNotebook({
+      title: 'Custom Spacing Notebook',
+      folderId: null,
+      coverColor: '#2563eb',
+      template: 'ruled',
+      pageSize: 'a4',
+      lineSpacing: 42,
+    });
+    const nb = useAppStore.getState().notebooks[0];
+    expect(nb.defaultLineSpacing).toBe(42);
+    expect(nb.pages[0].lineSpacing).toBe(42);
+
+    // Simulate adding a page after a PDF page -> falls back to nb.defaultLineSpacing
+    useAppStore.setState((s) => ({
+      notebooks: s.notebooks.map((n) =>
+        n.id === nb.id
+          ? {
+              ...n,
+              pages: n.pages.map((p, idx) =>
+                idx === 0 ? { ...p, pdfAssetId: 'pdf-1', pdfPageIndex: 1 } : p
+              ),
+            }
+          : n
+      ),
+    }));
+    const newPageId = store.addPage(nb.pages[0].id);
+    const updatedNb = useAppStore.getState().notebooks.find((n) => n.id === nb.id)!;
+    const added = updatedNb.pages.find((p) => p.id === newPageId)!;
+    expect(added.lineSpacing).toBe(42);
+
+    // Out-of-range spacing is clamped cleanly
+    store.createNotebook({
+      title: 'Clamped Spacing Notebook',
+      folderId: null,
+      coverColor: '#2563eb',
+      template: 'grid',
+      pageSize: 'a4',
+      lineSpacing: 999,
+    });
+    const clampedNb = useAppStore.getState().notebooks[0];
+    expect(clampedNb.defaultLineSpacing).toBe(64);
+    expect(clampedNb.pages[0].lineSpacing).toBe(64);
+  });
+
+  it('restores activeTool "shape" on init, protects clipboard/history assets on deleteNotebook, and scales spacing across new templates', async () => {
+    memStore.meta.set('activeTool', 'shape');
+    useAppStore.setState({ initialized: false });
+    await useAppStore.getState().init();
+    expect(useAppStore.getState().activeTool).toBe('shape');
+
+    const store = useAppStore.getState();
+    store.createNotebook({
+      title: 'Keep NB',
+      folderId: null,
+      coverColor: '#2563eb',
+      template: 'ruled',
+      pageSize: 'a4',
+    });
+    const keepNb = useAppStore.getState().notebooks[0];
+    const keepPageId = keepNb.pages[0].id;
+
+    store.createNotebook({
+      title: 'Delete NB',
+      folderId: null,
+      coverColor: '#dc2626',
+      template: 'ruled',
+      pageSize: 'a4',
+    });
+    const delNb = useAppStore.getState().notebooks.find((n) => n.title === 'Delete NB')!;
+
+    memStore.assets.set('asset-clip', {
+      id: 'asset-clip',
+      mimeType: 'image/png',
+      blob: new Blob(['clip'], { type: 'image/png' }),
+      createdAt: 1,
+      name: 'clip.png',
+    });
+    memStore.assets.set('asset-hist', {
+      id: 'asset-hist',
+      mimeType: 'image/png',
+      blob: new Blob(['hist'], { type: 'image/png' }),
+      createdAt: 2,
+      name: 'hist.png',
+    });
+    memStore.assets.set('asset-orphan', {
+      id: 'asset-orphan',
+      mimeType: 'image/png',
+      blob: new Blob(['orphan'], { type: 'image/png' }),
+      createdAt: 3,
+      name: 'orphan.png',
+    });
+
+    useAppStore.setState((s) => ({
+      notebooks: s.notebooks.map((n) =>
+        n.id === delNb.id
+          ? {
+              ...n,
+              pages: [
+                {
+                  ...n.pages[0],
+                  imageBlocks: [
+                    { id: 'ib-1', assetId: 'asset-clip', x: 0, y: 0, width: 50, height: 50 },
+                    { id: 'ib-2', assetId: 'asset-hist', x: 60, y: 0, width: 50, height: 50 },
+                    { id: 'ib-3', assetId: 'asset-orphan', x: 120, y: 0, width: 50, height: 50 },
+                  ],
+                },
+              ],
+            }
+          : n
+      ),
+      clipboard: {
+        strokes: [],
+        textBlocks: [],
+        imageBlocks: [{ id: 'ib-c', assetId: 'asset-clip', x: 0, y: 0, width: 50, height: 50 }],
+        copiedAt: Date.now(),
+        markerSynced: false,
+      },
+      historyByNotebook: {
+        [keepNb.id]: {
+          past: [
+            [
+              {
+                ...keepNb.pages[0],
+                imageBlocks: [{ id: 'ib-h', assetId: 'asset-hist', x: 0, y: 0, width: 50, height: 50 }],
+              },
+            ],
+          ],
+          future: [],
+        },
+      },
+    }));
+
+    store.deleteNotebook(delNb.id);
+    expect(memStore.assets.has('asset-clip')).toBe(true);
+    expect(memStore.assets.has('asset-hist')).toBe(true);
+    expect(memStore.assets.has('asset-orphan')).toBe(false);
+
+    // setPageTemplate scales spacing for new templates (hanzi/music/weekly/engineering)
+    store.selectNotebook(keepNb.id, keepPageId);
+    for (const tpl of ['hanzi', 'music', 'weekly', 'engineering'] as const) {
+      store.setPageTemplate(keepPageId, tpl);
+      const p = useAppStore.getState().notebooks.find((n) => n.id === keepNb.id)!.pages[0];
+      expect(p.template).toBe(tpl);
+      expect(p.lineSpacing).toBeGreaterThanOrEqual(16);
+      expect(p.lineSpacing).toBeLessThanOrEqual(64);
+    }
+  });
+
+  it('deleteNotebook preserves activePageId/selection on non-active delete, adds fallback to openTabIds, and clears conflictModalNotebookId', () => {
+    const store = useAppStore.getState();
+    store.createNotebook({
+      title: 'NB 1',
+      folderId: null,
+      coverColor: '#2563eb',
+      template: 'ruled',
+      pageSize: 'a4',
+    });
+    const nb1Id = useAppStore.getState().activeNotebookId!;
+    const nb1Page2Id = store.addPage()!;
+    store.addStroke(nb1Page2Id, makeStroke('s-keep', 20, 20, 80, 20));
+    const sel = {
+      pageId: nb1Page2Id,
+      strokeIds: ['s-keep'],
+      textIds: [],
+      imageIds: [],
+      bbox: { minX: 12, minY: 12, maxX: 88, maxY: 28 },
+    };
+    store.setSelection(sel);
+
+    store.createNotebook({
+      title: 'NB 2',
+      folderId: null,
+      coverColor: '#16a34a',
+      template: 'blank',
+      pageSize: 'a4',
+    });
+    const nb2Id = useAppStore.getState().activeNotebookId!;
+
+    // Switch back to NB 1 on page 2 with active selection, and open conflict modal for NB 2
+    store.selectNotebook(nb1Id, nb1Page2Id);
+    store.setSelection(sel);
+    store.setConflictModalNotebookId(nb2Id);
+
+    // Deleting non-active NB 2 must NOT reset NB 1's activePageId or selection, and must clear conflictModalNotebookId
+    store.deleteNotebook(nb2Id);
+    let state = useAppStore.getState();
+    expect(state.activeNotebookId).toBe(nb1Id);
+    expect(state.activePageId).toBe(nb1Page2Id);
+    expect(state.selection).toEqual(sel);
+    expect(state.conflictModalNotebookId).toBeNull();
+
+    // Create NB 3, close NB 1 tab so NB 1 is not in openTabIds, then delete active NB 3 -> NB 1 fallback added to openTabIds
+    store.createNotebook({
+      title: 'NB 3',
+      folderId: null,
+      coverColor: '#dc2626',
+      template: 'blank',
+      pageSize: 'a4',
+    });
+    const nb3Id = useAppStore.getState().activeNotebookId!;
+    store.closeTab(nb1Id);
+    expect(useAppStore.getState().openTabIds).toEqual([nb3Id]);
+
+    store.deleteNotebook(nb3Id);
+    state = useAppStore.getState();
+    expect(state.activeNotebookId).toBe(nb1Id);
+    expect(state.openTabIds).toContain(nb1Id);
+  });
+
+  it('resolveConflictNotebook persists resolved target before deleting conflict from IDB and updates split/history/meta in keep-both', async () => {
+    const store = useAppStore.getState();
+    store.createNotebook({
+      title: 'Target NB',
+      folderId: null,
+      coverColor: '#2563eb',
+      template: 'ruled',
+      pageSize: 'a4',
+    });
+    const orig = useAppStore.getState().notebooks[0];
+    const conflictKeepBoth: Notebook = {
+      ...structuredClone(orig),
+      id: 'nb-conflict-kb',
+      title: 'Target NB (WebDAV conflict 2026-12-22 10:00)',
+      conflictOfNotebookId: orig.id,
+    };
+
+    useAppStore.setState((s) => ({
+      notebooks: [...s.notebooks, conflictKeepBoth],
+      openTabIds: [...s.openTabIds, conflictKeepBoth.id],
+      activeNotebookId: conflictKeepBoth.id,
+      splitNotebookId: conflictKeepBoth.id,
+      historyByNotebook: {
+        ...s.historyByNotebook,
+        [conflictKeepBoth.id]: { past: [conflictKeepBoth.pages], future: [] },
+      },
+    }));
+
+    store.resolveConflictNotebook(conflictKeepBoth.id, { mode: 'keep-both' });
+    await Promise.resolve();
+
+    const stateAfterKb = useAppStore.getState();
+    const standalone = stateAfterKb.notebooks.find((n) => n.title === 'Target NB (Copy)')!;
+    expect(standalone).toBeDefined();
+    expect(stateAfterKb.splitNotebookId).toBe(standalone.id);
+    expect(stateAfterKb.historyByNotebook[conflictKeepBoth.id]).toBeUndefined();
+    expect(stateAfterKb.historyByNotebook[standalone.id]?.past).toHaveLength(1);
+    expect(memStore.meta.get('activeNotebookId')).toBe(standalone.id);
+
+    // For use-conflict, saveNotebook(updatedTarget) must be called immediately before deleteNotebookFromDB(conflictId)
+    const conflictUse: Notebook = {
+      ...structuredClone(orig),
+      id: 'nb-conflict-use',
+      title: 'Target NB (GitHub conflict)',
+      conflictOfNotebookId: orig.id,
+      pages: [{ ...structuredClone(orig.pages[0]), strokes: [makeStroke('conf-use-stroke')] }],
+    };
+    useAppStore.setState((s) => ({ notebooks: [...s.notebooks, conflictUse] }));
+    const callOrder: string[] = [];
+    vi.mocked(saveNotebook).mockImplementationOnce(async (nb) => {
+      callOrder.push(`save:${nb.id}`);
+      memStore.notebooks.set(nb.id, structuredClone(nb));
+    });
+    vi.mocked(deleteNotebookFromDB).mockImplementationOnce(async (id) => {
+      callOrder.push(`delete:${id}`);
+      memStore.notebooks.delete(id);
+    });
+
+    store.resolveConflictNotebook(conflictUse.id, {
+      mode: 'use-conflict',
+      targetNotebookId: orig.id,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(callOrder).toEqual([`save:${orig.id}`, `delete:${conflictUse.id}`]);
+    expect(memStore.notebooks.get(orig.id)?.pages[0].strokes.map((s) => s.id)).toEqual([
+      'conf-use-stroke',
+    ]);
+  });
+
+  it('deleteFolder bumps updatedAt on reparented notebooks', () => {
+    vi.setSystemTime(new Date('2026-12-30T10:00:00Z'));
+    const store = useAppStore.getState();
+    store.createFolder('To Delete', '#2563eb');
+    const folderId = useAppStore.getState().folders[0].id;
+    store.createNotebook({
+      title: 'Child NB',
+      folderId,
+      coverColor: '#1e3a8a',
+      template: 'ruled',
+      pageSize: 'a4',
+    });
+    const beforeUpdatedAt = useAppStore.getState().notebooks[0].updatedAt;
+
+    vi.advanceTimersByTime(5000);
+    store.deleteFolder(folderId);
+
+    const nb = useAppStore.getState().notebooks[0];
+    expect(nb.folderId).toBeNull();
+    expect(nb.updatedAt).toBeGreaterThan(beforeUpdatedAt);
+  });
+
+  it('mergeSyncedNotebooks clears conflictModalNotebookId and resurrects newer notebook while clearing stale tombstone', () => {
+    const lsMap = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => lsMap.get(k) ?? null,
+      setItem: (k: string, v: string) => lsMap.set(k, v),
+      removeItem: (k: string) => lsMap.delete(k),
+      clear: () => lsMap.clear(),
+    });
+
+    const store = useAppStore.getState();
+    store.createNotebook({
+      title: 'Conflict Modal NB',
+      folderId: null,
+      coverColor: '#2563eb',
+      template: 'blank',
+      pageSize: 'a4',
+    });
+    const nbId = useAppStore.getState().activeNotebookId!;
+    store.setConflictModalNotebookId(nbId);
+
+    // Record a tombstone for a resurrected notebook with an older timestamp
+    recordNotebookTombstone('nb-resurrected', 1000);
+    const resurrected: Notebook = {
+      id: 'nb-resurrected',
+      title: 'Resurrected Newer',
+      folderId: null,
+      tags: [],
+      coverColor: '#16a34a',
+      defaultTemplate: 'blank',
+      defaultPageSize: 'a4',
+      starred: false,
+      createdAt: 1000,
+      updatedAt: 2000,
+      pages: [
+        {
+          id: 'p-res-1',
+          width: 794,
+          height: 1123,
+          template: 'blank',
+          lineSpacing: 28,
+          strokes: [],
+          textBlocks: [],
+          imageBlocks: [],
+        },
+      ],
+    };
+
+    store.mergeSyncedNotebooks([resurrected], {}, [nbId]);
+    expect(useAppStore.getState().conflictModalNotebookId).toBeNull();
+    expect(useAppStore.getState().notebooks.some((n) => n.id === 'nb-resurrected')).toBe(true);
+    expect(loadLocalTombstones()['nb-resurrected']).toBeUndefined();
+    clearNotebookTombstone('nb-resurrected');
+  });
+
+  it('deleteImageBlock, deleteTextBlock, eraseStrokesByIds, and partial erase prune ghost selection', () => {
+    const store = useAppStore.getState();
+    store.createNotebook({
+      title: 'Ghost Selection Test',
+      folderId: null,
+      coverColor: '#2563eb',
+      template: 'blank',
+      pageSize: 'a4',
+    });
+    const pageId = useAppStore.getState().activePageId!;
+
+    // Image block delete clears selection
+    useAppStore.setState((s) => ({
+      notebooks: s.notebooks.map((nb) => ({
+        ...nb,
+        pages: nb.pages.map((p) =>
+          p.id === pageId
+            ? {
+                ...p,
+                imageBlocks: [{ id: 'ib-del', assetId: 'a1', x: 10, y: 10, width: 100, height: 80 }],
+              }
+            : p
+        ),
+      })),
+    }));
+    store.selectImageBlock(pageId, 'ib-del');
+    expect(useAppStore.getState().selection?.imageIds).toEqual(['ib-del']);
+    store.deleteImageBlock(pageId, 'ib-del');
+    expect(useAppStore.getState().selection).toBeNull();
+
+    // Text block delete prunes only that text block while keeping remaining selected stroke with updated bbox
+    const sKeep = makeStroke('s-stay', 200, 200, 260, 200);
+    store.addStroke(pageId, sKeep);
+    const txtId = store.addTextBlock(pageId, {
+      x: 10,
+      y: 10,
+      width: 100,
+      height: 50,
+      content: 'remove me',
+      fontSize: 16,
+      color: '#18181b',
+      bgColor: 'transparent',
+    });
+    store.setSelection({
+      pageId,
+      strokeIds: ['s-stay'],
+      textIds: [txtId],
+      imageIds: [],
+      bbox: { minX: 10, minY: 10, maxX: 268, maxY: 208 },
+    });
+    store.deleteTextBlock(pageId, txtId);
+    expect(useAppStore.getState().selection).toEqual({
+      pageId,
+      strokeIds: ['s-stay'],
+      textIds: [],
+      imageIds: [],
+      bbox: sKeep.bbox,
+    });
+
+    // eraseStrokesByIds clears selection when last selected stroke is erased
+    store.eraseStrokesByIds(pageId, ['s-stay']);
+    expect(useAppStore.getState().selection).toBeNull();
+
+    // Partial eraser prunes split/removed stroke from selection
+    const sLong = makeStroke('s-partial', 100, 100, 200, 100);
+    store.addStroke(pageId, sLong);
+    store.setSelection({
+      pageId,
+      strokeIds: ['s-partial'],
+      textIds: [],
+      imageIds: [],
+      bbox: sLong.bbox,
+    });
+    const erased = store.eraseStrokesAtPoints(pageId, [{ x: 150, y: 100 }], 16, 'partial');
+    expect(erased).toBe(true);
+    expect(useAppStore.getState().selection).toBeNull();
+  });
+
+  it('autoAppendLastPage handles PDF/tape pages as non-empty and preserves addPage PDF template fallback', () => {
+    const store = useAppStore.getState();
+    store.createNotebook({
+      title: 'PDF AutoAppend Test',
+      folderId: null,
+      coverColor: '#2563eb',
+      template: 'ruled',
+      pageSize: 'a4',
+    });
+    const nbId = useAppStore.getState().activeNotebookId!;
+    const p1Id = useAppStore.getState().activePageId!;
+
+    // Turn page 1 into an unannotated PDF page with template 'blank'
+    useAppStore.setState((s) => ({
+      notebooks: s.notebooks.map((n) =>
+        n.id === nbId
+          ? {
+              ...n,
+              pages: n.pages.map((p) =>
+                p.id === p1Id ? { ...p, template: 'blank', pdfAssetId: 'pdf-a', pdfPageIndex: 1 } : p
+              ),
+            }
+          : n
+      ),
+    }));
+
+    store.autoAppendLastPage();
+    let pages = useAppStore.getState().notebooks[0].pages;
+    expect(pages).toHaveLength(2);
+    // Should fall back to notebook defaultTemplate ('ruled'), NOT 'blank'
+    expect(pages[1].template).toBe('ruled');
+
+    // Add only a tape block on page 2 -> autoAppendLastPage should treat it as non-empty
+    store.addTapeBlock(pages[1].id, {
+      x: 50,
+      y: 50,
+      width: 120,
+      height: 30,
+      color: '#f59e0b',
+      revealed: false,
+    });
+    store.autoAppendLastPage();
+    pages = useAppStore.getState().notebooks[0].pages;
+    expect(pages).toHaveLength(3);
+  });
+
+  it('no-op mutators and missing pageId in pasteClipboard/moveSelection do not push duplicate undo snapshots', () => {
+    const store = useAppStore.getState();
+    store.createNotebook({
+      title: 'No-Op History Test',
+      folderId: null,
+      coverColor: '#2563eb',
+      template: 'ruled',
+      pageSize: 'a4',
+      lineSpacing: 32,
+    });
+    const nbId = useAppStore.getState().activeNotebookId!;
+    const pageId = useAppStore.getState().activePageId!;
+
+    const historyLen = () => useAppStore.getState().historyByNotebook[nbId]?.past.length ?? 0;
+
+    // No-op template, spacing, deletePage (missing), addSpaceAt (zero delta / empty page)
+    store.setPageTemplate(pageId, 'ruled');
+    store.setPageLineSpacing(pageId, 32);
+    store.deletePage('non-existent-page');
+    store.addSpaceAt(pageId, 100, 0);
+    store.addSpaceAt(pageId, 100, 120); // no items to move
+    expect(historyLen()).toBe(0);
+
+    // Missing pageId in moveSelection & pasteClipboard should not push history or mutate selection bbox
+    const ghostBBox = { minX: 10, minY: 10, maxX: 50, maxY: 50 };
+    store.setSelection({
+      pageId: 'missing-page',
+      strokeIds: ['s-x'],
+      textIds: [],
+      imageIds: [],
+      bbox: ghostBBox,
+    });
+    store.moveSelection(25, 25);
+    expect(historyLen()).toBe(0);
+    expect(useAppStore.getState().selection?.bbox).toEqual(ghostBBox);
+
+    useAppStore.setState({
+      clipboard: {
+        strokes: [makeStroke('clip-s')],
+        textBlocks: [],
+        imageBlocks: [],
+        copiedAt: Date.now(),
+        markerSynced: false,
+      },
+    });
+    store.pasteClipboard('missing-page');
+    expect(historyLen()).toBe(0);
+  });
+
+  it('undo and redo keep activePageId valid when undoing addPage or redoing deletePage', () => {
+    const store = useAppStore.getState();
+    store.createNotebook({
+      title: 'Undo Page Valid Test',
+      folderId: null,
+      coverColor: '#2563eb',
+      template: 'ruled',
+      pageSize: 'a4',
+    });
+    const page1Id = useAppStore.getState().activePageId!;
+    const page2Id = store.addPage()!;
+    expect(useAppStore.getState().activePageId).toBe(page2Id);
+
+    // Undo addPage -> activePageId must fall back to page1Id (not dangling page2Id)
+    store.undo();
+    expect(useAppStore.getState().notebooks[0].pages.map((p) => p.id)).toEqual([page1Id]);
+    expect(useAppStore.getState().activePageId).toBe(page1Id);
+
+    // Redo restores page2, delete page2, undo delete, select page2, redo delete -> activePageId must be valid
+    store.redo();
+    store.deletePage(page2Id);
+    store.undo();
+    store.setActivePage(page2Id);
+    store.redo();
+    expect(useAppStore.getState().notebooks[0].pages.map((p) => p.id)).toEqual([page1Id]);
+    expect(useAppStore.getState().activePageId).toBe(page1Id);
+  });
+
+  it('init syncs lastPenTool when restoring a pen tool and passes loadLocalTombstones to local server import', async () => {
+    const lsMap = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => lsMap.get(k) ?? null,
+      setItem: (k: string, v: string) => lsMap.set(k, v),
+      removeItem: (k: string) => lsMap.delete(k),
+      clear: () => lsMap.clear(),
+    });
+    recordNotebookTombstone('nb-deleted-locally', 9999);
+
+    const localSync = await import('../../storage/localSync');
+    vi.mocked(localSync.getLocalServerSyncStatus).mockResolvedValueOnce({
+      available: true,
+      syncDir: '/tmp/sync',
+    });
+    vi.mocked(importNotebooksViaLocalServer).mockResolvedValueOnce([]);
+
+    memStore.meta.set('activeTool', 'fountain');
+    useAppStore.setState({ initialized: false, lastPenTool: 'ballpoint' });
+
+    await useAppStore.getState().init();
+
+    expect(useAppStore.getState().activeTool).toBe('fountain');
+    expect(useAppStore.getState().lastPenTool).toBe('fountain');
+    useAppStore.getState().togglePenEraser();
+    expect(useAppStore.getState().activeTool).toBe('eraser');
+    useAppStore.getState().togglePenEraser();
+    expect(useAppStore.getState().activeTool).toBe('fountain');
+
+    expect(importNotebooksViaLocalServer).toHaveBeenCalledWith(
+      expect.any(Map),
+      expect.objectContaining({ 'nb-deleted-locally': 9999 })
+    );
+  });
+
+  it('applyCollabNotebookUpdate prunes deleted selection items and recomputes bbox for moved items', () => {
+    const store = useAppStore.getState();
+    store.createNotebook({
+      title: 'Collab Selection Test',
+      folderId: null,
+      coverColor: '#2563eb',
+      template: 'blank',
+      pageSize: 'a4',
+    });
+    const nbId = useAppStore.getState().activeNotebookId!;
+    const pageId = useAppStore.getState().activePageId!;
+    const s1 = makeStroke('s1', 20, 20, 60, 20);
+    const s2 = makeStroke('s2', 100, 100, 140, 100);
+    store.addStrokes(pageId, [s1, s2]);
+    store.setSelection({
+      pageId,
+      strokeIds: ['s1', 's2'],
+      textIds: [],
+      imageIds: [],
+      bbox: computeUnionBBox(useAppStore.getState().notebooks[0].pages[0], ['s1', 's2'], [], []),
+    });
+
+    // Remote peer deletes s1 and moves s2 to (300, 300)
+    const movedS2 = makeStroke('s2', 300, 300, 360, 300);
+    const remotePages = [
+      {
+        ...structuredClone(useAppStore.getState().notebooks[0].pages[0]),
+        strokes: [movedS2],
+      },
+    ];
+    store.applyCollabNotebookUpdate(nbId, remotePages);
+
+    expect(useAppStore.getState().selection).toEqual({
+      pageId,
+      strokeIds: ['s2'],
+      textIds: [],
+      imageIds: [],
+      bbox: movedS2.bbox,
+    });
+
+    // Remote peer deletes s2 as well -> selection becomes null
+    store.applyCollabNotebookUpdate(nbId, [
+      { ...remotePages[0], strokes: [] },
+    ]);
+    expect(useAppStore.getState().selection).toBeNull();
+  });
+
+  it('connectLocalSyncFolder passes local tombstones, clears history/selection, fixes activePageId, and syncs all notebooks', async () => {
+    const lsMap = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => lsMap.get(k) ?? null,
+      setItem: (k: string, v: string) => lsMap.set(k, v),
+      removeItem: (k: string) => lsMap.delete(k),
+      clear: () => lsMap.clear(),
+    });
+    recordNotebookTombstone('nb-tombstoned', 5000);
+
+    const store = useAppStore.getState();
+    store.createNotebook({
+      title: 'Local Active',
+      folderId: null,
+      coverColor: '#2563eb',
+      template: 'blank',
+      pageSize: 'a4',
+    });
+    const nb1Id = useAppStore.getState().activeNotebookId!;
+    const p1Id = useAppStore.getState().activePageId!;
+    store.addStroke(p1Id, makeStroke('old-s'));
+    store.setSelection({
+      pageId: p1Id,
+      strokeIds: ['old-s'],
+      textIds: [],
+      imageIds: [],
+      bbox: { minX: 0, minY: 0, maxX: 10, maxY: 10 },
+    });
+
+    store.createNotebook({
+      title: 'Local Second',
+      folderId: null,
+      coverColor: '#16a34a',
+      template: 'blank',
+      pageSize: 'a4',
+    });
+    store.selectNotebook(nb1Id, p1Id);
+    store.setSelection({
+      pageId: p1Id,
+      strokeIds: ['old-s'],
+      textIds: [],
+      imageIds: [],
+      bbox: { minX: 0, minY: 0, maxX: 10, maxY: 10 },
+    });
+
+    const overwrittenNb1: Notebook = {
+      ...structuredClone(useAppStore.getState().notebooks.find((n) => n.id === nb1Id)!),
+      title: 'Local Active (Updated From Disk)',
+      updatedAt: Date.now() + 99_000,
+      pages: [
+        {
+          id: 'disk-page-new',
+          width: 794,
+          height: 1123,
+          template: 'blank',
+          lineSpacing: 28,
+          strokes: [],
+          textBlocks: [],
+          imageBlocks: [],
+        },
+      ],
+    };
+
+    // Test File System Access API branch
+    vi.mocked(isDirectoryPickerSupported).mockReturnValueOnce(true);
+    const fakeDir = {} as FileSystemDirectoryHandle;
+    vi.mocked(pickSyncFolder).mockResolvedValueOnce(fakeDir);
+    vi.mocked(importNotebooksFromFolder).mockResolvedValueOnce([overwrittenNb1]);
+    vi.mocked(syncNotebookToFolder).mockResolvedValue(undefined);
+
+    await store.connectLocalSyncFolder();
+
+    expect(importNotebooksFromFolder).toHaveBeenCalledWith(
+      fakeDir,
+      expect.any(Map),
+      expect.objectContaining({ 'nb-tombstoned': 5000 })
+    );
+    expect(useAppStore.getState().historyByNotebook[nb1Id]).toBeUndefined();
+    expect(useAppStore.getState().selection).toBeNull();
+    expect(useAppStore.getState().activePageId).toBe('disk-page-new');
+    expect(useAppStore.getState().notebooks[0].id).toBe(nb1Id); // sorted by updatedAt desc
+    expect(syncNotebookToFolder).toHaveBeenCalledTimes(2); // synced ALL notebooks, not just active
+
+    // Test local-server branch passes tombstones
+    useAppStore.setState({ localServerSyncAvailable: true });
+    vi.mocked(pickFolderViaLocalServer).mockResolvedValueOnce({
+      ok: true,
+      syncDir: '/sync/dir',
+    });
+    vi.mocked(importNotebooksViaLocalServer).mockResolvedValueOnce([]);
+    vi.mocked(syncNotebookViaLocalServer).mockResolvedValue(undefined);
+
+    await store.connectLocalSyncFolder();
+    expect(importNotebooksViaLocalServer).toHaveBeenCalledWith(
+      expect.any(Map),
+      expect.objectContaining({ 'nb-tombstoned': 5000 })
+    );
+  });
+
+  it('saveScheduler catches IndexedDB save errors and tracks concurrent folder sync status accurately', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const store = useAppStore.getState();
+      store.createNotebook({
+        title: 'Save Error NB',
+        folderId: null,
+        coverColor: '#2563eb',
+        template: 'blank',
+        pageSize: 'a4',
+      });
+      const nb1 = useAppStore.getState().notebooks[0];
+
+      // 1. IndexedDB saveNotebook failure sets syncStatus: 'error' without unhandled rejection
+      vi.mocked(saveNotebook).mockRejectedValueOnce(new Error('QuotaExceededError'));
+      scheduleNotebookSave(nb1, useAppStore.getState, useAppStore.setState);
+      await vi.advanceTimersByTimeAsync(1600);
+      expect(useAppStore.getState().syncStatus).toBe('error');
+
+      // 2. flushPendingNotebookSaves also catches IndexedDB failure cleanly
+      useAppStore.setState({ syncStatus: 'idle' });
+      vi.mocked(saveNotebook).mockRejectedValueOnce(new Error('IDB closed'));
+      scheduleNotebookSave(nb1, useAppStore.getState, useAppStore.setState);
+      flushPendingNotebookSaves({ includeFolderSync: false });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(useAppStore.getState().syncStatus).toBe('error');
+
+      // 3. Concurrent folder syncs across two notebooks preserve 'syncing' until both complete, and keep 'error' if one fails
+      store.createNotebook({
+        title: 'Second Sync NB',
+        folderId: null,
+        coverColor: '#16a34a',
+        template: 'blank',
+        pageSize: 'a4',
+      });
+      const nb2 = useAppStore.getState().notebooks[0];
+      useAppStore.setState({ syncDirPath: '/tmp/sync', syncStatus: 'idle' });
+
+      let rejectFirst!: (err: Error) => void;
+      let resolveSecond!: () => void;
+      vi.mocked(syncNotebookViaLocalServer)
+        .mockImplementationOnce(
+          () =>
+            new Promise<void>((_res, rej) => {
+              rejectFirst = rej;
+            })
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise<void>((res) => {
+              resolveSecond = res;
+            })
+        );
+
+      scheduleNotebookSave(nb1, useAppStore.getState, useAppStore.setState);
+      scheduleNotebookSave(nb2, useAppStore.getState, useAppStore.setState);
+      flushPendingNotebookSaves({ includeFolderSync: true });
+
+      expect(useAppStore.getState().syncStatus).toBe('syncing');
+      rejectFirst(new Error('disk full'));
+      await Promise.resolve();
+      await Promise.resolve();
+      // Still syncing because nb2 is in-flight
+      expect(useAppStore.getState().syncStatus).toBe('syncing');
+
+      resolveSecond();
+      await Promise.resolve();
+      await Promise.resolve();
+      // Both finished, one errored -> final status must be 'error', NOT overwritten with 'synced'
+      expect(useAppStore.getState().syncStatus).toBe('error');
+
+      // 4. Cancelling pending save prevents writing deleted notebook to folder sync
+      vi.mocked(syncNotebookViaLocalServer).mockClear();
+      scheduleNotebookSave(nb1, useAppStore.getState, useAppStore.setState);
+      cancelPendingNotebookSave(nb1.id);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(syncNotebookViaLocalServer).not.toHaveBeenCalled();
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+
+  it('appendPdfToCurrentNotebook handles mid-import notebook switch and deletion safely', async () => {
+    const store = useAppStore.getState();
+    store.createNotebook({
+      title: 'PDF Target',
+      folderId: null,
+      coverColor: '#2563eb',
+      template: 'blank',
+      pageSize: 'a4',
+    });
+    const nb1Id = useAppStore.getState().activeNotebookId!;
+
+    store.createNotebook({
+      title: 'Other NB',
+      folderId: null,
+      coverColor: '#16a34a',
+      template: 'blank',
+      pageSize: 'a4',
+    });
+    const nb2Id = useAppStore.getState().activeNotebookId!;
+    const nb2PageId = useAppStore.getState().activePageId!;
+
+    // Switch back to nb1, start PDF append, then switch to nb2 while import is in flight
+    store.selectNotebook(nb1Id);
+    let resolvePdf1!: (v: { assetId: string; title: string; pages: Notebook['pages'] }) => void;
+    const pdf1Promise = new Promise<{ assetId: string; title: string; pages: Notebook['pages'] }>((res) => {
+      resolvePdf1 = res;
+    });
+    vi.mocked(importPdfFile).mockReturnValueOnce(pdf1Promise);
+    const pdfFile = new File(['%PDF'], 'lecture.pdf', { type: 'application/pdf' });
+    const pending1 = store.appendPdfToCurrentNotebook(pdfFile);
+    store.selectNotebook(nb2Id);
+
+    resolvePdf1({
+      assetId: 'pdf-asset-1',
+      title: 'lecture',
+      pages: [
+        {
+          id: 'pdf-page-1',
+          width: 794,
+          height: 1123,
+          template: 'blank',
+          lineSpacing: 28,
+          pdfAssetId: 'pdf-asset-1',
+          pdfPageIndex: 1,
+          strokes: [],
+          textBlocks: [],
+          imageBlocks: [],
+        },
+      ],
+    });
+    await pending1;
+
+    // Appended to nb1 (original target), NOT nb2; nb2 activePageId untouched
+    expect(
+      useAppStore.getState().notebooks.find((n) => n.id === nb1Id)?.pages.map((p) => p.id)
+    ).toContain('pdf-page-1');
+    expect(useAppStore.getState().notebooks.find((n) => n.id === nb2Id)?.pages).toHaveLength(1);
+    expect(useAppStore.getState().activeNotebookId).toBe(nb2Id);
+    expect(useAppStore.getState().activePageId).toBe(nb2PageId);
+
+    // Now delete target notebook while import is in flight -> must abort without corrupting activePageId or showing success toast
+    store.selectNotebook(nb1Id);
+    let resolvePdf2!: (v: { assetId: string; title: string; pages: Notebook['pages'] }) => void;
+    const pdf2Promise = new Promise<{ assetId: string; title: string; pages: Notebook['pages'] }>((res) => {
+      resolvePdf2 = res;
+    });
+    vi.mocked(importPdfFile).mockReturnValueOnce(pdf2Promise);
+    const pending2 = store.appendPdfToCurrentNotebook(pdfFile);
+    store.deleteNotebook(nb1Id);
+    useAppStore.getState().dismissToast();
+
+    resolvePdf2({
+      assetId: 'pdf-asset-2',
+      title: 'lecture2',
+      pages: [
+        {
+          id: 'pdf-page-orphan',
+          width: 794,
+          height: 1123,
+          template: 'blank',
+          lineSpacing: 28,
+          pdfAssetId: 'pdf-asset-2',
+          pdfPageIndex: 1,
+          strokes: [],
+          textBlocks: [],
+          imageBlocks: [],
+        },
+      ],
+    });
+    await pending2;
+
+    expect(useAppStore.getState().activeNotebookId).toBe(nb2Id);
+    expect(useAppStore.getState().activePageId).toBe(nb2PageId);
+    expect(useAppStore.getState().notebooks.find((n) => n.id === nb2Id)?.pages).toHaveLength(1);
+    expect(useAppStore.getState().toast).toBeNull();
+  });
+
+  it('importExternalPath (.ink) adds imported notebook to openTabIds', async () => {
+    const inkNb: Notebook = {
+      id: 'nb-ink-tauri-1',
+      title: 'Journal Note',
+      folderId: null,
+      tags: [],
+      coverColor: '#2563eb',
+      defaultTemplate: 'blank',
+      defaultPageSize: 'a4',
+      starred: false,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      pages: [
+        {
+          id: 'ink-p1',
+          width: 794,
+          height: 1123,
+          template: 'blank',
+          lineSpacing: 28,
+          strokes: [],
+          textBlocks: [],
+          imageBlocks: [],
+        },
+      ],
+    };
+    vi.mocked(importMsJournalInkFromTauriPath).mockResolvedValueOnce({
+      notebook: inkNb,
+      omittedRasters: 0,
+    });
+
+    await useAppStore.getState().importExternalPath('C:/notes/sample.ink');
+    const state = useAppStore.getState();
+    expect(state.activeNotebookId).toBe(inkNb.id);
+    expect(state.openTabIds).toContain(inkNb.id);
+  });
+
+  it('addImageFromFile handles notebook switch and page deletion during async compression safely', async () => {
+    const store = useAppStore.getState();
+    store.createNotebook({
+      title: 'Image Target',
+      folderId: null,
+      coverColor: '#2563eb',
+      template: 'blank',
+      pageSize: 'a4',
+    });
+    const nb1Id = useAppStore.getState().activeNotebookId!;
+    const nb1PageId = useAppStore.getState().activePageId!;
+
+    store.createNotebook({
+      title: 'Image Other',
+      folderId: null,
+      coverColor: '#16a34a',
+      template: 'blank',
+      pageSize: 'a4',
+    });
+    const nb2Id = useAppStore.getState().activeNotebookId!;
+
+    store.selectNotebook(nb1Id, nb1PageId);
+
+    // 1. Switch to nb2 while compressing image -> inserts into nb1 without clobbering nb2 selection
+    let resolveImg1!: (v: {
+      blob: Blob;
+      mimeType: string;
+      compressed: boolean;
+      width: number;
+      height: number;
+    }) => void;
+    vi.mocked(compressImageBlobToWebp).mockImplementationOnce(
+      () =>
+        new Promise((res) => {
+          resolveImg1 = res;
+        })
+    );
+    const file = new File([new Uint8Array([1, 2, 3])], 'pic.png', { type: 'image/png' });
+    const p1 = store.addImageFromFile(nb1PageId, file, 40, 50);
+    store.selectNotebook(nb2Id);
+
+    resolveImg1({
+      blob: file,
+      mimeType: 'image/png',
+      compressed: false,
+      width: 200,
+      height: 100,
+    });
+    await p1;
+
+    expect(
+      useAppStore.getState().notebooks.find((n) => n.id === nb1Id)?.pages[0].imageBlocks
+    ).toHaveLength(1);
+    expect(
+      useAppStore.getState().notebooks.find((n) => n.id === nb2Id)?.pages[0].imageBlocks
+    ).toHaveLength(0);
+    expect(useAppStore.getState().selection).toBeNull();
+
+    // 2. Delete target page while compressing -> aborts cleanly with no history push, selection, or toast
+    store.selectNotebook(nb1Id, nb1PageId);
+    const extraPageId = store.addPage()!;
+    let resolveImg2!: (v: {
+      blob: Blob;
+      mimeType: string;
+      compressed: boolean;
+      width: number;
+      height: number;
+    }) => void;
+    vi.mocked(compressImageBlobToWebp).mockImplementationOnce(
+      () =>
+        new Promise((res) => {
+          resolveImg2 = res;
+        })
+    );
+    const p2 = store.addImageFromFile(extraPageId, file, 40, 50);
+    store.deletePage(extraPageId);
+    const histBefore = useAppStore.getState().historyByNotebook[nb1Id]?.past.length ?? 0;
+    useAppStore.getState().dismissToast();
+
+    resolveImg2({
+      blob: file,
+      mimeType: 'image/png',
+      compressed: false,
+      width: 200,
+      height: 100,
+    });
+    await p2;
+
+    expect(useAppStore.getState().historyByNotebook[nb1Id]?.past.length ?? 0).toBe(histBefore);
+    expect(useAppStore.getState().selection).toBeNull();
+    expect(useAppStore.getState().toast).toBeNull();
   });
 });

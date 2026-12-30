@@ -1,8 +1,15 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import DOMPurify from 'dompurify';
 import { zipSync } from 'fflate';
+import { PDFDocument } from 'pdf-lib';
 import { buildConflictCopy, notebookBaseName, notebookToObsidianMarkdown } from '../../storage/localSync';
-import { buildPageSvgString } from '../export';
+import {
+  buildNotebookPdfBytes,
+  buildPageSvgString,
+  computeSafeExportCanvasScale,
+  parseCssColorRgba,
+} from '../export';
+import { getFolderPathSegments } from '../folders';
 import { exportNotebookToExcalidrawJson, importExcalidrawJson } from '../formats/excalidraw';
 import { importGoodNotesBuffer } from '../formats/goodnotes';
 import { importInkMLString } from '../formats/inkml';
@@ -12,7 +19,9 @@ import { importObsidianCanvasJson } from '../formats/obsidianCanvas';
 import { importSvgString } from '../formats/svgImport';
 import { importXoppBuffer } from '../formats/xournalpp';
 import { isScratchOutGesture } from '../gestures';
+import { computePageContentBounds } from '../infiniteCanvas';
 import { renderMarkdownWithMath } from '../markdownMath';
+import { runOfflineMathOcr, terminateOfflineMathWorker } from '../offlineMathOcr';
 import { recognizeShape } from '../shapeRecognition';
 import { adaptInkColor } from '../smartColor';
 import {
@@ -25,6 +34,10 @@ import {
 import type { Notebook, Stroke, StrokePoint } from '../../types/note';
 
 describe('Security & Malformed Inputs / Edge Cases', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it('renderMarkdownWithMath preserves inline and display KaTeX math cleanly', () => {
     const html = renderMarkdownWithMath('Inline $a_1 + b_1$ và display:\n$$\n\\int_0^1 x^2 dx\n$$');
     expect(html).toContain('katex');
@@ -33,20 +46,55 @@ describe('Security & Malformed Inputs / Edge Cases', () => {
     expect(html).toContain('b');
   });
 
-  it('DOMPurify detection in Node vs Browser DOM runtime', () => {
-    // Documents whether DOMPurify.sanitize is active in current Node test runner
-    const hasDomSanitize = typeof (DOMPurify as unknown as { sanitize?: unknown })?.sanitize === 'function';
-    if (hasDomSanitize) {
-      const sanitized = renderMarkdownWithMath(
-        '<script>alert(1)</script><img src=x onerror=alert(2)> [x](javascript:alert(3)) $x_0$'
-      );
+  it('renderMarkdownWithMath invokes DOMPurify.sanitize with strict profiles and fails closed in browser runtimes without sanitizer', () => {
+    const xssPayload =
+      '<script>alert(1)</script><img src=x onerror=alert(2)>\n\n[x](javascript:alert(3)) $x_0$';
+
+    // 1. Fail-closed guard: when window is present but DOMPurify.sanitize is missing, return escaped plain text
+    vi.stubGlobal('window', {});
+    const failedClosed = renderMarkdownWithMath(xssPayload);
+    expect(failedClosed).not.toContain('<script');
+    expect(failedClosed).not.toContain('<img');
+    expect(failedClosed).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+    vi.unstubAllGlobals();
+
+    // 2. Active DOMPurify.sanitize path: verify renderMarkdownWithMath delegates post-KaTeX HTML
+    //    to DOMPurify.sanitize with the exact MathML/SVG/HTML security profile
+    const purifyObj = DOMPurify as unknown as {
+      sanitize?: (dirty: string, cfg?: Record<string, unknown>) => string;
+    };
+    const origSanitize = purifyObj.sanitize;
+    const sanitizeSpy = vi.fn((dirty: string) =>
+      dirty
+        .replace(/<script[\s\S]*?<\/script>/gi, '')
+        .replace(/\son\w+\s*=\s*[^\s>]+/gi, '')
+        .replace(/href\s*=\s*"javascript:[^"]*"/gi, '')
+    );
+    purifyObj.sanitize = sanitizeSpy;
+    try {
+      const sanitized = renderMarkdownWithMath(xssPayload);
+      expect(sanitizeSpy).toHaveBeenCalledTimes(1);
+      const [dirtyArg, cfgArg] = sanitizeSpy.mock.calls[0] as unknown as [
+        string,
+        Record<string, unknown>,
+      ];
+      expect(dirtyArg).toContain('katex');
+      expect(dirtyArg).toContain('href="javascript:alert(3)"');
+      expect(cfgArg).toEqual({
+        USE_PROFILES: { html: true, mathMl: true, svg: true },
+        ADD_TAGS: ['semantics', 'annotation'],
+        ADD_ATTR: ['encoding', 'aria-hidden', 'xmlns'],
+      });
       expect(sanitized).not.toContain('<script');
       expect(sanitized).not.toContain('onerror');
       expect(sanitized).not.toContain('javascript:');
       expect(sanitized).toContain('katex');
-    } else {
-      // Pure Node Vitest lacks window/DOM so DOMPurify default export is factory function
-      expect(typeof DOMPurify).toBe('function');
+    } finally {
+      if (origSanitize === undefined) {
+        delete purifyObj.sanitize;
+      } else {
+        purifyObj.sanitize = origSanitize;
+      }
     }
   });
 
@@ -104,17 +152,21 @@ describe('Security & Malformed Inputs / Edge Cases', () => {
     expect(isScratchOutGesture([singlePt], [onePointStroke])).toEqual({ triggered: false, erasedIds: [] });
   });
 
-  it('renderMarkdownWithMath does not parse $ inside fenced or inline code as KaTeX', () => {
-    const md = 'Inline `echo $HOME and $USER` và block:\n```bash\necho $A + $B\n```\nToán thật: $x^2$';
+  it('renderMarkdownWithMath does not parse $ inside fenced or inline code as KaTeX (including CRLF)', () => {
+    const md =
+      'Inline `echo $HOME and $USER` và block:\r\n```bash\r\necho $A + $B\r\n```\r\nToán thật: $x^2$';
     const html = renderMarkdownWithMath(md);
     expect(html).toContain('echo $HOME and $USER');
     expect(html).toContain('echo $A + $B');
+    expect(html).not.toMatch(/<code>[\s\S]*katex[\s\S]*<\/code>/);
     expect(html).toContain('katex');
   });
 
-  it('adaptInkColor rejects invalid 3-char hex instead of producing NaN', () => {
+  it('adaptInkColor rejects invalid and partially non-hex strings instead of parsing garbage', () => {
     expect(adaptInkColor('#ggg', true)).toBe('#ggg');
     expect(adaptInkColor('#xyz', false)).toBe('#xyz');
+    expect(adaptInkColor('#1z2z3z', true)).toBe('#1z2z3z');
+    expect(adaptInkColor('#1g2', true)).toBe('#1g2');
   });
 
   it('hitTestStroke and computeShapeBBox respect ellipse rotation', () => {
@@ -290,6 +342,7 @@ describe('Security & Malformed Inputs / Edge Cases', () => {
       coverColor: '#2563eb',
       defaultTemplate: 'ruled',
       defaultPageSize: 'a4',
+      starred: false,
       createdAt: 1,
       updatedAt: 2,
       pages: [],
@@ -482,5 +535,272 @@ describe('Security & Malformed Inputs / Edge Cases', () => {
     expect(() =>
       importGoodNotesBuffer(zipBytes, 'bomb.goodnotes', { maxLz4Bytes: 1000 })
     ).toThrow(/giới hạn giải nén LZ4/i);
+  });
+
+  it('parseCssColorRgba and PDF export preserve rgba() alpha, rotated ellipses, and clamped infinite-canvas scale', async () => {
+    expect(parseCssColorRgba('rgba(24, 24, 27, 0.085)')).toEqual([
+      24 / 255,
+      24 / 255,
+      27 / 255,
+      0.085,
+    ]);
+    expect(parseCssColorRgba('#ff008080')).toEqual([1, 0, 128 / 255, 128 / 255]);
+    expect(parseCssColorRgba('transparent')).toEqual([0, 0, 0, 0]);
+
+    // Infinite canvas max dimensions (8000x12000) must clamp scale so backing store stays <= 64M px
+    const safeScale = computeSafeExportCanvasScale(8000, 12000, 2);
+    expect(Math.round(8000 * safeScale)).toBeLessThanOrEqual(8192);
+    expect(Math.round(12000 * safeScale)).toBeLessThanOrEqual(8192);
+    expect(Math.round(8000 * safeScale) * Math.round(12000 * safeScale)).toBeLessThanOrEqual(
+      64_000_000
+    );
+
+    const nb: Notebook = {
+      id: 'nb-rgba-pdf',
+      title: 'RGBA Templates',
+      folderId: null,
+      tags: [],
+      coverColor: '#2563eb',
+      defaultTemplate: 'isometric',
+      defaultPageSize: 'a4',
+      starred: false,
+      createdAt: 1,
+      updatedAt: 1,
+      pages: [
+        {
+          id: 'p-iso',
+          width: 400,
+          height: 400,
+          template: 'isometric',
+          lineSpacing: 32,
+          strokes: [
+            {
+              id: 's-rot-ellipse',
+              tool: 'ballpoint',
+              color: '#2563eb',
+              size: 4,
+              opacity: 1,
+              points: [],
+              shape: {
+                kind: 'ellipse',
+                points: [],
+                cx: 200,
+                cy: 200,
+                rx: 80,
+                ry: 25,
+                rotation: Math.PI / 4,
+                fillOpacity: 0.25,
+              },
+              bbox: computeShapeBBox({
+                kind: 'ellipse',
+                points: [],
+                cx: 200,
+                cy: 200,
+                rx: 80,
+                ry: 25,
+                rotation: Math.PI / 4,
+              }),
+            },
+          ],
+          textBlocks: [
+            {
+              id: 'tb-rgba',
+              x: 20,
+              y: 20,
+              width: 120,
+              height: 50,
+              content: 'Alpha box',
+              fontSize: 14,
+              color: '#18181b',
+              bgColor: 'rgba(253, 224, 71, 0.35)',
+            },
+          ],
+          imageBlocks: [],
+        },
+      ],
+    };
+
+    const bytes = await buildNotebookPdfBytes(nb, 'dark');
+    const loaded = await PDFDocument.load(bytes);
+    expect(loaded.getPageCount()).toBe(1);
+    // Graphics state alpha objects (/ca, /CA) must be emitted for rgba() template lines & bgColor
+    const allObjs = loaded.context.enumerateIndirectObjects().map(([, obj]) => obj.toString());
+    expect(allObjs.some((s) => s.includes('/CA 0.08') || s.includes('/ca 0.35'))).toBe(true);
+  });
+
+  it('buildPageSvgString matches highlighter shape widths, circle ry fallback, and uses valid SVG clipPath for isometric', async () => {
+    const svg = await buildPageSvgString(
+      {
+        id: 'p-svg-fixes',
+        width: 400,
+        height: 400,
+        template: 'isometric',
+        lineSpacing: 32,
+        strokes: [
+          {
+            id: 's-hl-line',
+            tool: 'highlighter',
+            color: '#fde047',
+            size: 10,
+            opacity: 0.4,
+            points: [],
+            shape: {
+              kind: 'line',
+              points: [
+                { x: 10, y: 20 },
+                { x: 150, y: 20 },
+              ],
+            },
+            bbox: { minX: 10, minY: 10, maxX: 150, maxY: 30 },
+          },
+          {
+            id: 's-circle-no-ry',
+            tool: 'ballpoint',
+            color: '#18181b',
+            size: 3,
+            opacity: 1,
+            points: [],
+            shape: { kind: 'circle', points: [], cx: 100, cy: 100, rx: 45 },
+            bbox: { minX: 55, minY: 55, maxX: 145, maxY: 145 },
+          },
+        ],
+        textBlocks: [],
+        imageBlocks: [],
+      },
+      'light',
+      { includePdfBg: false, includeImages: false }
+    );
+    expect(svg).toContain('clip-path="url(#iso-clip)"');
+    expect(svg).not.toContain('clip-path="inset(0)"');
+    expect(svg).toContain('stroke-width="26"');
+    expect(svg).toContain('rx="45" ry="45"');
+  });
+
+  it('recognizeShape rejects bent monotonic lines as arrows and strokeRenderer handles eccentric ellipses, highlighter arrows, and 2-point stroke splits', () => {
+    // Slightly bent monotonic line without any backward hook must NOT become an arrow
+    const bentLine: StrokePoint[] = Array.from({ length: 12 }, (_, i) => ({
+      x: 20 + i * 20,
+      y: 100 + (i >= 8 ? (i - 7) * 8 : 0),
+      pressure: 0.5,
+      tiltX: 0,
+      tiltY: 0,
+      t: i * 10,
+    }));
+    expect(recognizeShape(bentLine)?.kind).not.toBe('arrow');
+
+    // Eccentric ellipse (rx=200, ry=10): hit on flat side 5px above top edge with radius=8 must hit
+    const flatEllipse: Stroke = {
+      id: 'flat-e',
+      tool: 'ballpoint',
+      color: '#18181b',
+      size: 2,
+      opacity: 1,
+      points: [],
+      shape: { kind: 'ellipse', points: [], cx: 300, cy: 200, rx: 200, ry: 10 },
+      bbox: computeShapeBBox({ kind: 'ellipse', points: [], cx: 300, cy: 200, rx: 200, ry: 10 }, 4),
+    };
+    expect(hitTestStroke(flatEllipse, 300, 185, 8)).toBe(true);
+    expect(hitTestStroke(flatEllipse, 300, 170, 8)).toBe(false);
+
+    // 2-point PDF highlight stroke split in the middle should produce 2 surviving strokes
+    const twoPtHighlight: Stroke = {
+      id: 'pdf-hl-2pt',
+      tool: 'highlighter',
+      color: '#fde047',
+      size: 10,
+      opacity: 0.42,
+      points: [
+        { x: 0, y: 100, pressure: 0.5, tiltX: 0, tiltY: 0, t: 1 },
+        { x: 200, y: 100, pressure: 0.5, tiltX: 0, tiltY: 0, t: 2 },
+      ],
+      bbox: computeBBox(
+        [
+          { x: 0, y: 100 },
+          { x: 200, y: 100 },
+        ],
+        16
+      ),
+    };
+    const split = splitStrokeByEraser(twoPtHighlight, [{ x: 100, y: 100 }], 8);
+    expect(split).not.toBeNull();
+    expect(split!.length).toBe(2);
+  });
+
+  it('sanitizeFolderSegment handles truncated trailing dots and Windows reserved names, and computePageContentBounds includes tapeBlocks', () => {
+    const folders = [
+      { id: 'f1', name: 'a'.repeat(59) + '.ext', color: '#000', parentId: null, createdAt: 1 },
+      { id: 'f2', name: 'CON', color: '#000', parentId: 'f1', createdAt: 2 },
+      { id: 'f3', name: 'lpt9.notes', color: '#000', parentId: 'f2', createdAt: 3 },
+    ];
+    const segs = getFolderPathSegments('f3', folders);
+    expect(segs[0].endsWith('.')).toBe(false);
+    expect(segs[1]).toBe('_CON');
+    expect(segs[2]).toBe('_lpt9.notes');
+
+    const bounds = computePageContentBounds({
+      id: 'p-tape',
+      width: 794,
+      height: 1123,
+      template: 'blank',
+      lineSpacing: 28,
+      strokes: [],
+      textBlocks: [],
+      imageBlocks: [],
+      tapeBlocks: [{ id: 't1', x: 50, y: 80, width: 120, height: 30, color: '#fbbf24', revealed: false }],
+    });
+    expect(bounds).toEqual({ minX: 50, minY: 80, maxX: 170, maxY: 110 });
+  });
+
+  it('offlineMathOcr terminates and resets dead worker on error so subsequent calls recover', async () => {
+    const createdWorkers: Array<{
+      terminated: boolean;
+      listeners: Record<string, Array<(ev: unknown) => void>>;
+      postMessage: ReturnType<typeof vi.fn>;
+      terminate: ReturnType<typeof vi.fn>;
+      addEventListener: (type: string, cb: (ev: unknown) => void) => void;
+    }> = [];
+
+    class FakeWorker {
+      terminated = false;
+      listeners: Record<string, Array<(ev: unknown) => void>> = {};
+      postMessage = vi.fn((msg: { id: number }) => {
+        if (createdWorkers.length === 1) {
+          queueMicrotask(() => {
+            for (const cb of this.listeners.error ?? []) {
+              cb({ message: 'WASM OOM' });
+            }
+          });
+        } else {
+          queueMicrotask(() => {
+            for (const cb of this.listeners.message ?? []) {
+              cb({ data: { type: 'result', id: msg.id, text: 'x^2' } });
+            }
+          });
+        }
+      });
+      terminate = vi.fn(() => {
+        this.terminated = true;
+      });
+      addEventListener(type: string, cb: (ev: unknown) => void) {
+        (this.listeners[type] ??= []).push(cb);
+      }
+      constructor() {
+        createdWorkers.push(this);
+      }
+    }
+
+    vi.stubGlobal('Worker', FakeWorker);
+    try {
+      await expect(runOfflineMathOcr('AAAA')).rejects.toThrow(/WASM OOM/);
+      expect(createdWorkers).toHaveLength(1);
+      expect(createdWorkers[0].terminated).toBe(true);
+
+      // Next call must spawn a fresh Worker and resolve cleanly instead of hanging
+      const recovered = await runOfflineMathOcr('BBBB');
+      expect(recovered).toBe('x^2');
+      expect(createdWorkers).toHaveLength(2);
+    } finally {
+      terminateOfflineMathWorker();
+    }
   });
 });

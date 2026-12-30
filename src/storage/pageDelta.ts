@@ -41,8 +41,11 @@ export function computePageContentHash(page: Page): string {
     );
   }
   for (const img of page.imageBlocks) {
+    const clipKey = img.pdfClip
+      ? `${img.pdfClip.pageIndex}:${Math.round(img.pdfClip.sourcePageWidth)}x${Math.round(img.pdfClip.sourcePageHeight)}:${Math.round(img.pdfClip.x * 10)},${Math.round(img.pdfClip.y * 10)},${Math.round(img.pdfClip.width * 10)}x${Math.round(img.pdfClip.height * 10)}`
+      : '';
     feed(
-      `|ib:${img.id}:${img.assetId}:${Math.round(img.x)},${Math.round(img.y)},${Math.round(img.width)},${Math.round(img.height)}:${img.rotation ?? 0}:${img.opacity ?? 1}:${img.locked ? 1 : 0}`
+      `|ib:${img.id}:${img.assetId}:${Math.round(img.x)},${Math.round(img.y)},${Math.round(img.width)},${Math.round(img.height)}:${img.rotation ?? 0}:${img.opacity ?? 1}:${img.locked ? 1 : 0}:${img.smartDarkInvert ? 1 : 0}:${clipKey}`
     );
   }
   if (page.tapeBlocks) {
@@ -54,8 +57,11 @@ export function computePageContentHash(page: Page): string {
   }
   if (page.audioRecordings) {
     for (const rec of page.audioRecordings) {
-      feed(`|ar:${rec.id}:${rec.assetId}:${rec.durationMs}`);
+      feed(`|ar:${rec.id}:${rec.assetId}:${rec.name}:${rec.startedAt}:${rec.durationMs}`);
     }
+  }
+  if (page.ocrText || page.ocrFingerprint) {
+    feed(`|ocr:${page.ocrFingerprint ?? ''}:${page.ocrText ?? ''}`);
   }
 
   const hash = `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
@@ -74,7 +80,7 @@ export function computeNotebookPageHashes(notebook: Notebook): Record<string, st
 export function computeNotebookMetadataHash(notebook: Notebook): string {
   let h1 = 0x811c9dc5;
   let h2 = 0x9e3779b9;
-  const part = `t:${notebook.title}|f:${notebook.folderId ?? ''}|st:${notebook.starred ? 1 : 0}|cc:${notebook.coverColor}|g:${notebook.tags.join(',')}`;
+  const part = `t:${notebook.title}|f:${notebook.folderId ?? ''}|st:${notebook.starred ? 1 : 0}|cc:${notebook.coverColor}|g:${notebook.tags.join(',')}|dt:${notebook.defaultTemplate}|dp:${notebook.defaultPageSize}|dl:${notebook.defaultLineSpacing ?? ''}`;
   h1 = fnv1aUpdate(h1, part);
   h2 = fnv1aUpdate(h2, `${part.length}:${part}`);
   return `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
@@ -233,13 +239,23 @@ export interface ThreeWayMergeResult {
   autoMergedPages: number;
   conflictingPageIds: string[];
   metaConflict: boolean;
+  orderConflict?: boolean;
+}
+
+function stringArraysEqual(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
 }
 
 export function mergeNotebookPagesThreeWay(
   local: Notebook,
   remote: Notebook,
   basePageHashes: Record<string, string>,
-  baseMetaHash?: string
+  baseMetaHash?: string,
+  basePageOrder?: string[]
 ): ThreeWayMergeResult {
   const localMeta = computeNotebookMetadataHash(local);
   const remoteMeta = computeNotebookMetadataHash(remote);
@@ -250,6 +266,9 @@ export function mergeNotebookPagesThreeWay(
     starred: local.starred,
     coverColor: local.coverColor,
     tags: local.tags,
+    defaultTemplate: local.defaultTemplate,
+    defaultPageSize: local.defaultPageSize,
+    defaultLineSpacing: local.defaultLineSpacing,
   };
 
   if (localMeta !== remoteMeta) {
@@ -260,6 +279,9 @@ export function mergeNotebookPagesThreeWay(
         starred: remote.starred,
         coverColor: remote.coverColor,
         tags: remote.tags,
+        defaultTemplate: remote.defaultTemplate,
+        defaultPageSize: remote.defaultPageSize,
+        defaultLineSpacing: remote.defaultLineSpacing,
       };
     } else if (baseMetaHash && remoteMeta === baseMetaHash) {
       // Keep local metadata
@@ -270,15 +292,47 @@ export function mergeNotebookPagesThreeWay(
 
   const localById = new Map(local.pages.map((p) => [p.id, p]));
   const remoteById = new Map(remote.pages.map((p) => [p.id, p]));
+
+  // Compare surviving base page orders to honor single-sided reordering and detect conflicting reorders
+  const effectiveBaseOrder = basePageOrder ?? Object.keys(basePageHashes);
+  const baseIdSet = new Set(effectiveBaseOrder);
+  const localBaseSeq = local.pages.map((p) => p.id).filter((id) => baseIdSet.has(id));
+  const remoteBaseSeq = remote.pages.map((p) => p.id).filter((id) => baseIdSet.has(id));
+  const expectedLocalBaseSeq = effectiveBaseOrder.filter((id) => localById.has(id));
+  const expectedRemoteBaseSeq = effectiveBaseOrder.filter((id) => remoteById.has(id));
+  const localReordered = !stringArraysEqual(localBaseSeq, expectedLocalBaseSeq);
+  const remoteReordered = !stringArraysEqual(remoteBaseSeq, expectedRemoteBaseSeq);
+
+  let orderConflict = false;
+  let preferRemoteOrder = false;
+
+  if (localReordered && remoteReordered) {
+    const localCommonSeq = localBaseSeq.filter((id) => remoteById.has(id));
+    const remoteCommonSeq = remoteBaseSeq.filter((id) => localById.has(id));
+    if (!stringArraysEqual(localCommonSeq, remoteCommonSeq)) {
+      orderConflict = true;
+    }
+  } else if (remoteReordered && !localReordered) {
+    preferRemoteOrder = true;
+  } else if (!localReordered && !remoteReordered) {
+    const localAddedPages = local.pages.some((p) => !baseIdSet.has(p.id));
+    const remoteAddedPages = remote.pages.some((p) => !baseIdSet.has(p.id));
+    if (!localAddedPages && remoteAddedPages) {
+      preferRemoteOrder = true;
+    }
+  }
+
   const orderedIds: string[] = [];
   const seen = new Set<string>();
-  for (const p of local.pages) {
+  const primaryPages = preferRemoteOrder ? remote.pages : local.pages;
+  const secondaryPages = preferRemoteOrder ? local.pages : remote.pages;
+  for (const p of primaryPages) {
     if (!seen.has(p.id)) {
       seen.add(p.id);
       orderedIds.push(p.id);
     }
   }
-  for (const p of remote.pages) {
+  for (const p of secondaryPages) {
     if (!seen.has(p.id)) {
       seen.add(p.id);
       orderedIds.push(p.id);
@@ -319,7 +373,10 @@ export function mergeNotebookPagesThreeWay(
 
   if (mergedPages.length === 0) {
     const fallback = local.pages[0] ?? remote.pages[0];
-    if (fallback) mergedPages.push(fallback);
+    if (fallback) {
+      mergedPages.push(fallback);
+      conflictingPageIds.push(fallback.id);
+    }
   }
 
   const merged: Notebook = {
@@ -331,10 +388,11 @@ export function mergeNotebookPagesThreeWay(
   delete merged.conflictOfNotebookId;
 
   return {
-    canAutoMerge: !metaConflict && conflictingPageIds.length === 0,
+    canAutoMerge: !metaConflict && !orderConflict && conflictingPageIds.length === 0,
     merged,
     autoMergedPages,
     conflictingPageIds,
     metaConflict,
+    orderConflict,
   };
 }

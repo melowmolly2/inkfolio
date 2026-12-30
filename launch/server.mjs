@@ -4,18 +4,53 @@ import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
+function readCliArg(flag) {
+  const idx = process.argv.indexOf(flag);
+  if (idx !== -1 && idx + 1 < process.argv.length) {
+    return process.argv[idx + 1];
+  }
+  const prefix = `${flag}=`;
+  const inline = process.argv.find((arg) => arg.startsWith(prefix));
+  return inline ? inline.slice(prefix.length) : null;
+}
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const DIST_DIR = path.resolve(__dirname, '../dist');
-const SYNC_CONFIG_PATH = path.join(__dirname, 'sync-config.json');
+const DIST_DIR = path.resolve(
+  readCliArg('--dist-dir') || process.env.INKFOLIO_DIST_DIR || path.resolve(__dirname, '../dist')
+);
+const SYNC_CONFIG_PATH = path.resolve(
+  readCliArg('--sync-config') ||
+    process.env.INKFOLIO_SYNC_CONFIG ||
+    path.join(__dirname, 'sync-config.json')
+);
 const HOST = '127.0.0.1';
-const PORT = 41735;
-const APP_URL = `http://${HOST}:${PORT}/app/`;
-const HEALTH_URL = `http://${HOST}:${PORT}/manifest.webmanifest`;
-const ALLOWED_HOSTS = new Set([`${HOST}:${PORT}`, `localhost:${PORT}`]);
-const ALLOWED_ORIGINS = new Set([`http://${HOST}:${PORT}`, `http://localhost:${PORT}`]);
+const rawPortOverride = readCliArg('--port') ?? process.env.INKFOLIO_PORT;
+const parsedPort =
+  rawPortOverride !== undefined && rawPortOverride !== null && rawPortOverride !== ''
+    ? Number(rawPortOverride)
+    : 41735;
+const PORT =
+  Number.isInteger(parsedPort) && parsedPort >= 0 && parsedPort <= 65535 ? parsedPort : 41735;
+let activePort = PORT;
+const ALLOWED_HOSTS = new Set();
+const ALLOWED_ORIGINS = new Set();
 const NO_OPEN = process.argv.includes('--no-open');
 const MAX_JSON_BODY_BYTES = 50 * 1024 * 1024; // 50MB
+
+function updateAllowedBindings(port) {
+  activePort = port;
+  ALLOWED_HOSTS.clear();
+  ALLOWED_HOSTS.add(`${HOST}:${port}`);
+  ALLOWED_HOSTS.add(`localhost:${port}`);
+  ALLOWED_ORIGINS.clear();
+  ALLOWED_ORIGINS.add(`http://${HOST}:${port}`);
+  ALLOWED_ORIGINS.add(`http://localhost:${port}`);
+}
+
+if (PORT > 0) {
+  updateAllowedBindings(PORT);
+}
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -397,8 +432,9 @@ async function handleApiRequest(req, res, urlPath) {
 }
 
 function isServerAlreadyRunning() {
+  const healthUrl = `http://${HOST}:${activePort}/manifest.webmanifest`;
   return new Promise((resolve) => {
-    const req = http.get(HEALTH_URL, { timeout: 800 }, (res) => {
+    const req = http.get(healthUrl, { timeout: 800 }, (res) => {
       res.resume();
       resolve(res.statusCode === 200);
     });
@@ -429,9 +465,10 @@ function findChromiumBrowser() {
 
 function openAppWindow() {
   if (NO_OPEN) return;
+  const appUrl = `http://${HOST}:${activePort}/app/`;
   const browserPath = findChromiumBrowser();
   if (browserPath) {
-    const child = spawn(browserPath, [`--app=${APP_URL}`], {
+    const child = spawn(browserPath, [`--app=${appUrl}`], {
       detached: true,
       stdio: 'ignore',
       windowsHide: true,
@@ -440,7 +477,7 @@ function openAppWindow() {
     return;
   }
 
-  const fallback = spawn('cmd.exe', ['/c', 'start', '', APP_URL], {
+  const fallback = spawn('cmd.exe', ['/c', 'start', '', appUrl], {
     detached: true,
     stdio: 'ignore',
     windowsHide: true,
@@ -465,6 +502,11 @@ function startStaticServer() {
     try {
       relPath = decodeURIComponent(urlPath === '/' ? '/index.html' : urlPath);
     } catch {
+      res.writeHead(400);
+      res.end('Bad Request');
+      return;
+    }
+    if (relPath.includes('\0')) {
       res.writeHead(400);
       res.end('Bad Request');
       return;
@@ -500,20 +542,32 @@ function startStaticServer() {
       }
       const isNoCache =
         ext === '.html' || ext === '.webmanifest' || path.basename(filePath) === 'sw.js';
+      const isHashedAsset = urlPath.startsWith('/assets/');
       res.writeHead(200, {
         'Content-Type': contentType,
-        'Cache-Control': isNoCache ? 'no-cache' : 'public, max-age=31536000',
+        'Cache-Control': isNoCache
+          ? 'no-cache'
+          : isHashedAsset
+            ? 'public, max-age=31536000, immutable'
+            : 'public, max-age=3600, must-revalidate',
       });
       res.end(data);
     });
   });
 
   server.listen(PORT, HOST, () => {
+    const addr = server.address();
+    const listeningPort = typeof addr === 'object' && addr ? addr.port : PORT;
+    updateAllowedBindings(listeningPort);
+    if (NO_OPEN || rawPortOverride !== undefined) {
+      process.stdout.write(`INKFOLIO_LISTENING_PORT=${listeningPort}\n`);
+    }
     openAppWindow();
   });
 }
 
-const alreadyUp = await isServerAlreadyRunning();
+const hasExplicitPort = rawPortOverride !== undefined && rawPortOverride !== null && rawPortOverride !== '';
+const alreadyUp = PORT > 0 && !hasExplicitPort ? await isServerAlreadyRunning() : false;
 if (alreadyUp) {
   openAppWindow();
   process.exit(0);

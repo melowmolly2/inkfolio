@@ -23,6 +23,8 @@ function SearchModalContent() {
   const { t } = useT();
   const { setSearchOpen, notebooks, selectNotebook } = useAppStore();
   const [query, setQuery] = useState('');
+  const [selectedIdx, setSelectedIdx] = useState(0);
+  const [pdfSearching, setPdfSearching] = useState(false);
   const [pdfSearchState, setPdfSearchState] = useState<{ query: string; hits: SearchResult[] }>({
     query: '',
     hits: [],
@@ -71,6 +73,18 @@ function SearchModalContent() {
       }
 
       nb.pages.forEach((page, idx) => {
+        if (page.bookmarkTitle && page.bookmarkTitle.toLowerCase().includes(q)) {
+          list.push({
+            notebookId: nb.id,
+            notebookTitle: nb.title,
+            coverColor: nb.coverColor,
+            pageId: page.id,
+            pageIndex: idx,
+            snippet: page.bookmarkTitle,
+            kind: 'title',
+          });
+        }
+
         for (const tb of page.textBlocks) {
           const lower = tb.content.toLowerCase();
           const hit = lower.indexOf(q);
@@ -122,55 +136,70 @@ function SearchModalContent() {
 
   useEffect(() => {
     const trimmed = query.trim();
-    if (trimmed.length < 2) return;
+    if (trimmed.length < 2) {
+      return;
+    }
 
     let cancelled = false;
     const timer = window.setTimeout(() => {
       void (async () => {
-        const hits: SearchResult[] = [];
-        let pdfMod: typeof import('../engine/pdfImport') | null = null;
-        for (const nb of notebooks) {
-          const pdfAssets = new Set<string>();
-          for (const page of nb.pages) {
-            if (page.pdfAssetId) pdfAssets.add(page.pdfAssetId);
-          }
-          if (pdfAssets.size === 0) continue;
-          if (!pdfMod) {
-            pdfMod = await import('../engine/pdfImport');
-            if (cancelled) return;
-          }
-          for (const assetId of pdfAssets) {
-            if (cancelled) return;
-            const textMap = await pdfMod.extractPdfAllPagesText(assetId);
-            if (cancelled) return;
-            const matches = pdfMod.searchPdfText(textMap, trimmed, 10);
-            for (const m of matches) {
-              const pageIdx = nb.pages.findIndex(
-                (p) => p.pdfAssetId === assetId && p.pdfPageIndex === m.pageIndex
-              );
-              if (pageIdx === -1) continue;
-              hits.push({
-                notebookId: nb.id,
-                notebookTitle: nb.title,
-                coverColor: nb.coverColor,
-                pageId: nb.pages[pageIdx].id,
-                pageIndex: pageIdx,
-                snippet: m.snippet,
-                kind: 'pdf',
-              });
+        setPdfSearching(true);
+        try {
+          const hits: SearchResult[] = [];
+          let pdfMod: typeof import('../engine/pdfImport') | null = null;
+          for (const nb of notebooks) {
+            const pdfAssets = new Set<string>();
+            for (const page of nb.pages) {
+              if (page.pdfAssetId) pdfAssets.add(page.pdfAssetId);
+            }
+            if (pdfAssets.size === 0) continue;
+            if (!pdfMod) {
+              pdfMod = await import('../engine/pdfImport');
+              if (cancelled) return;
+            }
+            for (const assetId of pdfAssets) {
+              if (cancelled) return;
+              let textMap: Map<number, string>;
+              try {
+                textMap = await pdfMod.extractPdfAllPagesText(assetId);
+              } catch {
+                continue;
+              }
+              if (cancelled) return;
+              const matches = pdfMod.searchPdfText(textMap, trimmed, 10);
+              for (const m of matches) {
+                const pageIdx = nb.pages.findIndex(
+                  (p) => p.pdfAssetId === assetId && p.pdfPageIndex === m.pageIndex
+                );
+                if (pageIdx === -1) continue;
+                hits.push({
+                  notebookId: nb.id,
+                  notebookTitle: nb.title,
+                  coverColor: nb.coverColor,
+                  pageId: nb.pages[pageIdx].id,
+                  pageIndex: pageIdx,
+                  snippet: m.snippet,
+                  kind: 'pdf',
+                });
+                if (hits.length >= 20) break;
+              }
               if (hits.length >= 20) break;
             }
             if (hits.length >= 20) break;
           }
-          if (hits.length >= 20) break;
+          if (!cancelled) setPdfSearchState({ query: trimmed, hits });
+        } catch (err) {
+          console.warn('[InkFolio pdf-search]', err);
+        } finally {
+          if (!cancelled) setPdfSearching(false);
         }
-        if (!cancelled) setPdfSearchState({ query: trimmed, hits });
       })();
     }, 180);
 
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
+      setPdfSearching(false);
     };
   }, [notebooks, query]);
 
@@ -180,6 +209,17 @@ function SearchModalContent() {
       trimmed.length >= 2 && pdfSearchState.query === trimmed ? pdfSearchState.hits : [];
     return [...syncResults, ...activePdfResults].slice(0, 40);
   }, [syncResults, query, pdfSearchState]);
+
+  const safeSelectedIdx = results.length === 0 ? 0 : Math.min(selectedIdx, results.length - 1);
+
+  const openResult = (r: SearchResult) => {
+    selectNotebook(r.notebookId, r.pageId);
+    setSearchOpen(false);
+    setTimeout(() => {
+      const el = document.getElementById(`page-${r.pageId}`);
+      el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
+  };
 
   return (
     <div
@@ -195,13 +235,34 @@ function SearchModalContent() {
           <input
             autoFocus
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setSelectedIdx(0);
+            }}
             onKeyDown={(e) => {
-              if (e.key === 'Escape') setSearchOpen(false);
+              if (e.key === 'Escape') {
+                setSearchOpen(false);
+              } else if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                setSelectedIdx((i) => (results.length > 0 ? (i + 1) % results.length : 0));
+              } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                setSelectedIdx((i) =>
+                  results.length > 0 ? (i - 1 + results.length) % results.length : 0
+                );
+              } else if (e.key === 'Enter' && results.length > 0) {
+                e.preventDefault();
+                openResult(results[safeSelectedIdx]);
+              }
             }}
             placeholder={t('search.placeholder')}
             className="w-full bg-transparent text-sm text-zinc-900 outline-none placeholder:text-zinc-400 dark:text-zinc-100"
           />
+          {pdfSearching && (
+            <span className="shrink-0 text-[10px] font-medium text-amber-600 dark:text-amber-400">
+              PDF…
+            </span>
+          )}
           <button
             type="button"
             onClick={() => setSearchOpen(false)}
@@ -211,7 +272,10 @@ function SearchModalContent() {
           </button>
         </div>
 
-        <div className="max-h-96 overflow-y-auto inkfolio-scroll p-2 space-y-1">
+        <div
+          role="listbox"
+          className="max-h-96 overflow-y-auto inkfolio-scroll p-2 space-y-1"
+        >
           {results.length === 0 ? (
             <div className="py-10 text-center text-xs text-zinc-500">
               {t('search.empty')}
@@ -221,15 +285,15 @@ function SearchModalContent() {
               <button
                 key={`${r.notebookId}-${r.pageId}-${r.kind}-${idx}`}
                 type="button"
-                onClick={() => {
-                  selectNotebook(r.notebookId, r.pageId);
-                  setSearchOpen(false);
-                  setTimeout(() => {
-                    const el = document.getElementById(`page-${r.pageId}`);
-                    el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                  }, 60);
-                }}
-                className="w-full flex items-start gap-3 rounded-xl px-3 py-2.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
+                role="option"
+                aria-selected={idx === safeSelectedIdx}
+                onMouseEnter={() => setSelectedIdx(idx)}
+                onClick={() => openResult(r)}
+                className={`w-full flex items-start gap-3 rounded-xl px-3 py-2.5 text-left transition-colors ${
+                  idx === safeSelectedIdx
+                    ? 'bg-zinc-100 dark:bg-zinc-800'
+                    : 'hover:bg-zinc-100 dark:hover:bg-zinc-800'
+                }`}
               >
                 <div
                   className="mt-1 h-6 w-1.5 rounded-full shrink-0"

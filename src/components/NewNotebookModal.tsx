@@ -1,7 +1,16 @@
 import { useState } from 'react';
 import { X } from '@phosphor-icons/react';
 import { buildFolderTreeOptions } from '../engine/folders';
-import { PAPER_TEMPLATES } from '../engine/paperRenderer';
+import {
+  LINE_SPACING_STEP,
+  MAX_LINE_SPACING,
+  MIN_LINE_SPACING,
+  PAPER_TEMPLATES,
+  SPACING_PRESET_LABELS,
+  clampLineSpacing,
+  findExactSpacingPreset,
+  getSpacingForTemplate,
+} from '../engine/paperRenderer';
 import { getLocaleCode, useT, type TranslationKey } from '../i18n';
 import { useAppStore } from '../store/useAppStore';
 import type { PageSize, PaperTemplate } from '../types/note';
@@ -22,31 +31,51 @@ function NewNotebookModalContent() {
   const [folderId, setFolderId] = useState<string>('');
   const [coverColor, setCoverColor] = useState('#2563eb');
   const [template, setTemplate] = useState<PaperTemplate>('ruled');
+  const [lineSpacing, setLineSpacing] = useState<number>(() =>
+    getSpacingForTemplate('ruled', 'medium')
+  );
   const [pageSize, setPageSize] = useState<PageSize>('a4');
+
+  const handleSelectTemplate = (nextTpl: PaperTemplate) => {
+    const matched = findExactSpacingPreset(template, lineSpacing);
+    setTemplate(nextTpl);
+    if (nextTpl !== 'blank') {
+      if (template === 'blank') {
+        setLineSpacing(getSpacingForTemplate(nextTpl, 'medium'));
+      } else if (matched) {
+        setLineSpacing(getSpacingForTemplate(nextTpl, matched));
+      } else {
+        setLineSpacing(getSpacingForTemplate(nextTpl, 'medium'));
+      }
+    }
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     createNotebook({
       title:
-        title ||
+        title.trim() ||
         t('newNb.defaultName', { date: new Date().toLocaleDateString(getLocaleCode(lang)) }),
       folderId: folderId || null,
       coverColor,
       template,
       pageSize,
+      lineSpacing,
     });
     setTitle('');
   };
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
       onClick={() => setNewNotebookOpen(false)}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs"
     >
       <form
         onClick={(e) => e.stopPropagation()}
         onSubmit={handleSubmit}
-        className="w-full max-w-md rounded-2xl border border-zinc-200 bg-white p-5 shadow-2xl dark:border-zinc-700 dark:bg-zinc-900 space-y-4"
+        className="w-full max-h-[90vh] max-w-md overflow-y-auto rounded-2xl border border-zinc-200 bg-white p-5 shadow-2xl dark:border-zinc-700 dark:bg-zinc-900 space-y-4"
       >
         <div className="flex items-center justify-between">
           <h2 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
@@ -120,8 +149,8 @@ function NewNotebookModalContent() {
               <button
                 key={tpl.id}
                 type="button"
-                onClick={() => setTemplate(tpl.id)}
-                className={`rounded-xl border px-2.5 py-2 text-xs font-medium transition-colors ${
+                onClick={() => handleSelectTemplate(tpl.id)}
+                className={`rounded-xl border px-2 py-1.5 text-[11px] font-medium transition-colors ${
                   template === tpl.id
                     ? 'border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
                     : 'border-zinc-200 text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800'
@@ -132,6 +161,71 @@ function NewNotebookModalContent() {
             ))}
           </div>
         </div>
+
+        {template !== 'blank' && (
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+              {t('toolbar.lineSpacing')}
+            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-1 items-center rounded-xl border border-zinc-200 bg-zinc-50 p-0.5 dark:border-zinc-700 dark:bg-zinc-800">
+                {SPACING_PRESET_LABELS.map((preset) => {
+                  const active = findExactSpacingPreset(template, lineSpacing) === preset.id;
+                  const presetLabel = t(`spacing.${preset.id}` as TranslationKey);
+                  const px = getSpacingForTemplate(template, preset.id);
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      data-testid={`new-nb-spacing-${preset.id}`}
+                      onClick={() => setLineSpacing(px)}
+                      title={`${t('page.spacingTitle', { label: presetLabel })} (${px}px)`}
+                      className={`flex-1 rounded-lg px-2 py-1.5 text-[11px] font-medium transition-colors ${
+                        active
+                          ? 'bg-blue-600 text-white'
+                          : 'text-zinc-600 hover:bg-zinc-200/70 dark:text-zinc-300 dark:hover:bg-zinc-700'
+                      }`}
+                    >
+                      {presetLabel}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="flex items-center rounded-xl border border-zinc-200 bg-zinc-50 p-0.5 dark:border-zinc-700 dark:bg-zinc-800">
+                <button
+                  type="button"
+                  data-testid="new-nb-spacing-dec"
+                  onClick={() =>
+                    setLineSpacing((v) => clampLineSpacing(v - LINE_SPACING_STEP))
+                  }
+                  disabled={lineSpacing <= MIN_LINE_SPACING}
+                  className="rounded-lg px-2 py-1.5 text-xs font-semibold text-zinc-600 hover:bg-zinc-200/70 disabled:opacity-40 dark:text-zinc-300 dark:hover:bg-zinc-700"
+                  aria-label="-"
+                >
+                  −
+                </button>
+                <span
+                  data-testid="new-nb-spacing-value"
+                  className="min-w-[40px] px-1 text-center text-[11px] font-medium tabular-nums text-zinc-600 dark:text-zinc-300"
+                >
+                  {clampLineSpacing(lineSpacing)}px
+                </span>
+                <button
+                  type="button"
+                  data-testid="new-nb-spacing-inc"
+                  onClick={() =>
+                    setLineSpacing((v) => clampLineSpacing(v + LINE_SPACING_STEP))
+                  }
+                  disabled={lineSpacing >= MAX_LINE_SPACING}
+                  className="rounded-lg px-2 py-1.5 text-xs font-semibold text-zinc-600 hover:bg-zinc-200/70 disabled:opacity-40 dark:text-zinc-300 dark:hover:bg-zinc-700"
+                  aria-label="+"
+                >
+                  +
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         <div className="space-y-1.5">
           <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">

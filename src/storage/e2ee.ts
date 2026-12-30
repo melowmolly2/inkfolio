@@ -1,5 +1,16 @@
 export const E2EE_FORMAT = 'inkfolio-e2ee-v1';
 export const PBKDF2_ITERATIONS = 210_000;
+export const MIN_PBKDF2_ITERATIONS = 10_000;
+export const MAX_PBKDF2_ITERATIONS = 2_000_000;
+
+export function isValidPbkdf2Iterations(iterations: unknown): iterations is number {
+  return (
+    typeof iterations === 'number' &&
+    Number.isInteger(iterations) &&
+    iterations >= MIN_PBKDF2_ITERATIONS &&
+    iterations <= MAX_PBKDF2_ITERATIONS
+  );
+}
 
 export interface EncryptedNotebookEnvelope {
   format: typeof E2EE_FORMAT;
@@ -64,8 +75,7 @@ export function isEncryptedEnvelope(val: unknown): val is EncryptedNotebookEnvel
     obj.format === E2EE_FORMAT &&
     obj.alg === 'AES-GCM-256' &&
     obj.kdf === 'PBKDF2-SHA256' &&
-    typeof obj.iterations === 'number' &&
-    obj.iterations >= 10_000 &&
+    isValidPbkdf2Iterations(obj.iterations) &&
     typeof obj.salt === 'string' &&
     obj.salt.length > 0 &&
     typeof obj.iv === 'string' &&
@@ -73,6 +83,39 @@ export function isEncryptedEnvelope(val: unknown): val is EncryptedNotebookEnvel
     typeof obj.ciphertext === 'string' &&
     obj.ciphertext.length > 0
   );
+}
+
+/**
+ * Derives an opaque, passphrase-keyed 64-hex identifier for an encrypted binary asset
+ * so remote filenames neither leak the plaintext SHA-256 nor collide across passphrase rotations.
+ */
+export async function deriveEncryptedAssetKey(
+  passphrase: string,
+  plaintextSha256: string
+): Promise<string> {
+  const cleanPass = passphrase.trim();
+  if (!cleanPass) {
+    throw new Error('E2EE passphrase cannot be empty');
+  }
+  const enc = new TextEncoder();
+  const hmacKey = await crypto.subtle.importKey(
+    'raw',
+    enc.encode(cleanPass),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const mac = await crypto.subtle.sign(
+    'HMAC',
+    hmacKey,
+    enc.encode(`inkfolio-e2ee-asset-v1:${plaintextSha256.toLowerCase()}`)
+  );
+  const bytes = new Uint8Array(mac);
+  let hex = '';
+  for (let i = 0; i < bytes.length; i++) {
+    hex += bytes[i].toString(16).padStart(2, '0');
+  }
+  return hex;
 }
 
 export async function encryptJsonWithPassphrase(
@@ -109,10 +152,86 @@ export async function decryptJsonWithPassphrase(
   if (!cleanPass) {
     throw new Error('E2EE passphrase is required to decrypt');
   }
+  if (!isValidPbkdf2Iterations(envelope.iterations)) {
+    throw new Error('Invalid E2EE iteration count');
+  }
   const salt = base64ToBytes(envelope.salt);
   const iv = base64ToBytes(envelope.iv);
   const ciphertext = base64ToBytes(envelope.ciphertext);
   const key = await deriveAesKey(cleanPass, salt, envelope.iterations);
   const plainBuf = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ciphertext);
   return new TextDecoder().decode(plainBuf);
+}
+
+const BINARY_E2EE_MAGIC = new Uint8Array([0x49, 0x4e, 0x4b, 0x46, 0x5f, 0x45, 0x32, 0x45, 0x45, 0x31]); // "INKF_E2EE1"
+const BINARY_E2EE_HEADER_LEN = BINARY_E2EE_MAGIC.length + 4 + 16 + 12; // 42 bytes
+
+export function isEncryptedBinaryAsset(bytes: Uint8Array): boolean {
+  if (bytes.byteLength < BINARY_E2EE_HEADER_LEN + 16) return false;
+  for (let i = 0; i < BINARY_E2EE_MAGIC.length; i++) {
+    if (bytes[i] !== BINARY_E2EE_MAGIC[i]) return false;
+  }
+  return true;
+}
+
+export async function encryptBytesWithPassphrase(
+  plainBytes: Uint8Array,
+  passphrase: string
+): Promise<Uint8Array<ArrayBuffer>> {
+  const cleanPass = passphrase.trim();
+  if (!cleanPass) {
+    throw new Error('E2EE passphrase cannot be empty');
+  }
+  const salt = new Uint8Array(new ArrayBuffer(16));
+  crypto.getRandomValues(salt);
+  const iv = new Uint8Array(new ArrayBuffer(12));
+  crypto.getRandomValues(iv);
+  const key = await deriveAesKey(cleanPass, salt, PBKDF2_ITERATIONS);
+  const copy = new Uint8Array(new ArrayBuffer(plainBytes.byteLength));
+  copy.set(plainBytes);
+  const cipherBuf = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, copy);
+  const cipherBytes = new Uint8Array(cipherBuf);
+
+  const outBuf = new ArrayBuffer(BINARY_E2EE_HEADER_LEN + cipherBytes.byteLength);
+  const out = new Uint8Array(outBuf);
+  out.set(BINARY_E2EE_MAGIC, 0);
+  new DataView(outBuf).setUint32(BINARY_E2EE_MAGIC.length, PBKDF2_ITERATIONS, false);
+  out.set(salt, BINARY_E2EE_MAGIC.length + 4);
+  out.set(iv, BINARY_E2EE_MAGIC.length + 4 + 16);
+  out.set(cipherBytes, BINARY_E2EE_HEADER_LEN);
+  return out;
+}
+
+export async function decryptBytesWithPassphrase(
+  encryptedBytes: Uint8Array,
+  passphrase: string
+): Promise<Uint8Array<ArrayBuffer>> {
+  if (!isEncryptedBinaryAsset(encryptedBytes)) {
+    throw new Error('Invalid encrypted binary asset envelope');
+  }
+  const cleanPass = passphrase.trim();
+  if (!cleanPass) {
+    throw new Error('E2EE passphrase is required to decrypt binary asset');
+  }
+  const view = new DataView(
+    encryptedBytes.buffer,
+    encryptedBytes.byteOffset,
+    encryptedBytes.byteLength
+  );
+  const iterations = view.getUint32(BINARY_E2EE_MAGIC.length, false);
+  if (!isValidPbkdf2Iterations(iterations)) {
+    throw new Error('Invalid E2EE iteration count');
+  }
+  const saltStart = BINARY_E2EE_MAGIC.length + 4;
+  const ivStart = saltStart + 16;
+  const salt = new Uint8Array(new ArrayBuffer(16));
+  salt.set(encryptedBytes.subarray(saltStart, ivStart));
+  const iv = new Uint8Array(new ArrayBuffer(12));
+  iv.set(encryptedBytes.subarray(ivStart, BINARY_E2EE_HEADER_LEN));
+  const cipher = new Uint8Array(new ArrayBuffer(encryptedBytes.byteLength - BINARY_E2EE_HEADER_LEN));
+  cipher.set(encryptedBytes.subarray(BINARY_E2EE_HEADER_LEN));
+
+  const key = await deriveAesKey(cleanPass, salt, iterations);
+  const plainBuf = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, cipher);
+  return new Uint8Array(plainBuf);
 }

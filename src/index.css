@@ -83,16 +83,24 @@
 
   html[data-theme='high-contrast-light'] button:focus-visible,
   html[data-theme='high-contrast-light'] input:focus-visible,
-  html[data-theme='high-contrast-light'] select:focus-visible {
+  html[data-theme='high-contrast-light'] textarea:focus-visible,
+  html[data-theme='high-contrast-light'] select:focus-visible,
+  html[data-theme='high-contrast-light'] [role='button']:focus-visible {
     outline: 2px solid #0044cc;
     outline-offset: 2px;
   }
 
   html[data-theme='high-contrast-dark'] button:focus-visible,
   html[data-theme='high-contrast-dark'] input:focus-visible,
-  html[data-theme='high-contrast-dark'] select:focus-visible {
+  html[data-theme='high-contrast-dark'] textarea:focus-visible,
+  html[data-theme='high-contrast-dark'] select:focus-visible,
+  html[data-theme='high-contrast-dark'] [role='button']:focus-visible {
     outline: 2px solid #ffff00;
     outline-offset: 2px;
+  }
+
+  html.dark {
+    color-scheme: dark;
   }
 
   html,
@@ -227,6 +235,37 @@
   padding-left: 0.7em;
   opacity: 0.85;
   margin-bottom: 0.4em;
+}
+
+.markdown-body {
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+.markdown-body table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.45em 0;
+  font-size: 0.94em;
+}
+
+.markdown-body th,
+.markdown-body td {
+  border: 1px solid rgba(113, 113, 122, 0.35);
+  padding: 0.35em 0.6em;
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.markdown-body thead th {
+  background: rgba(113, 113, 122, 0.14);
+  font-weight: 600;
+}
+
+.markdown-body input[type='checkbox'] {
+  margin-right: 0.4em;
+  accent-color: #2563eb;
 }
 
 @keyframes inkfolio-scratch-poof {

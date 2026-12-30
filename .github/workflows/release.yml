@@ -79,11 +79,12 @@ jobs:
             - **Android (arm64)**: `InkFolio_*_android-arm64.apk` — tải về cài đặt trực tiếp trên điện thoại / máy tính bảng Android.
           releaseDraft: false
           prerelease: false
-          includeUpdaterJson: true
+          includeUpdaterJson: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
           args: ${{ steps.build_args.outputs.args }}
 
   build-android:
     name: Build & Sign Android APK (aarch64)
+    needs: publish-tauri
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

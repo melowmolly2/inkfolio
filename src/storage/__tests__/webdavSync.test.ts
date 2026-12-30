@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AssetRecord, Notebook } from '../../types/note';
 
 const lsMap = new Map<string, string>();
@@ -29,13 +29,25 @@ import { recordNotebookTombstone } from '../localSync';
 import {
   buildBasicAuthHeader,
   buildWebDavUrl,
+  ensureWebDavDirectory,
+  loadWebDavConfig,
   normalizeRemotePath,
   normalizeWebDavBaseUrl,
   parsePropfindResponse,
+  saveWebDavConfig,
   syncAllWithWebDav,
   testWebDavConnection,
   type WebDavConfig,
 } from '../webdavSync';
+
+beforeEach(() => {
+  lsMap.clear();
+  memAssets.clear();
+});
+
+afterAll(() => {
+  vi.unstubAllGlobals();
+});
 
 describe('webdavSync URL & auth helpers', () => {
   it('normalizes URLs and paths safely', () => {
@@ -167,10 +179,6 @@ describe('syncAllWithWebDav case-insensitive filename matching', () => {
 });
 
 describe('testWebDavConnection', () => {
-  beforeEach(() => {
-    lsMap.clear();
-  });
-
   const baseCfg: WebDavConfig = {
     serverUrl: 'https://cloud.example.com/dav',
     remotePath: '/InkFolio',
@@ -893,5 +901,183 @@ describe('testWebDavConnection', () => {
     expect(merged.pages[1].strokes.map((s) => s.id)).toEqual(['remote-s2']);
     expect(uploadedPayload!.notebook.pages[0].strokes.map((s) => s.id)).toEqual(['local-s1']);
     expect(uploadedPayload!.notebook.pages[1].strokes.map((s) => s.id)).toEqual(['remote-s2']);
+  });
+
+  it('catches network errors in testWebDavConnection and accepts HTTP 302 in ensureWebDavDirectory', async () => {
+    const netErrFetch = vi.fn(async () => {
+      throw new TypeError('Failed to fetch');
+    }) as unknown as typeof fetch;
+    const connRes = await testWebDavConnection(baseCfg, netErrFetch);
+    expect(connRes).toEqual({ ok: false, status: 0, message: 'Failed to fetch' });
+
+    const mkcol302Fetch = vi.fn(async () => new Response(null, { status: 302 })) as unknown as typeof fetch;
+    await expect(ensureWebDavDirectory(baseCfg, mkcol302Fetch)).resolves.toBeUndefined();
+  });
+
+  it('prevents silent E2EE-to-plaintext downgrade on WebDAV after restart for existing and new notebooks', async () => {
+    const cfgWithPass: WebDavConfig = {
+      ...baseCfg,
+      remotePath: '/InkFolio-e2ee-downgrade',
+      rememberPassword: true,
+      e2eePassphrase: 'webdav-secret-pass',
+      rememberE2eePassphrase: false,
+      autoSync: true,
+    };
+    saveWebDavConfig(cfgWithPass);
+
+    const reloaded = loadWebDavConfig();
+    expect(reloaded.e2eePassphrase).toBe('');
+    expect(reloaded.e2eeEnabled).toBe(true);
+
+    const existingNb: Notebook = {
+      id: 'nb-dav-e2ee-1',
+      title: 'Confidential WebDAV Note',
+      folderId: null,
+      tags: [],
+      coverColor: '#2563eb',
+      defaultTemplate: 'blank',
+      defaultPageSize: 'a4',
+      starred: false,
+      createdAt: 1000,
+      updatedAt: 2000,
+      pages: [
+        {
+          id: 'p1',
+          width: 794,
+          height: 1123,
+          template: 'blank',
+          lineSpacing: 28,
+          strokes: [],
+          textBlocks: [],
+          imageBlocks: [],
+        },
+      ],
+    };
+
+    const seedFetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      if (method === 'MKCOL') return new Response(null, { status: 201 });
+      if (method === 'PROPFIND') {
+        return new Response(`<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"></d:multistatus>`, { status: 207 });
+      }
+      if (method === 'PUT') return new Response(null, { status: 201, headers: { ETag: '"e-enc-1"' } });
+      return new Response('Not Found', { status: 404 });
+    }) as unknown as typeof fetch;
+    const r1 = await syncAllWithWebDav(cfgWithPass, [existingNb], { fetchImpl: seedFetch });
+    expect(r1.uploaded).toBe(1);
+
+    const editedNb: Notebook = { ...existingNb, title: 'Confidential Edited', updatedAt: 5000 };
+    const brandNewNb: Notebook = { ...existingNb, id: 'nb-dav-e2ee-new', title: 'Brand New Confidential', updatedAt: 6000 };
+    const putCalls: string[] = [];
+
+    const restartFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      if (method === 'MKCOL') return new Response(null, { status: 405 });
+      if (method === 'PROPFIND') {
+        return new Response(
+          `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"><d:response><d:href>/dav/InkFolio-e2ee-downgrade/nb-dav-e2ee-1.inkfolio.json</d:href><d:propstat><d:prop><d:resourcetype/><d:getetag>"e-enc-1"</d:getetag></d:prop></d:propstat></d:response></d:multistatus>`,
+          { status: 207 }
+        );
+      }
+      if (method === 'PUT') {
+        putCalls.push(String(input));
+        return new Response(null, { status: 204 });
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const r2 = await syncAllWithWebDav(reloaded, [editedNb, brandNewNb], { fetchImpl: restartFetch });
+    expect(r2.uploaded).toBe(0);
+    expect(putCalls).toHaveLength(0);
+    expect(r2.warnings.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('does not double-count downloaded when WebDAV 3-way auto-merge hits a mid-sync HTTP 412', async () => {
+    const cfg: WebDavConfig = { ...baseCfg, remotePath: '/InkFolio-merge-412' };
+    const makePage = (id: string, strokeId?: string) => ({
+      id,
+      width: 794,
+      height: 1123,
+      template: 'ruled' as const,
+      lineSpacing: 32,
+      strokes: strokeId
+        ? [
+            {
+              id: strokeId,
+              tool: 'ballpoint' as const,
+              color: '#000',
+              size: 2,
+              opacity: 1,
+              points: [{ x: 10, y: 10, pressure: 0.5, tiltX: 0, tiltY: 0, t: 1 }],
+              bbox: { minX: 10, minY: 10, maxX: 10, maxY: 10 },
+            },
+          ]
+        : [],
+      textBlocks: [],
+      imageBlocks: [],
+    });
+
+    const baseNb: Notebook = {
+      id: 'nb-dav-m412',
+      title: 'Merge 412',
+      folderId: null,
+      tags: [],
+      coverColor: '#2563eb',
+      defaultTemplate: 'ruled',
+      defaultPageSize: 'a4',
+      starred: false,
+      createdAt: 1000,
+      updatedAt: 2000,
+      pages: [makePage('p1'), makePage('p2')],
+    };
+
+    const seedFetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      if (method === 'MKCOL') return new Response(null, { status: 405 });
+      if (method === 'PROPFIND') {
+        return new Response(
+          `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"><d:response><d:href>/dav/InkFolio-merge-412/nb-dav-m412.inkfolio.json</d:href><d:propstat><d:prop><d:resourcetype/><d:getetag>"v1"</d:getetag></d:prop></d:propstat></d:response></d:multistatus>`,
+          { status: 207 }
+        );
+      }
+      return new Response(
+        JSON.stringify({ format: 'inkfolio-v1', exportedAt: 2000, notebook: baseNb, assets: [] }),
+        { status: 200, headers: { ETag: '"v1"' } }
+      );
+    }) as unknown as typeof fetch;
+    await syncAllWithWebDav(cfg, [baseNb], { fetchImpl: seedFetch });
+
+    const localNb: Notebook = { ...baseNb, updatedAt: 3000, pages: [makePage('p1', 'ls1'), makePage('p2')] };
+    const remoteV2: Notebook = { ...baseNb, updatedAt: 3500, pages: [makePage('p1'), makePage('p2', 'rs2')] };
+    const remoteV3: Notebook = { ...baseNb, title: 'Remote V3', updatedAt: 4000, pages: [makePage('p1'), makePage('p2', 'rs3')] };
+    let gets = 0;
+
+    const raceFetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      if (method === 'MKCOL') return new Response(null, { status: 405 });
+      if (method === 'PROPFIND') {
+        return new Response(
+          `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"><d:response><d:href>/dav/InkFolio-merge-412/nb-dav-m412.inkfolio.json</d:href><d:propstat><d:prop><d:resourcetype/><d:getetag>"v2"</d:getetag></d:prop></d:propstat></d:response></d:multistatus>`,
+          { status: 207 }
+        );
+      }
+      if (method === 'GET') {
+        gets++;
+        const nb = gets === 1 ? remoteV2 : remoteV3;
+        return new Response(
+          JSON.stringify({ format: 'inkfolio-v1', exportedAt: nb.updatedAt, notebook: nb, assets: [] }),
+          { status: 200, headers: { ETag: gets === 1 ? '"v2"' : '"v3"' } }
+        );
+      }
+      if (method === 'PUT') {
+        return new Response('Precondition Failed', { status: 412 });
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const res = await syncAllWithWebDav(cfg, [localNb], { fetchImpl: raceFetch });
+    expect(res.uploaded).toBe(0);
+    expect(res.downloaded).toBe(1);
+    expect(res.importedNotebooks.some((n) => n.id === 'nb-dav-m412' && n.title === 'Remote V3')).toBe(true);
   });
 });

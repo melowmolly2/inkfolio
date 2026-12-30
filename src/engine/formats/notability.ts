@@ -227,6 +227,12 @@ const MAX_NOTABILITY_ZIP_ENTRIES = 5000;
  * Import a Notability `.note` bundle (ZIP containing binary `Session.plist`).
  */
 export function importNotabilityNoteBuffer(buffer: Uint8Array, fileName = 'notability.note'): Notebook {
+  const isSessionPlist = (name: string): boolean => {
+    const normalized = name.replace(/\\/g, '/');
+    if (normalized.startsWith('__MACOSX/') || normalized.includes('/__MACOSX/')) return false;
+    return normalized === 'Session.plist' || normalized.endsWith('/Session.plist');
+  };
+
   let sessionSize = 0;
   let entryCount = 0;
   const files = unzipSync(buffer, {
@@ -235,7 +241,7 @@ export function importNotabilityNoteBuffer(buffer: Uint8Array, fileName = 'notab
       if (entryCount > MAX_NOTABILITY_ZIP_ENTRIES) {
         throw new Error('Tệp Notability (.note) chứa quá nhiều mục ZIP (vượt quá 5000).');
       }
-      if (!file.name.endsWith('Session.plist')) return false;
+      if (!isSessionPlist(file.name)) return false;
       sessionSize += file.originalSize;
       if (sessionSize > MAX_NOTABILITY_PLIST_BYTES) {
         throw new Error('Session.plist vượt quá giới hạn giải nén an toàn (64 MB).');
@@ -243,7 +249,7 @@ export function importNotabilityNoteBuffer(buffer: Uint8Array, fileName = 'notab
       return true;
     },
   });
-  const sessionKey = Object.keys(files).find((k) => k.endsWith('Session.plist'));
+  const sessionKey = Object.keys(files).find(isSessionPlist);
   if (!sessionKey) {
     throw new Error('Không tìm thấy Session.plist bên trong tệp Notability (.note).');
   }
@@ -256,7 +262,8 @@ export function importNotabilityNoteBuffer(buffer: Uint8Array, fileName = 'notab
   }
 
   const reflowState = archive.getDict(richText.reflowState);
-  const pageWidthDoc = archive.getNumber(reflowState?.pageWidthInDocumentCoordsKey) ?? 679;
+  const rawPageW = archive.getNumber(reflowState?.pageWidthInDocumentCoordsKey);
+  const pageWidthDoc = rawPageW !== null && Number.isFinite(rawPageW) && rawPageW > 0 ? rawPageW : 679;
 
   // Detect paper aspect ratio if Letter is recorded
   let aspectRatio = PAGE_DIMENSIONS.a4.height / PAGE_DIMENSIONS.a4.width;

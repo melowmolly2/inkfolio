@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ArrowRight,
   Check,
@@ -31,6 +31,10 @@ import {
   LANGUAGE_OPTIONS,
   LANGUAGE_STORAGE_KEY,
   detectInitialLanguage,
+  getLocaleRevision,
+  isLocaleLoaded,
+  loadLocale,
+  subscribeLocaleLoaded,
   translate,
   type Language,
   type TranslationKey,
@@ -74,12 +78,34 @@ function getRepoLinks() {
   };
 }
 
+function getAccentForegroundColor(hex: string): string {
+  const clean = hex.replace('#', '');
+  if (clean.length !== 6) return '#ffffff';
+  const toLinear = (channel: number) => {
+    const s = channel / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  };
+  const r = toLinear(parseInt(clean.slice(0, 2), 16));
+  const g = toLinear(parseInt(clean.slice(2, 4), 16));
+  const b = toLinear(parseInt(clean.slice(4, 6), 16));
+  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  const contrastWhite = (1.0 + 0.05) / (lum + 0.05);
+  const contrastDark = (lum + 0.05) / (0.003 + 0.05);
+  return contrastDark >= contrastWhite ? '#09090b' : '#ffffff';
+}
+
 export function LandingPage() {
   const base = import.meta.env.BASE_URL;
   const appUrl = `${base}app/`;
   const { repoUrl, releasesUrl } = getRepoLinks();
 
   const [lang, setLang] = useState<Language>(() => detectInitialLanguage());
+  const localeRev = useSyncExternalStore(
+    subscribeLocaleLoaded,
+    getLocaleRevision,
+    getLocaleRevision
+  );
+  void localeRev;
   const [themePref, setThemePref] = useState<LandingThemePref>(() => loadInitialThemePref());
   const [systemTheme, setSystemTheme] = useState<ThemeId>(() => resolveSystemTheme());
   const [langMenuOpen, setLangMenuOpen] = useState(false);
@@ -89,11 +115,15 @@ export function LandingPage() {
   const langMenuRef = useRef<HTMLDivElement>(null);
   const themeMenuRef = useRef<HTMLDivElement>(null);
 
-  const copy = getLandingCopy(lang);
+  const copy = useMemo(() => getLandingCopy(lang), [lang]);
   const activeThemeId: ThemeId = themePref === 'system' ? systemTheme : themePref;
   const theme = getTheme(activeThemeId);
+  const accentFg = getAccentForegroundColor(theme.accent);
 
   useEffect(() => {
+    if (!isLocaleLoaded(lang)) {
+      void loadLocale(lang).catch(() => undefined);
+    }
     applyLandingLocaleMeta(lang, copy);
     try {
       localStorage.setItem(LANGUAGE_STORAGE_KEY, lang);
@@ -126,7 +156,8 @@ export function LandingPage() {
   useEffect(() => {
     if (typeof document === 'undefined') return;
     document.documentElement.classList.toggle('dark', theme.isDark);
-  }, [theme.isDark]);
+    document.documentElement.dataset.theme = activeThemeId;
+  }, [theme.isDark, activeThemeId]);
 
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
@@ -338,8 +369,8 @@ export function LandingPage() {
 
             <a
               href={appUrl}
-              style={{ backgroundColor: theme.accent }}
-              className="inline-flex h-9 items-center gap-1.5 rounded-xl px-3.5 text-xs sm:text-sm font-semibold text-white hover:opacity-90 active:scale-[0.98] transition-all whitespace-nowrap"
+              style={{ backgroundColor: theme.accent, color: accentFg }}
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl px-3.5 text-xs sm:text-sm font-semibold hover:opacity-90 active:scale-[0.98] transition-all whitespace-nowrap"
             >
               <span>{copy.openWeb}</span>
               <ArrowRight size={15} weight="bold" />
@@ -377,8 +408,8 @@ export function LandingPage() {
                   href={MS_STORE_URL}
                   target="_blank"
                   rel="noreferrer"
-                  style={{ backgroundColor: theme.accent }}
-                  className="inline-flex h-11 items-center gap-2 rounded-xl px-4.5 text-sm font-semibold text-white shadow-sm hover:opacity-90 active:scale-[0.98] transition-all whitespace-nowrap"
+                  style={{ backgroundColor: theme.accent, color: accentFg }}
+                  className="inline-flex h-11 items-center gap-2 rounded-xl px-4.5 text-sm font-semibold shadow-sm hover:opacity-90 active:scale-[0.98] transition-all whitespace-nowrap"
                 >
                   <Storefront size={18} weight="bold" />
                   <span>{copy.microsoftStore}</span>
@@ -442,8 +473,8 @@ export function LandingPage() {
               }}
             >
               <div
-                style={{ backgroundColor: theme.accent }}
-                className="inline-flex h-11 w-11 items-center justify-center rounded-xl text-white"
+                style={{ backgroundColor: theme.accent, color: accentFg }}
+                className="inline-flex h-11 w-11 items-center justify-center rounded-xl"
               >
                 <PenNib size={22} />
               </div>
@@ -462,8 +493,8 @@ export function LandingPage() {
               className="md:col-span-5 rounded-2xl border p-7 flex flex-col justify-between min-h-[240px]"
             >
               <div
-                style={{ backgroundColor: theme.accent }}
-                className="inline-flex h-11 w-11 items-center justify-center rounded-xl text-white"
+                style={{ backgroundColor: theme.accent, color: accentFg }}
+                className="inline-flex h-11 w-11 items-center justify-center rounded-xl"
               >
                 <Feather size={22} />
               </div>
@@ -703,8 +734,8 @@ export function LandingPage() {
                   href={MS_STORE_URL}
                   target="_blank"
                   rel="noreferrer"
-                  style={{ backgroundColor: theme.accent }}
-                  className="inline-flex h-11 items-center gap-2 rounded-xl px-5 text-sm font-semibold text-white hover:opacity-90 active:scale-[0.98] transition-all whitespace-nowrap"
+                  style={{ backgroundColor: theme.accent, color: accentFg }}
+                  className="inline-flex h-11 items-center gap-2 rounded-xl px-5 text-sm font-semibold hover:opacity-90 active:scale-[0.98] transition-all whitespace-nowrap"
                 >
                   <Storefront size={18} weight="bold" />
                   <span>{copy.microsoftStore}</span>

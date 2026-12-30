@@ -6,6 +6,12 @@ const memDb = vi.hoisted(() => ({
   notebooks: new Map<string, Notebook>(),
 }));
 
+const mockTauriInvoke = vi.hoisted(() => vi.fn());
+
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: mockTauriInvoke,
+}));
+
 vi.mock('../db', () => ({
   getAsset: vi.fn(async (id: string) => memDb.assets.get(id)),
   saveAsset: vi.fn(async (record: AssetRecord) => {
@@ -24,9 +30,12 @@ import {
   getLocalServerSyncStatus,
   hasDivergedNotebookContent,
   importNotebooksFromFolder,
+  importNotebooksViaLocalServer,
   mergeTombstones,
   notebookBaseName,
   notebookToObsidianMarkdown,
+  pickFolderViaLocalServer,
+  recordNotebookTombstone,
   restoreSerializedPackage,
   restoreSerializedPackageV2,
   serializeNotebookPackage,
@@ -66,6 +75,7 @@ describe('localSync storage & Obsidian serialization', () => {
   beforeEach(() => {
     memDb.assets.clear();
     memDb.notebooks.clear();
+    mockTauriInvoke.mockReset();
   });
 
   it('generates clean slugs via notebookBaseName for Vietnamese accents, special chars, empty, and >48 chars', () => {
@@ -106,8 +116,8 @@ describe('localSync storage & Obsidian serialization', () => {
               size: 2,
               opacity: 1,
               points: [
-                { x: 10, y: 10, pressure: 0.5, t: 1 },
-                { x: 50, y: 50, pressure: 0.5, t: 2 },
+                { x: 10, y: 10, pressure: 0.5, tiltX: 0, tiltY: 0, t: 1 },
+                { x: 50, y: 50, pressure: 0.5, tiltX: 0, tiltY: 0, t: 2 },
               ],
               bbox: { minX: 10, minY: 10, maxX: 50, maxY: 50 },
             },
@@ -454,5 +464,218 @@ describe('localSync storage & Obsidian serialization', () => {
     // Older duplicate in the same folder scan must still be skipped
     expect(imported).toHaveLength(1);
     expect(imported[0].updatedAt).toBe(2_000);
+  });
+
+  it('honors inkfolio:sync:tombstones in importNotebooksFromFolder and importNotebooksViaLocalServer without resurrecting deleted notebooks', async () => {
+    const lsMap = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => lsMap.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        lsMap.set(k, v);
+      },
+      removeItem: (k: string) => {
+        lsMap.delete(k);
+      },
+      clear: () => lsMap.clear(),
+    });
+
+    try {
+      const deletedNb = makeSampleNotebook({ id: 'nb-deleted-local', updatedAt: 1000 });
+      const aliveNb = makeSampleNotebook({ id: 'nb-alive-local', updatedAt: 1000 });
+      recordNotebookTombstone(deletedNb.id, 2000);
+
+      const pkgDeleted = JSON.stringify({ format: 'inkfolio-v1', notebook: deletedNb, assets: [] });
+      const pkgAlive = JSON.stringify({ format: 'inkfolio-v1', notebook: aliveNb, assets: [] });
+
+      const fakeDir = {
+        async *values() {
+          yield {
+            kind: 'file' as const,
+            name: 'deleted.inkfolio.json',
+            getFile: async () => ({ text: async () => pkgDeleted }),
+          };
+          yield {
+            kind: 'file' as const,
+            name: 'alive.inkfolio.json',
+            getFile: async () => ({ text: async () => pkgAlive }),
+          };
+        },
+      } as unknown as FileSystemDirectoryHandle;
+
+      const folderImported = await importNotebooksFromFolder(fakeDir, new Map());
+      expect(folderImported.map((n) => n.id)).toEqual(['nb-alive-local']);
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () =>
+          new Response(
+            JSON.stringify({
+              ok: true,
+              files: [
+                { name: 'deleted.inkfolio.json', content: pkgDeleted },
+                { name: 'alive.inkfolio.json', content: pkgAlive },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        )
+      );
+      const serverImported = await importNotebooksViaLocalServer(new Map());
+      expect(serverImported.map((n) => n.id)).toEqual(['nb-alive-local']);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('tracks local-sync baselines so normal remote edits do not create spurious conflict copies, while concurrent divergence does', async () => {
+    const lsMap = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => lsMap.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        lsMap.set(k, v);
+      },
+      removeItem: (k: string) => {
+        lsMap.delete(k);
+      },
+      clear: () => lsMap.clear(),
+    });
+
+    try {
+      const v1 = makeSampleNotebook({ id: 'nb-sync-base', title: 'Version 1', updatedAt: 1000 });
+      const v2Remote = makeSampleNotebook({ id: 'nb-sync-base', title: 'Version 2 (Remote)', updatedAt: 2000 });
+
+      const makeFakeDirWithPkg = (nb: Notebook) =>
+        ({
+          async *values() {
+            yield {
+              kind: 'file' as const,
+              name: 'nb-sync-base.inkfolio.json',
+              getFile: async () => ({
+                text: async () => JSON.stringify({ format: 'inkfolio-v1', notebook: nb, assets: [] }),
+              }),
+            };
+          },
+        }) as unknown as FileSystemDirectoryHandle;
+
+      // 1. Initial import establishes baseline hash for v1
+      const first = await importNotebooksFromFolder(makeFakeDirWithPkg(v1), new Map());
+      expect(first).toHaveLength(1);
+
+      // 2. Remote updates to v2 while local stayed at v1 -> NO conflict copy!
+      const second = await importNotebooksFromFolder(
+        makeFakeDirWithPkg(v2Remote),
+        new Map([[v1.id, v1]])
+      );
+      expect(second).toHaveLength(1);
+      expect(second[0].id).toBe('nb-sync-base');
+      expect(second[0].title).toBe('Version 2 (Remote)');
+
+      // 3. Both local and remote edit from v2 baseline -> conflict copy IS created!
+      const v3Local = makeSampleNotebook({ id: 'nb-sync-base', title: 'Version 3 (Local)', updatedAt: 3000 });
+      const v3Remote = makeSampleNotebook({ id: 'nb-sync-base', title: 'Version 3 (Remote)', updatedAt: 4000 });
+      const third = await importNotebooksFromFolder(
+        makeFakeDirWithPkg(v3Remote),
+        new Map([[v3Local.id, v3Local]])
+      );
+      expect(third).toHaveLength(2);
+      expect(third.some((n) => n.id.startsWith('nb-conflict-') && n.title.includes('Version 3 (Local)'))).toBe(true);
+      expect(third.some((n) => n.id === 'nb-sync-base' && n.title === 'Version 3 (Remote)')).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('rejects inkfolio-v2 restore without asset fetcher when external assets are missing locally, and resolves sibling assets/ in folder import', async () => {
+    const imgBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 5, 6, 7, 8]);
+    const imgBlob = new Blob([imgBytes], { type: 'image/png' });
+    const sha = await computeBlobSha256(imgBlob);
+    const nb = makeSampleNotebook({
+      id: 'nb-v2-folder',
+      pages: [
+        {
+          id: 'p1',
+          width: 794,
+          height: 1123,
+          template: 'blank',
+          lineSpacing: 28,
+          strokes: [],
+          textBlocks: [],
+          imageBlocks: [{ id: 'ib1', assetId: 'img-v2-1', x: 0, y: 0, width: 100, height: 100 }],
+        },
+      ],
+    });
+    const pkgV2 = {
+      format: 'inkfolio-v2' as const,
+      exportedAt: 2000,
+      notebook: nb,
+      assetRefs: [
+        {
+          id: 'img-v2-1',
+          sha256: sha,
+          mimeType: 'image/png',
+          name: 'pic.png',
+          sizeBytes: imgBytes.byteLength,
+          createdAt: 1000,
+          ext: 'png',
+          remotePath: `assets/${sha}.png`,
+        },
+      ],
+    };
+
+    // Standalone restore without asset fetcher throws rather than silently dropping external assets
+    await expect(restoreSerializedPackage(pkgV2)).rejects.toThrow(/inkfolio v2/i);
+
+    // Folder import resolves sibling assets/<sha>.png cleanly
+    const fakeDir = {
+      async *values() {
+        yield {
+          kind: 'file' as const,
+          name: 'nb-v2-folder.inkfolio.json',
+          getFile: async () => ({ text: async () => JSON.stringify(pkgV2) }),
+        };
+      },
+      async getDirectoryHandle(name: string) {
+        if (name !== 'assets') throw new Error('Not found');
+        return {
+          async getFileHandle(fileName: string) {
+            if (fileName !== `${sha}.png`) throw new Error('Not found');
+            return {
+              async getFile() {
+                return imgBlob;
+              },
+            };
+          },
+        };
+      },
+    } as unknown as FileSystemDirectoryHandle;
+
+    const imported = await importNotebooksFromFolder(fakeDir, new Map());
+    expect(imported).toHaveLength(1);
+    expect(memDb.assets.get('img-v2-1')).toBeDefined();
+    expect(Array.from(new Uint8Array(await memDb.assets.get('img-v2-1')!.blob.arrayBuffer()))).toEqual(
+      Array.from(imgBytes)
+    );
+  });
+
+  it('uses Rust allowlisted pick_sync_dir_dialog IPC in Tauri runtime for pickFolderViaLocalServer', async () => {
+    vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
+    try {
+      mockTauriInvoke.mockResolvedValueOnce('C:\\Users\\Alice\\Sync');
+      const picked = await pickFolderViaLocalServer();
+      expect(picked).toEqual({ ok: true, syncDir: 'C:\\Users\\Alice\\Sync' });
+      expect(mockTauriInvoke).toHaveBeenCalledWith('pick_sync_dir_dialog');
+      expect(mockTauriInvoke).not.toHaveBeenCalledWith('set_sync_dir', expect.anything());
+
+      mockTauriInvoke.mockReset();
+      mockTauriInvoke
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce('C:\\Users\\Alice\\Existing');
+      const cancelled = await pickFolderViaLocalServer();
+      expect(cancelled).toEqual({ ok: false, cancelled: true, syncDir: 'C:\\Users\\Alice\\Existing' });
+      expect(mockTauriInvoke).toHaveBeenNthCalledWith(1, 'pick_sync_dir_dialog');
+      expect(mockTauriInvoke).toHaveBeenNthCalledWith(2, 'get_sync_dir');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

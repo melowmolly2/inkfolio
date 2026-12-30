@@ -35,8 +35,10 @@ export function renderMarkdownWithMath(
   const mathTokens: { token: string; expr: string; display: boolean }[] = [];
   let idx = 0;
 
-  // 0. Protect fenced code blocks and inline code spans so $ inside code is never parsed as math
-  let working = raw.replace(/(^|\n)(```|~~~)[\s\S]*?\n\2[ \t]*(?=\n|$)/g, (match) => {
+  // 0. Normalize CRLF/CR line endings and protect fenced code blocks & inline code spans
+  //    so $ inside code is never parsed as math (including Windows-pasted Markdown).
+  const normalized = raw.replace(/\r\n?/g, '\n');
+  let working = normalized.replace(/(^|\n)(```|~~~)[\s\S]*?\n\2[ \t]*(?=\n|$)/g, (match) => {
     const token = `INKFOLIOCODEBLOCK${nonce}N${idx++}ENDTOKEN`;
     codeTokens.push({ token, raw: match });
     return token;
