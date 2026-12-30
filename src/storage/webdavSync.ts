@@ -30,6 +30,8 @@ import {
   type TombstoneMap,
 } from './localSync';
 
+import { getCachedSecret, isUsingOsKeychain, persistSecret } from './secureSecrets';
+
 export interface WebDavConfig {
   serverUrl: string;
   remotePath: string;
@@ -152,15 +154,20 @@ export function loadWebDavConfig(): WebDavConfig {
     const raw = localStorage.getItem(WEBDAV_CONFIG_STORAGE_KEY);
     if (!raw) return { ...DEFAULT_WEBDAV_CONFIG };
     const parsed = JSON.parse(raw) as Partial<WebDavConfig>;
-    const rememberedPassphrase =
-      parsed.rememberE2eePassphrase && typeof parsed.e2eePassphrase === 'string'
-        ? parsed.e2eePassphrase
-        : '';
+    const cachedPassword = parsed.rememberPassword ? getCachedSecret('webdav_password') : undefined;
+    const cachedPassphrase = parsed.rememberE2eePassphrase
+      ? getCachedSecret('webdav_e2ee_passphrase')
+      : undefined;
+    const rememberedPassphrase = parsed.rememberE2eePassphrase
+      ? (cachedPassphrase ?? (typeof parsed.e2eePassphrase === 'string' ? parsed.e2eePassphrase : ''))
+      : '';
     return {
       serverUrl: typeof parsed.serverUrl === 'string' ? parsed.serverUrl : '',
       remotePath: typeof parsed.remotePath === 'string' && parsed.remotePath.trim() ? parsed.remotePath : '/InkFolio',
       username: typeof parsed.username === 'string' ? parsed.username : '',
-      password: parsed.rememberPassword && typeof parsed.password === 'string' ? parsed.password : '',
+      password: parsed.rememberPassword
+        ? (cachedPassword ?? (typeof parsed.password === 'string' ? parsed.password : ''))
+        : '',
       rememberPassword: Boolean(parsed.rememberPassword),
       e2eePassphrase: rememberedPassphrase,
       rememberE2eePassphrase: Boolean(parsed.rememberE2eePassphrase),
@@ -175,11 +182,19 @@ export function loadWebDavConfig(): WebDavConfig {
 
 export function saveWebDavConfig(config: WebDavConfig): void {
   try {
+    persistSecret('webdav_password', config.password, Boolean(config.rememberPassword));
+    persistSecret(
+      'webdav_e2ee_passphrase',
+      config.e2eePassphrase ?? '',
+      Boolean(config.rememberE2eePassphrase)
+    );
     if (typeof localStorage === 'undefined') return;
+    const storeInKeychain = isUsingOsKeychain();
     const toPersist: WebDavConfig = {
       ...config,
-      password: config.rememberPassword ? config.password : '',
-      e2eePassphrase: config.rememberE2eePassphrase ? (config.e2eePassphrase ?? '') : '',
+      password: !storeInKeychain && config.rememberPassword ? config.password : '',
+      e2eePassphrase:
+        !storeInKeychain && config.rememberE2eePassphrase ? (config.e2eePassphrase ?? '') : '',
       e2eeEnabled: Boolean(config.e2eePassphrase?.trim()) || Boolean(config.e2eeEnabled),
       autoSyncIntervalMin: clampAutoSyncInterval(config.autoSyncIntervalMin),
     };

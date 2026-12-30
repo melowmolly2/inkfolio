@@ -87,6 +87,7 @@ export interface AppState {
   sidebarOpen: boolean;
   searchOpen: boolean;
   exportOpen: boolean;
+  activeRecallOpen: boolean;
   newNotebookOpen: boolean;
   pageOverviewOpen: boolean;
   pdfOutlineOpen: boolean;
@@ -152,6 +153,7 @@ export interface AppState {
   setSidebarOpen: (open: boolean) => void;
   setSearchOpen: (open: boolean) => void;
   setExportOpen: (open: boolean) => void;
+  setActiveRecallOpen: (open: boolean) => void;
   setNewNotebookOpen: (open: boolean) => void;
   setPageOverviewOpen: (open: boolean) => void;
   setPdfOutlineOpen: (open: boolean) => void;

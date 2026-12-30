@@ -1006,4 +1006,108 @@ test.describe('InkFolio E2E Suite', () => {
 
     expect(errors).toEqual([]);
   });
+
+  test('visual regression: committed canvas renders ink in Light & Dark modes and clears cleanly on erase', async ({
+    page,
+  }) => {
+    const errors = trackConsoleErrors(page);
+    await seedEnglishLocale(page);
+
+    await page.goto('/app/');
+    await page.waitForSelector('header');
+    await page.waitForSelector('canvas');
+
+    const firstPage = page.locator('[id^="page-"]').first();
+    const activeCanvas = firstPage.locator('canvas:not(.pointer-events-none)').first();
+    const box = await activeCanvas.boundingBox();
+    expect(box).not.toBeNull();
+
+    const sampleCommittedRegion = async () =>
+      firstPage.evaluate((el) => {
+        const bgAndCommitted = Array.from(el.querySelectorAll('canvas.pointer-events-none'));
+        const c = bgAndCommitted[1] as HTMLCanvasElement | undefined;
+        if (!c || c.width === 0 || c.height === 0) {
+          return { nonTransparentCount: 0, avgLum: -1 };
+        }
+        const ctx = c.getContext('2d');
+        if (!ctx) return { nonTransparentCount: 0, avgLum: -1 };
+        const rect = c.getBoundingClientRect();
+        const sx = c.width / Math.max(1, rect.width);
+        const sy = c.height / Math.max(1, rect.height);
+        const rx = Math.max(0, Math.floor(130 * sx));
+        const ry = Math.max(0, Math.floor(325 * sy));
+        const rw = Math.max(1, Math.min(c.width - rx, Math.ceil(160 * sx)));
+        const rh = Math.max(1, Math.min(c.height - ry, Math.ceil(30 * sy)));
+        const data = ctx.getImageData(rx, ry, rw, rh).data;
+        let nonTransparentCount = 0;
+        let lumSum = 0;
+        for (let i = 0; i < data.length; i += 4) {
+          const a = data[i + 3];
+          if (a > 120) {
+            const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+            nonTransparentCount++;
+            lumSum += lum;
+          }
+        }
+        return {
+          nonTransparentCount,
+          avgLum: nonTransparentCount > 0 ? lumSum / nonTransparentCount : -1,
+        };
+      });
+
+    const baseline = await sampleCommittedRegion();
+
+    // Draw a bold horizontal dark stroke across y=340 relative to the canvas
+    await page.getByTestId('tool-ballpoint-btn').click();
+    await page.mouse.move(box!.x + 140, box!.y + 340);
+    await page.mouse.down();
+    await page.mouse.move(box!.x + 280, box!.y + 340, { steps: 10 });
+    await page.mouse.up();
+
+    // Verify ink pixels appear on committed canvas in Light mode (dark ink => low luminance)
+    await expect
+      .poll(
+        async () => {
+          const s = await sampleCommittedRegion();
+          return s.nonTransparentCount > baseline.nonTransparentCount + 15 && s.avgLum < 120;
+        },
+        { timeout: 5_000 }
+      )
+      .toBe(true);
+
+    // Switch to Charcoal Dark mode -> Smart Ink must adapt dark ink to light luminance (not stay invisible)
+    const themeTrigger = page.locator('header button[title*="Theme" i]').first();
+    await themeTrigger.click();
+    await page.getByRole('button', { name: /Charcoal Dark/i }).first().click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+
+    await expect
+      .poll(
+        async () => {
+          const s = await sampleCommittedRegion();
+          return s.nonTransparentCount > baseline.nonTransparentCount + 15 && s.avgLum > 140;
+        },
+        { timeout: 5_000 }
+      )
+      .toBe(true);
+
+    // Erase across the stroke with the eraser tool -> ink pixels must return to baseline
+    await page.getByTestId('tool-eraser-btn').click();
+    await page.mouse.move(box!.x + 135, box!.y + 340);
+    await page.mouse.down();
+    await page.mouse.move(box!.x + 285, box!.y + 340, { steps: 12 });
+    await page.mouse.up();
+
+    await expect
+      .poll(
+        async () => {
+          const s = await sampleCommittedRegion();
+          return s.nonTransparentCount <= baseline.nonTransparentCount;
+        },
+        { timeout: 5_000 }
+      )
+      .toBe(true);
+
+    expect(errors).toEqual([]);
+  });
 });

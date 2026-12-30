@@ -1,7 +1,38 @@
 import { env, pipeline } from '@huggingface/transformers';
+import {
+  resolveLocalOrtWasmPaths,
+  verifyLocalOrtWasmIntegrity,
+  type OrtWasmPaths,
+} from './ortWasmConfig';
 
 env.allowLocalModels = false;
 env.useBrowserCache = true;
+
+// Bind onnxruntime-web WASM assets strictly to same-origin bundled files (no external CDN).
+let localOrtPaths: OrtWasmPaths | null = null;
+if (typeof self !== 'undefined' && self.location?.origin) {
+  localOrtPaths = resolveLocalOrtWasmPaths(
+    self.location.origin,
+    import.meta.env.BASE_URL || '/'
+  );
+  if (env.backends.onnx.wasm) {
+    env.backends.onnx.wasm.wasmPaths = { ...localOrtPaths };
+  }
+}
+
+let wasmIntegrityPromise: Promise<void> | null = null;
+function ensureLocalWasmIntegrity(): Promise<void> {
+  if (!localOrtPaths) return Promise.resolve();
+  if (!wasmIntegrityPromise) {
+    const integrity =
+      typeof __ORT_WASM_INTEGRITY__ !== 'undefined' ? __ORT_WASM_INTEGRITY__ : undefined;
+    wasmIntegrityPromise = verifyLocalOrtWasmIntegrity(localOrtPaths, integrity).catch((err) => {
+      wasmIntegrityPromise = null;
+      throw err;
+    });
+  }
+  return wasmIntegrityPromise;
+}
 
 type WorkerRequest =
   | { type: 'preload'; id: number; modelId: string }
@@ -56,6 +87,7 @@ function getPipeline(modelId: string, requestId: number): Promise<ImageToTextFn>
         // Ignore cleanup errors from a failed or already-disposed pipeline
       }
     }
+    await ensureLocalWasmIntegrity();
     const device = await detectDevice();
     const pipe = await pipeline('image-to-text', modelId, {
       dtype: 'q8',

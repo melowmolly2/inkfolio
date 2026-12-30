@@ -130,6 +130,7 @@ pub(crate) fn canonicalize_existing_read_file(path: &Path) -> Result<PathBuf, St
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod ink_import;
 
+mod keychain;
 mod windows_clipboard;
 mod windows_ocr;
 
@@ -1007,7 +1008,11 @@ pub fn run() {
             ink_import::read_local_file_bytes,
             windows_ocr::is_windows_ocr_available,
             windows_ocr::run_windows_ocr,
-            windows_clipboard::write_png_to_windows_clipboard
+            windows_clipboard::write_png_to_windows_clipboard,
+            keychain::is_keychain_available,
+            keychain::keychain_get_secret,
+            keychain::keychain_set_secret,
+            keychain::keychain_delete_secret
         ])
         .run(tauri::generate_context!())
         .expect("error while running InkFolio Tauri application");

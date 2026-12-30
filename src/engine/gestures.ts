@@ -8,6 +8,7 @@ import type {
   StrokePoint,
 } from '../types/note';
 import { computeShapeBBox, hitTestStroke } from './strokeRenderer';
+import { queryStrokesInRect } from './spatialIndex';
 
 function getStrokeHalfWidth(stroke: Stroke): number {
   const mult = stroke.tool === 'highlighter' ? 1.55 : 0.5;
@@ -1001,7 +1002,8 @@ export function selectByLasso(
     if (maxY > bbox.maxY) bbox.maxY = maxY;
   };
 
-  for (const stroke of page.strokes) {
+  const candidateStrokes = queryStrokesInRect(page.strokes, pMinX, pMinY, pMaxX, pMaxY);
+  for (const stroke of candidateStrokes) {
     if (
       stroke.bbox.maxX < pMinX ||
       stroke.bbox.minX > pMaxX ||

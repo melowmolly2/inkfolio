@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
@@ -8,6 +8,76 @@ import { defineConfig, type Plugin } from 'vite';
 const pkg = JSON.parse(
   readFileSync(resolve(import.meta.dirname, 'package.json'), 'utf-8')
 ) as { version: string };
+
+const ORT_DIST_DIR = resolve(import.meta.dirname, 'node_modules/onnxruntime-web/dist');
+const ORT_MJS_FILE = 'ort-wasm-simd-threaded.asyncify.mjs';
+const ORT_WASM_FILE = 'ort-wasm-simd-threaded.asyncify.wasm';
+
+function computeOrtWasmIntegrity(): {
+  version: string;
+  mjsSha256: string;
+  wasmSha256: string;
+} {
+  const ortPkgPath = resolve(import.meta.dirname, 'node_modules/onnxruntime-web/package.json');
+  const mjsPath = resolve(ORT_DIST_DIR, ORT_MJS_FILE);
+  const wasmPath = resolve(ORT_DIST_DIR, ORT_WASM_FILE);
+  const version = existsSync(ortPkgPath)
+    ? ((JSON.parse(readFileSync(ortPkgPath, 'utf-8')) as { version?: string }).version ?? '')
+    : '';
+  const mjsSha256 = existsSync(mjsPath)
+    ? createHash('sha256').update(readFileSync(mjsPath)).digest('hex')
+    : '';
+  const wasmSha256 = existsSync(wasmPath)
+    ? createHash('sha256').update(readFileSync(wasmPath)).digest('hex')
+    : '';
+  return { version, mjsSha256, wasmSha256 };
+}
+
+const ortWasmIntegrity = computeOrtWasmIntegrity();
+
+function inkfolioOrtWasmPlugin(): Plugin {
+  let outDir = resolve(import.meta.dirname, 'dist');
+  const files: Record<string, { filePath: string; mime: string }> = {
+    [ORT_MJS_FILE]: {
+      filePath: resolve(ORT_DIST_DIR, ORT_MJS_FILE),
+      mime: 'text/javascript; charset=utf-8',
+    },
+    [ORT_WASM_FILE]: {
+      filePath: resolve(ORT_DIST_DIR, ORT_WASM_FILE),
+      mime: 'application/wasm',
+    },
+  };
+
+  return {
+    name: 'inkfolio-ort-wasm',
+    configResolved(config) {
+      outDir = resolve(config.root, config.build.outDir);
+    },
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const pathname = (req.url ?? '').split('?')[0];
+        for (const [name, meta] of Object.entries(files)) {
+          if (pathname.endsWith(`/ort/${name}`) && existsSync(meta.filePath)) {
+            res.setHeader('Content-Type', meta.mime);
+            res.setHeader('Cache-Control', 'public, max-age=3600');
+            res.end(readFileSync(meta.filePath));
+            return;
+          }
+        }
+        next();
+      });
+    },
+    closeBundle() {
+      const targetDir = resolve(outDir, 'ort');
+      mkdirSync(targetDir, { recursive: true });
+      for (const [name, meta] of Object.entries(files)) {
+        if (existsSync(meta.filePath)) {
+          copyFileSync(meta.filePath, resolve(targetDir, name));
+        }
+      }
+    },
+  };
+}
 
 function inkfolioSwPrecachePlugin(): Plugin {
   let outDir = resolve(import.meta.dirname, 'dist');
@@ -84,8 +154,9 @@ export default defineConfig({
   base: process.env.VITE_BASE_PATH || '/',
   define: {
     __APP_VERSION__: JSON.stringify(pkg.version),
+    __ORT_WASM_INTEGRITY__: JSON.stringify(ortWasmIntegrity),
   },
-  plugins: [react(), tailwindcss(), inkfolioSwPrecachePlugin()],
+  plugins: [react(), tailwindcss(), inkfolioOrtWasmPlugin(), inkfolioSwPrecachePlugin()],
   clearScreen: false,
   server: {
     port: 5173,

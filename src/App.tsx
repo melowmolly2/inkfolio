@@ -33,6 +33,7 @@ import { parseCollabInviteLink } from './storage/collabCrypto';
 import { computeNotebookContentHash, isTauriRuntime } from './storage/localSync';
 import { checkForAppUpdate } from './storage/updater';
 import { loadGitHubConfig, syncAllWithGitHub } from './storage/githubSync';
+import { hydrateSecureSecrets } from './storage/secureSecrets';
 import { loadWebDavConfig, syncAllWithWebDav } from './storage/webdavSync';
 import {
   flushPendingNotebookSaves,
@@ -47,6 +48,9 @@ const ConflictDiffModal = lazy(() =>
 const InfiniteCanvasHud = lazy(() => import('./components/InfiniteCanvasHud'));
 const ExportModal = lazy(() =>
   import('./components/ExportModal').then((m) => ({ default: m.ExportModal }))
+);
+const ActiveRecallModal = lazy(() =>
+  import('./components/ActiveRecallModal').then((m) => ({ default: m.ActiveRecallModal }))
 );
 const NewNotebookModal = lazy(() =>
   import('./components/NewNotebookModal').then((m) => ({ default: m.NewNotebookModal }))
@@ -129,6 +133,7 @@ export function App() {
     pageOverviewOpen,
     newNotebookOpen,
     exportOpen,
+    activeRecallOpen,
     webdavModalOpen,
     ocrModalOpen,
     helpModalOpen,
@@ -183,6 +188,7 @@ export function App() {
         pageOverviewOpen: s.pageOverviewOpen,
         newNotebookOpen: s.newNotebookOpen,
         exportOpen: s.exportOpen,
+        activeRecallOpen: s.activeRecallOpen,
         webdavModalOpen: s.webdavModalOpen,
         ocrModalOpen: s.ocrModalOpen,
         helpModalOpen: s.helpModalOpen,
@@ -478,6 +484,7 @@ export function App() {
       void runAutoSync('webdav', 'resume');
     };
 
+    void hydrateSecureSecrets();
     scheduleAll();
     window.addEventListener('inkfolio:cloud:config-changed', scheduleAll);
     window.addEventListener('online', handleResume);
@@ -728,6 +735,7 @@ export function App() {
         st.ocrModalOpen ||
         st.webdavModalOpen ||
         st.exportOpen ||
+        st.activeRecallOpen ||
         st.newNotebookOpen ||
         st.pageOverviewOpen ||
         st.searchOpen ||
@@ -822,6 +830,11 @@ export function App() {
         if (st.webdavModalOpen) {
           e.preventDefault();
           st.setWebdavModalOpen(false);
+          return;
+        }
+        if (st.activeRecallOpen) {
+          e.preventDefault();
+          st.setActiveRecallOpen(false);
           return;
         }
         if (st.exportOpen) {
@@ -1364,6 +1377,7 @@ export function App() {
         {pageOverviewOpen && <PageOverviewModal />}
         {newNotebookOpen && <NewNotebookModal />}
         {exportOpen && <ExportModal />}
+        {activeRecallOpen && <ActiveRecallModal />}
         {webdavModalOpen && <WebDavSyncModal />}
         {ocrModalOpen && <OcrModal />}
         {helpModalOpen && <HelpModal />}

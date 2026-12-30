@@ -17,6 +17,7 @@ import {
   type GitHubSyncConfig,
 } from '../storage/githubSync';
 import { computeNotebookContentHash } from '../storage/localSync';
+import { hydrateSecureSecrets, isUsingOsKeychain } from '../storage/secureSecrets';
 import {
   loadWebDavConfig,
   saveWebDavConfig,
@@ -55,6 +56,7 @@ function CloudSyncModalContent() {
   const [tab, setTab] = useState<CloudProviderTab>(() => loadInitialTab());
   const [webdavConfig, setWebdavConfig] = useState<WebDavConfigWithE2ee>(() => loadWebDavConfig());
   const [githubConfig, setGithubConfig] = useState<GitHubSyncConfigWithE2ee>(() => loadGitHubConfig());
+  const [osKeychainActive, setOsKeychainActive] = useState<boolean>(() => isUsingOsKeychain());
   const [testing, setTesting] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string; warnings?: string[] } | null>(null);
@@ -62,6 +64,14 @@ function CloudSyncModalContent() {
 
   useEffect(() => {
     mountedRef.current = true;
+    void hydrateSecureSecrets().then((active) => {
+      if (!mountedRef.current) return;
+      setOsKeychainActive(active);
+      if (active) {
+        setGithubConfig(loadGitHubConfig());
+        setWebdavConfig(loadWebDavConfig());
+      }
+    });
     return () => {
       mountedRef.current = false;
     };
@@ -324,7 +334,13 @@ function CloudSyncModalContent() {
                   onChange={(e) => updateGitHub({ rememberToken: e.target.checked })}
                   className="rounded border-zinc-300 text-blue-600"
                 />
-                <span>{t('github.rememberToken')}</span>
+                <span>
+                  {osKeychainActive
+                    ? lang === 'vi'
+                      ? 'Ghi nhớ token trong OS Keychain (Credential Manager)'
+                      : 'Remember token in OS Keychain'
+                    : t('github.rememberToken')}
+                </span>
               </label>
 
               <div className="space-y-1.5 rounded-xl border border-zinc-200/80 bg-zinc-50/70 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-800/40">
@@ -480,7 +496,13 @@ function CloudSyncModalContent() {
                   onChange={(e) => updateWebDav({ rememberPassword: e.target.checked })}
                   className="rounded border-zinc-300 text-blue-600"
                 />
-                <span>{t('webdav.rememberPassword')}</span>
+                <span>
+                  {osKeychainActive
+                    ? lang === 'vi'
+                      ? 'Ghi nhớ mật khẩu trong OS Keychain (Credential Manager)'
+                      : 'Remember password in OS Keychain'
+                    : t('webdav.rememberPassword')}
+                </span>
               </label>
 
               <div className="space-y-1.5 rounded-xl border border-zinc-200/80 bg-zinc-50/70 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-800/40">

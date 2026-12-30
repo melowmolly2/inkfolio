@@ -4,6 +4,7 @@ import {
   ArrowClockwise,
   ArrowCounterClockwise,
   ArrowsOutLineHorizontal,
+  Cards,
   Check,
   CloudArrowUp,
   CloudCheck,
@@ -35,6 +36,7 @@ import {
   UsersThree,
   X,
 } from '@phosphor-icons/react';
+import { countNotebookTapes } from '../engine/activeRecall';
 import { APP_THEMES, getTheme } from '../engine/themes';
 import { stepZoom } from '../engine/zoom';
 import { LANGUAGE_OPTIONS, getLocaleCode, useT, type TranslationKey } from '../i18n';
@@ -65,6 +67,8 @@ export function TopBar({
     setSidebarOpen,
     setSearchOpen,
     setExportOpen,
+    setActiveRecallOpen,
+    activeNbTapeCount,
     setPageOverviewOpen,
     pdfOutlineOpen,
     setPdfOutlineOpen,
@@ -119,6 +123,8 @@ export function TopBar({
         setSidebarOpen: s.setSidebarOpen,
         setSearchOpen: s.setSearchOpen,
         setExportOpen: s.setExportOpen,
+        setActiveRecallOpen: s.setActiveRecallOpen,
+        activeNbTapeCount: countNotebookTapes(nb),
         setPageOverviewOpen: s.setPageOverviewOpen,
         pdfOutlineOpen: s.pdfOutlineOpen,
         setPdfOutlineOpen: s.setPdfOutlineOpen,
@@ -1290,6 +1296,26 @@ export function TopBar({
             </div>
           )}
         </div>
+
+        <button
+          type="button"
+          disabled={!activeNbId}
+          onClick={() => setActiveRecallOpen(true)}
+          title={
+            lang === 'vi'
+              ? `Ôn tập chủ động từ Tape (${activeNbTapeCount} thẻ)`
+              : `Active Recall from Tape (${activeNbTapeCount} cards)`
+          }
+          className="relative flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 hover:border-amber-400 hover:bg-amber-50/70 hover:text-amber-800 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-amber-950/40 dark:hover:text-amber-300 transition-all"
+        >
+          <Cards size={15} />
+          <span className="hidden lg:inline">{lang === 'vi' ? 'Ôn tập' : 'Recall'}</span>
+          {activeNbTapeCount > 0 && (
+            <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-amber-800 dark:bg-amber-900/50 dark:text-amber-200">
+              {activeNbTapeCount}
+            </span>
+          )}
+        </button>
 
         <button
           type="button"

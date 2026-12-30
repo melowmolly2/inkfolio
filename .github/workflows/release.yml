@@ -82,6 +82,18 @@ jobs:
           includeUpdaterJson: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
           args: ${{ steps.build_args.outputs.args }}
 
+      - name: Generate WinGet manifests
+        if: matrix.platform == 'windows-latest' && startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: ./scripts/generate-winget-manifests.ps1
+
+      - name: Upload WinGet manifests artifact
+        if: matrix.platform == 'windows-latest' && startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: InkFolio-winget-manifests
+          path: store/winget/manifests/**
+
   build-android:
     name: Build & Sign Android APK (aarch64)
     needs: publish-tauri

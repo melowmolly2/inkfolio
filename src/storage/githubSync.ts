@@ -31,6 +31,8 @@ import {
   type TombstoneMap,
 } from './localSync';
 
+import { getCachedSecret, isUsingOsKeychain, persistSecret } from './secureSecrets';
+
 export interface GitHubSyncConfig {
   repo: string; // "owner/repo" or full GitHub URL
   branch: string;
@@ -255,15 +257,20 @@ export function loadGitHubConfig(): GitHubSyncConfig {
     const raw = localStorage.getItem(GITHUB_CONFIG_STORAGE_KEY);
     if (!raw) return { ...DEFAULT_GITHUB_CONFIG };
     const parsed = JSON.parse(raw) as Partial<GitHubSyncConfig>;
-    const rememberedPassphrase =
-      parsed.rememberE2eePassphrase && typeof parsed.e2eePassphrase === 'string'
-        ? parsed.e2eePassphrase
-        : '';
+    const cachedToken = parsed.rememberToken ? getCachedSecret('github_token') : undefined;
+    const cachedPassphrase = parsed.rememberE2eePassphrase
+      ? getCachedSecret('github_e2ee_passphrase')
+      : undefined;
+    const rememberedPassphrase = parsed.rememberE2eePassphrase
+      ? (cachedPassphrase ?? (typeof parsed.e2eePassphrase === 'string' ? parsed.e2eePassphrase : ''))
+      : '';
     return {
       repo: typeof parsed.repo === 'string' ? parsed.repo : '',
       branch: typeof parsed.branch === 'string' && parsed.branch.trim() ? parsed.branch.trim() : 'main',
       basePath: typeof parsed.basePath === 'string' ? parsed.basePath : 'inkfolio',
-      token: parsed.rememberToken && typeof parsed.token === 'string' ? parsed.token : '',
+      token: parsed.rememberToken
+        ? (cachedToken ?? (typeof parsed.token === 'string' ? parsed.token : ''))
+        : '',
       rememberToken: Boolean(parsed.rememberToken),
       e2eePassphrase: rememberedPassphrase,
       rememberE2eePassphrase: Boolean(parsed.rememberE2eePassphrase),
@@ -278,11 +285,19 @@ export function loadGitHubConfig(): GitHubSyncConfig {
 
 export function saveGitHubConfig(config: GitHubSyncConfig): void {
   try {
+    persistSecret('github_token', config.token, Boolean(config.rememberToken));
+    persistSecret(
+      'github_e2ee_passphrase',
+      config.e2eePassphrase ?? '',
+      Boolean(config.rememberE2eePassphrase)
+    );
     if (typeof localStorage === 'undefined') return;
+    const storeInKeychain = isUsingOsKeychain();
     const toPersist: GitHubSyncConfig = {
       ...config,
-      token: config.rememberToken ? config.token : '',
-      e2eePassphrase: config.rememberE2eePassphrase ? (config.e2eePassphrase ?? '') : '',
+      token: !storeInKeychain && config.rememberToken ? config.token : '',
+      e2eePassphrase:
+        !storeInKeychain && config.rememberE2eePassphrase ? (config.e2eePassphrase ?? '') : '',
       e2eeEnabled: Boolean(config.e2eePassphrase?.trim()) || Boolean(config.e2eeEnabled),
       autoSync: Boolean(config.autoSync),
       autoSyncIntervalMin: clampAutoSyncInterval(config.autoSyncIntervalMin),

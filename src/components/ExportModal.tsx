@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Cards,
   FileCode,
   FileImage,
   FilePdf,
@@ -8,6 +9,7 @@ import {
   PenNib,
   X,
 } from '@phosphor-icons/react';
+import { countNotebookTapes } from '../engine/activeRecall';
 import { useT } from '../i18n';
 import { exportNotebookBackupJSON } from '../storage/localSync';
 import { useAppStore } from '../store/useAppStore';
@@ -19,7 +21,8 @@ export function ExportModal() {
 }
 
 function ExportModalContent() {
-  const { t } = useT();
+  const { t, lang } = useT();
+  const isVi = lang === 'vi';
   const {
     setExportOpen,
     notebooks,
@@ -66,7 +69,7 @@ function ExportModalContent() {
   const exportTheme = useLightPaper ? 'light' : themeId;
 
   const runExport = async (
-    kind: 'pdf' | 'png' | 'svg' | 'json' | 'xopp' | 'excalidraw' | 'inkml'
+    kind: 'pdf' | 'png' | 'svg' | 'json' | 'xopp' | 'excalidraw' | 'inkml' | 'apkg'
   ) => {
     if (busyRef.current) return;
     busyRef.current = true;
@@ -101,6 +104,13 @@ function ExportModalContent() {
         const { exportNotebookToInkML } = await import('../engine/formats/inkml');
         res = await exportNotebookToInkML(activeNb);
         fallbackToast = t('export.toastInkml');
+      } else if (kind === 'apkg') {
+        const { exportNotebookToAnkiApkg } = await import('../engine/formats/ankiApkg');
+        const apkgRes = await exportNotebookToAnkiApkg(activeNb, exportTheme);
+        res = apkgRes;
+        fallbackToast = isVi
+          ? `Đã xuất ${apkgRes.cardCount} thẻ Anki (.apkg).`
+          : `Exported ${apkgRes.cardCount} Anki cards (.apkg).`;
       }
       if (!res?.saved) return;
       showToast(res.path ? t('export.savedAt', { path: res.path }) : fallbackToast);
@@ -235,7 +245,7 @@ function ExportModalContent() {
             {t('export.otherFormats')}
           </div>
 
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
             <button
               type="button"
               disabled={busy !== null}
@@ -273,6 +283,30 @@ function ExportModalContent() {
                 W3C InkML
               </span>
               <span className="text-[10px] text-zinc-500">.inkml</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={busy !== null || countNotebookTapes(activeNb) === 0}
+              title={
+                countNotebookTapes(activeNb) === 0
+                  ? isVi
+                    ? 'Thêm miếng che Tape để xuất thẻ Anki'
+                    : 'Add Study Tape blocks to export Anki cards'
+                  : isVi
+                    ? `Xuất ${countNotebookTapes(activeNb)} thẻ từ Tape`
+                    : `Export ${countNotebookTapes(activeNb)} Tape flashcards`
+              }
+              onClick={() => void runExport('apkg')}
+              className="flex flex-col items-center gap-1 rounded-xl border border-zinc-200 p-2.5 text-center hover:border-blue-500 hover:bg-blue-50/40 disabled:opacity-40 dark:border-zinc-700 dark:hover:bg-zinc-800 transition-colors"
+            >
+              <Cards size={18} className="text-sky-600" />
+              <span className="text-[11px] font-semibold text-zinc-900 dark:text-zinc-100">
+                Anki Deck
+              </span>
+              <span className="text-[10px] text-zinc-500">
+                .apkg ({countNotebookTapes(activeNb)})
+              </span>
             </button>
           </div>
         </div>

@@ -17,6 +17,7 @@ import {
 } from '../engine/paperRenderer';
 import { createStampStrokes, type StampKind } from '../engine/stamps';
 import { hitTestStroke, splitStrokeByEraser } from '../engine/strokeRenderer';
+import { queryStrokeIndexSetInRect, queryStrokesInRect } from '../engine/spatialIndex';
 import { translate } from '../i18n/translations';
 import { saveAsset } from '../storage/db';
 import {
@@ -544,10 +545,35 @@ export function createPageAndContentActions(
       const page = nb?.pages.find((p) => p.id === pageId);
       if (!page) return false;
 
+      let pMinX = Infinity;
+      let pMinY = Infinity;
+      let pMaxX = -Infinity;
+      let pMaxY = -Infinity;
+      for (const pt of points) {
+        if (pt.x < pMinX) pMinX = pt.x;
+        if (pt.y < pMinY) pMinY = pt.y;
+        if (pt.x > pMaxX) pMaxX = pt.x;
+        if (pt.y > pMaxY) pMaxY = pt.y;
+      }
+
       if (mode === 'partial') {
+        const candidateIndices = queryStrokeIndexSetInRect(
+          page.strokes,
+          pMinX - radius,
+          pMinY - radius,
+          pMaxX + radius,
+          pMaxY + radius
+        );
+        if (candidateIndices && candidateIndices.size === 0) return false;
+
         let didSplitOrErase = false;
         const nextStrokes: Stroke[] = [];
-        for (const s of page.strokes) {
+        for (let i = 0; i < page.strokes.length; i++) {
+          const s = page.strokes[i];
+          if (candidateIndices && !candidateIndices.has(i)) {
+            nextStrokes.push(s);
+            continue;
+          }
           const split = splitStrokeByEraser(s, points, radius);
           if (split === null) {
             nextStrokes.push(s);
@@ -566,22 +592,18 @@ export function createPageAndContentActions(
         return true;
       }
 
-      let pMinX = Infinity;
-      let pMinY = Infinity;
-      let pMaxX = -Infinity;
-      let pMaxY = -Infinity;
-      for (const pt of points) {
-        if (pt.x < pMinX) pMinX = pt.x;
-        if (pt.y < pMinY) pMinY = pt.y;
-        if (pt.x > pMaxX) pMaxX = pt.x;
-        if (pt.y > pMaxY) pMaxY = pt.y;
-      }
-
       const onlyHighlighter = mode === 'highlighter';
+      const candidates = queryStrokesInRect(
+        page.strokes,
+        pMinX - radius,
+        pMinY - radius,
+        pMaxX + radius,
+        pMaxY + radius
+      );
       const hitIds: string[] = [];
-      for (const s of page.strokes) {
+      for (const s of candidates) {
         if (onlyHighlighter && s.tool !== 'highlighter') continue;
-        const pad = radius + s.size * 0.6;
+        const pad = radius + s.size * (s.tool === 'highlighter' ? 1.55 : 0.6);
         if (
           s.bbox.maxX < pMinX - pad ||
           s.bbox.minX > pMaxX + pad ||
