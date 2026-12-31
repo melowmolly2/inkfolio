@@ -70,6 +70,9 @@ const PdfOutlinePanel = lazy(() =>
 const SearchModal = lazy(() =>
   import('./components/SearchModal').then((m) => ({ default: m.SearchModal }))
 );
+const TrashModal = lazy(() =>
+  import('./components/TrashModal').then((m) => ({ default: m.TrashModal }))
+);
 const SplitViewPane = lazy(() =>
   import('./components/SplitViewPane').then((m) => ({ default: m.SplitViewPane }))
 );
@@ -134,6 +137,7 @@ export function App() {
     splitRatio,
     setSplitRatio,
     searchOpen,
+    trashModalOpen,
     pageOverviewOpen,
     newNotebookOpen,
     exportOpen,
@@ -190,6 +194,7 @@ export function App() {
         splitRatio: s.splitRatio,
         setSplitRatio: s.setSplitRatio,
         searchOpen: s.searchOpen,
+        trashModalOpen: s.trashModalOpen,
         pageOverviewOpen: s.pageOverviewOpen,
         newNotebookOpen: s.newNotebookOpen,
         exportOpen: s.exportOpen,
@@ -744,6 +749,7 @@ export function App() {
         st.newNotebookOpen ||
         st.pageOverviewOpen ||
         st.searchOpen ||
+        st.trashModalOpen ||
         st.onboardingOpen
       ) {
         return true;
@@ -760,6 +766,12 @@ export function App() {
       if (e.key === 'F11') {
         e.preventDefault();
         void toggleFocusMode();
+        return;
+      }
+
+      if (mod && e.shiftKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        setSearchOpen(true, '> ');
         return;
       }
 
@@ -860,6 +872,11 @@ export function App() {
         if (st.searchOpen) {
           e.preventDefault();
           st.setSearchOpen(false);
+          return;
+        }
+        if (st.trashModalOpen) {
+          e.preventDefault();
+          st.setTrashModalOpen(false);
           return;
         }
         if (st.onboardingOpen) {
@@ -1386,6 +1403,7 @@ export function App() {
       <FloatingToolbar />
       <Suspense fallback={null}>
         {searchOpen && <SearchModal />}
+        {trashModalOpen && <TrashModal />}
         {pageOverviewOpen && <PageOverviewModal />}
         {newNotebookOpen && <NewNotebookModal />}
         {exportOpen && <ExportModal />}

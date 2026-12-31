@@ -3,8 +3,11 @@ import {
   ArrowSquareOut,
   BookOpen,
   Bug,
+  Check,
   CloudArrowUp,
   Compass,
+  Copy,
+  EnvelopeSimple,
   GithubLogo,
   Globe,
   HandPointing,
@@ -20,8 +23,20 @@ import {
   Shapes,
   Sparkle,
   Storefront,
+  Trash,
   X,
+  XLogo,
 } from '@phosphor-icons/react';
+import {
+  DEVELOPER_EMAIL,
+  DEVELOPER_X_HANDLE,
+  DEVELOPER_X_URL,
+  buildBugReportMailtoUrl,
+  buildDiagnosticsReport,
+  buildGitHubIssueUrl,
+  clearCrashLogs,
+  loadCrashLogs,
+} from '../engine/crashReporter';
 import { useT } from '../i18n';
 import { checkForAppUpdate, type UpdateCheckResult } from '../storage/updater';
 import { useAppStore } from '../store/useAppStore';
@@ -55,7 +70,8 @@ function ShortcutRow({ keys, label }: { keys: string[]; label: string }) {
 }
 
 function HelpModalContent() {
-  const { t } = useT();
+  const { t, lang } = useT();
+  const isVi = lang === 'vi';
   const setHelpModalOpen = useAppStore((s) => s.setHelpModalOpen);
   const setOnboardingOpen = useAppStore((s) => s.setOnboardingOpen);
   const createWelcomeNotebook = useAppStore((s) => s.createWelcomeNotebook);
@@ -64,6 +80,24 @@ function HelpModalContent() {
   const [updateInstalling, setUpdateInstalling] = useState(false);
   const [updatePct, setUpdatePct] = useState<number | null>(null);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
+  const [crashCount, setCrashCount] = useState(() => loadCrashLogs().length);
+  const [diagCopied, setDiagCopied] = useState(false);
+
+  const handleCopyDiagnostics = async () => {
+    const report = buildDiagnosticsReport({ appVersion: APP_VERSION });
+    try {
+      await navigator.clipboard.writeText(report);
+      setDiagCopied(true);
+      window.setTimeout(() => setDiagCopied(false), 2200);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleClearCrashLogs = () => {
+    clearCrashLogs();
+    setCrashCount(0);
+  };
 
   const handleCheckUpdates = async () => {
     setUpdateChecking(true);
@@ -425,6 +459,58 @@ function HelpModalContent() {
                 )}
               </div>
 
+              <div className="rounded-xl border border-zinc-200/80 bg-zinc-50/70 p-3.5 dark:border-zinc-800 dark:bg-zinc-800/40">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                      {isVi ? 'Chẩn đoán & Báo lỗi' : 'Diagnostics & Bug Report'}
+                    </div>
+                    <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                      {crashCount > 0
+                        ? isVi
+                          ? `Đã ghi nhận ${crashCount} lỗi gần đây (đã ẩn dữ liệu cá nhân)`
+                          : `${crashCount} recent error log(s) captured (sanitized)`
+                        : isVi
+                          ? 'Chưa ghi nhận lỗi nào · Không gửi dữ liệu nền'
+                          : 'No errors recorded · Zero background telemetry'}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="copy-diagnostics-btn"
+                      onClick={() => void handleCopyDiagnostics()}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                    >
+                      {diagCopied ? (
+                        <Check size={13} className="text-emerald-600" />
+                      ) : (
+                        <Copy size={13} />
+                      )}
+                      <span>
+                        {diagCopied
+                          ? isVi
+                            ? 'Đã copy'
+                            : 'Copied'
+                          : isVi
+                            ? 'Copy chẩn đoán'
+                            : 'Copy diagnostics'}
+                      </span>
+                    </button>
+                    {crashCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleClearCrashLogs}
+                        title={isVi ? 'Xóa log lỗi' : 'Clear error logs'}
+                        className="rounded-lg border border-zinc-300 bg-white p-1.5 text-zinc-500 hover:text-red-600 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400"
+                      >
+                        <Trash size={13} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <a
                   href="https://github.com/melowmolly2/inkfolio"
@@ -440,7 +526,7 @@ function HelpModalContent() {
                 </a>
 
                 <a
-                  href="https://github.com/melowmolly2/inkfolio/issues"
+                  href={buildGitHubIssueUrl({ appVersion: APP_VERSION })}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="flex items-center justify-between gap-2 rounded-xl border border-zinc-200/80 bg-white px-3.5 py-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-200 dark:hover:bg-zinc-800"
@@ -448,6 +534,30 @@ function HelpModalContent() {
                   <span className="flex items-center gap-2">
                     <Bug size={16} />
                     <span>{t('help.aboutIssues')}</span>
+                  </span>
+                  <ArrowSquareOut size={13} className="text-zinc-400" />
+                </a>
+
+                <a
+                  href={buildBugReportMailtoUrl({ appVersion: APP_VERSION })}
+                  className="flex items-center justify-between gap-2 rounded-xl border border-zinc-200/80 bg-white px-3.5 py-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <EnvelopeSimple size={16} className="shrink-0" />
+                    <span className="truncate">{DEVELOPER_EMAIL}</span>
+                  </span>
+                  <ArrowSquareOut size={13} className="shrink-0 text-zinc-400" />
+                </a>
+
+                <a
+                  href={DEVELOPER_X_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center justify-between gap-2 rounded-xl border border-zinc-200/80 bg-white px-3.5 py-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                >
+                  <span className="flex items-center gap-2">
+                    <XLogo size={16} />
+                    <span>{DEVELOPER_X_HANDLE}</span>
                   </span>
                   <ArrowSquareOut size={13} className="text-zinc-400" />
                 </a>

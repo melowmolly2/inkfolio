@@ -64,6 +64,9 @@ export function renderMarkdownWithMath(
     return token;
   });
 
+  // 2b. Obsidian-style ==highlight== syntax
+  working = working.replace(/==([^\n=]+?)==/g, '<mark class="inkfolio-mark">$1</mark>');
+
   // Restore code spans/blocks before Marked parses Markdown
   for (let i = codeTokens.length - 1; i >= 0; i--) {
     const item = codeTokens[i];

@@ -401,9 +401,13 @@ test.describe('InkFolio E2E Suite', () => {
     // Spawn a text block with Markdown, KaTeX math, and an XSS payload
     await page.getByTestId('tool-text-btn').click();
     await page.mouse.click(box!.x + 160, box!.y + 240);
-    const textarea = pageEl.locator('textarea').first();
-    await expect(textarea).toBeVisible();
-    await textarea.fill('**Bold Heading** $E = mc^2$ <img src=x onerror=alert(1)>');
+    const editor = pageEl.locator('[data-testid="live-markdown-editor"] .cm-content').first();
+    await expect(editor).toBeVisible();
+    await editor.fill('# Live Heading\n**Bold Heading** $E = mc^2$ <img src=x onerror=alert(1)>');
+    // Verify Obsidian-style Live Preview formats the heading while editing (no visible `#`)
+    await expect(pageEl.locator('[data-testid="live-markdown-editor"] .cm-lp-h1')).toContainText(
+      'Live Heading'
+    );
     // Click outside to commit/blur the editor into rendered markdown
     await page.mouse.click(box!.x + 40, box!.y + 40);
 
@@ -624,7 +628,7 @@ test.describe('InkFolio E2E Suite', () => {
     expect(box1).not.toBeNull();
     await page1.getByTestId('tool-text-btn').click();
     await page1.mouse.click(box1!.x + 150, box1!.y + 240);
-    const ta1 = pageEl1.locator('textarea').first();
+    const ta1 = pageEl1.locator('[data-testid="live-markdown-editor"] .cm-content').first();
     await expect(ta1).toBeVisible();
     await ta1.fill('Collab Live Sync E2EE');
     await page1.mouse.click(box1!.x + 30, box1!.y + 30);
@@ -850,7 +854,7 @@ test.describe('InkFolio E2E Suite', () => {
     // Create a text box
     await page.getByTestId('tool-text-btn').click();
     await page.mouse.click(box!.x + 160, box!.y + 220);
-    const textarea = firstPage.locator('textarea').first();
+    const textarea = firstPage.locator('[data-testid="live-markdown-editor"] .cm-content').first();
     await expect(textarea).toBeVisible();
     await textarea.fill('Resizable Note');
 
@@ -886,9 +890,9 @@ test.describe('InkFolio E2E Suite', () => {
     await expect(ctxTextActions).toBeVisible();
     await ctxTextActions.getByTestId('ctx-edit-text-btn').click();
 
-    const reopenedTextarea = firstPage.locator('textarea').first();
+    const reopenedTextarea = firstPage.locator('[data-testid="live-markdown-editor"] .cm-content').first();
     await expect(reopenedTextarea).toBeVisible();
-    await expect(reopenedTextarea).toHaveValue('Resizable Note Updated');
+    await expect(reopenedTextarea).toContainText('Resizable Note Updated');
     await expect(firstPage.getByTestId('text-font-size-select')).toHaveValue('33');
     await reopenedTextarea.fill('Resizable Note Updated!');
     await page.mouse.click(box!.x + 30, box!.y + 30);
@@ -941,7 +945,7 @@ test.describe('InkFolio E2E Suite', () => {
       tableBlockBox!.x + tableBlockBox!.width / 2,
       tableBlockBox!.y + 20
     );
-    const grownTextarea = firstPage.locator('textarea').first();
+    const grownTextarea = firstPage.getByTestId('live-markdown-editor').first();
     await expect(grownTextarea).toBeVisible();
     const grownBox = await grownTextarea.boundingBox();
     expect(grownBox).not.toBeNull();

@@ -601,6 +601,95 @@ export function createFolderAndNotebookActions(
       if (activeId) void setMeta('activeNotebookId', activeId);
     },
 
+    trashNotebook: (notebookId: string) => {
+      const state = get();
+      const targetNb = state.notebooks.find((n) => n.id === notebookId);
+      if (!targetNb || targetNb.trashedAt) return;
+      const now = Date.now();
+      const updatedNb = { ...targetNb, trashedAt: now, updatedAt: now };
+      const nextNotebooks = state.notebooks.map((n) => (n.id === notebookId ? updatedNb : n));
+      const activeCandidates = nextNotebooks.filter((n) => !n.trashedAt);
+      const wasActive = state.activeNotebookId === notebookId;
+      const activeId = wasActive ? (activeCandidates[0]?.id ?? null) : state.activeNotebookId;
+      const activeNb = activeCandidates.find((n) => n.id === activeId);
+
+      set((s) => {
+        const filteredTabs = s.openTabIds.filter((id) => id !== notebookId);
+        const nextTabs =
+          wasActive && activeId && !filteredTabs.includes(activeId)
+            ? [...filteredTabs, activeId]
+            : filteredTabs;
+        return {
+          notebooks: nextNotebooks,
+          openTabIds: nextTabs,
+          splitNotebookId: s.splitNotebookId === notebookId ? null : s.splitNotebookId,
+          conflictModalNotebookId:
+            s.conflictModalNotebookId === notebookId ? null : s.conflictModalNotebookId,
+          activeNotebookId: activeId,
+          ...(wasActive
+            ? {
+                activePageId: activeNb?.pages[0]?.id ?? null,
+                selection: null,
+              }
+            : {}),
+        };
+      });
+
+      scheduleNotebookSave(updatedNb, get, set);
+      if (activeId) void setMeta('activeNotebookId', activeId);
+      const isVi = get().language === 'vi';
+      get().showToast(
+        isVi
+          ? `Đã chuyển "${targetNb.title}" vào Thùng rác`
+          : `Moved "${targetNb.title}" to Trash`,
+        {
+          label: isVi ? 'Khôi phục' : 'Undo',
+          onClick: () => get().restoreNotebook(notebookId),
+        }
+      );
+    },
+
+    restoreNotebook: (notebookId: string) => {
+      const state = get();
+      const targetNb = state.notebooks.find((n) => n.id === notebookId);
+      if (!targetNb || !targetNb.trashedAt) return;
+      const restored: typeof targetNb = { ...targetNb, updatedAt: Date.now() };
+      delete restored.trashedAt;
+
+      set((s) => ({
+        notebooks: s.notebooks.map((n) => (n.id === notebookId ? restored : n)),
+        activeNotebookId: notebookId,
+        activePageId: restored.pages[0]?.id ?? null,
+        openTabIds: s.openTabIds.includes(notebookId)
+          ? s.openTabIds
+          : [...s.openTabIds, notebookId],
+        selection: null,
+      }));
+      scheduleNotebookSave(restored, get, set);
+      void setMeta('activeNotebookId', notebookId);
+      const isVi = get().language === 'vi';
+      get().showToast(
+        isVi ? `Đã khôi phục "${restored.title}"` : `Restored "${restored.title}"`
+      );
+    },
+
+    emptyTrash: () => {
+      const trashedIds = get()
+        .notebooks.filter((n) => Boolean(n.trashedAt))
+        .map((n) => n.id);
+      for (const id of trashedIds) {
+        get().deleteNotebook(id);
+      }
+      if (trashedIds.length > 0) {
+        const isVi = get().language === 'vi';
+        get().showToast(
+          isVi
+            ? `Đã dọn sạch ${trashedIds.length} sổ trong Thùng rác`
+            : `Permanently deleted ${trashedIds.length} notebook(s) from Trash`
+        );
+      }
+    },
+
     addTagToNotebook: (notebookId: string, tag: string) => {
       const clean = tag.trim().replace(/^#/, '');
       if (!clean) return;

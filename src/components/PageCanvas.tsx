@@ -32,6 +32,11 @@ import { usePdfBackgroundLayer } from './canvas/usePdfBackgroundLayer';
 import { isPointInImageBlock, usePointerEngine } from './canvas/usePointerEngine';
 import { useSnipSession } from './canvas/useSnipSession';
 import { buildPastedTextBlock, pasteClipboardAtPosition } from './canvas/canvasClipboard';
+import {
+  computeAlignmentGuides,
+  type AlignmentGuideLine,
+  type RectBox,
+} from '../engine/alignmentGuides';
 import { getTheme } from '../engine/themes';
 import { useT } from '../i18n';
 import { setPointerDrawingActive, useAppStore } from '../store/useAppStore';
@@ -221,6 +226,101 @@ export const PageCanvas = memo(function PageCanvas({
 
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
   const [expandedTextId, setExpandedTextId] = useState<string | null>(null);
+  const [alignmentGuides, setAlignmentGuides] = useState<AlignmentGuideLine[]>([]);
+  const [quickConvertBusy, setQuickConvertBusy] = useState(false);
+
+  const handleSnapBlockPosition = useCallback(
+    (moving: { id: string; x: number; y: number; width: number; height: number }) => {
+      const siblings: RectBox[] = [
+        ...page.textBlocks
+          .filter((tb) => tb.id !== moving.id)
+          .map((tb) => ({ id: tb.id, x: tb.x, y: tb.y, width: tb.width, height: tb.height })),
+        ...page.imageBlocks
+          .filter((ib) => ib.id !== moving.id)
+          .map((ib) => ({ id: ib.id, x: ib.x, y: ib.y, width: ib.width, height: ib.height })),
+      ];
+      const result = computeAlignmentGuides(moving, siblings, page.width, page.height);
+      setAlignmentGuides(result.guides);
+      return { x: result.x, y: result.y };
+    },
+    [page.imageBlocks, page.textBlocks, page.width, page.height]
+  );
+
+  const handleBlockDragEnd = useCallback(() => {
+    setAlignmentGuides([]);
+  }, []);
+
+  const handleQuickConvertSelectionToText = useCallback(async () => {
+    const sel = useAppStore.getState().selection;
+    const currentSelection = sel && sel.pageId === page.id ? sel : null;
+    if (!currentSelection || currentSelection.strokeIds.length === 0 || quickConvertBusy) return;
+    const isVi = useAppStore.getState().language === 'vi';
+    const selectedSet = new Set(currentSelection.strokeIds);
+    const strokes = page.strokes.filter((s) => selectedSet.has(s.id));
+    if (strokes.length === 0) return;
+
+    setQuickConvertBusy(true);
+    try {
+      const ocrMod = await import('../engine/handwritingOcr');
+      const cfg = ocrMod.loadOcrConfig();
+      if (!ocrMod.isOcrConfigReady(cfg)) {
+        setOcrModalOpen(true);
+        showToast(
+          isVi
+            ? 'Hãy chọn công cụ OCR trong hộp thoại để chuyển nét viết tay.'
+            : 'Configure an OCR provider in the dialog to convert handwriting.'
+        );
+        return;
+      }
+      const rendered = ocrMod.renderStrokesToPngDataUrl(strokes);
+      if (!rendered) return;
+      const mode = cfg.provider === 'local-math' ? 'math' : (cfg.autoIndexMode ?? 'text');
+      const rawText = await ocrMod.runHandwritingOcr(
+        rendered.base64,
+        cfg,
+        mode,
+        useAppStore.getState().language
+      );
+      const trimmed = rawText.trim();
+      if (!trimmed) {
+        showToast(isVi ? 'Không nhận diện được chữ hoặc công thức.' : 'No text or math recognized.');
+        return;
+      }
+      const content =
+        mode === 'math' && !trimmed.includes('$') ? `$$\n${trimmed}\n$$` : trimmed;
+      const bbox = currentSelection.bbox;
+      const width = Math.max(220, Math.min(page.width - 32, Math.round(bbox.maxX - bbox.minX + 40)));
+      const yBelow = bbox.maxY + 12;
+      const y = yBelow + 80 <= page.height ? yBelow : Math.max(16, bbox.minY);
+      const x = Math.max(16, Math.min(page.width - width - 16, bbox.minX));
+      addTextBlock(page.id, {
+        x,
+        y,
+        width,
+        height: 90,
+        content,
+        fontSize: 16,
+        fontFamily: 'sans',
+        color: '#111827',
+        bgColor: 'rgba(255,255,255,0.92)',
+      });
+      showToast(
+        isVi
+          ? 'Đã chuyển nét viết tay thành Text Box!'
+          : 'Converted handwriting into a Text Box!'
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error
+          ? err.message
+          : isVi
+            ? 'Không thể nhận diện nét viết tay.'
+            : 'Failed to convert handwriting.'
+      );
+    } finally {
+      setQuickConvertBusy(false);
+    }
+  }, [addTextBlock, page.height, page.id, page.strokes, page.width, quickConvertBusy, setOcrModalOpen, showToast]);
   const expandedTextBlock = expandedTextId
     ? (page.textBlocks.find((tb) => tb.id === expandedTextId) ?? null)
     : null;
@@ -872,6 +972,8 @@ export const PageCanvas = memo(function PageCanvas({
                 zoom={zoom}
                 isSelected={Boolean(activeSelection?.imageIds.includes(ib.id))}
                 interactive={activeTool === 'lasso' || Boolean(activeSelection?.imageIds.includes(ib.id))}
+                onSnapPosition={handleSnapBlockPosition}
+                onDragEnd={handleBlockDragEnd}
               />
             ))}
 
@@ -892,6 +994,8 @@ export const PageCanvas = memo(function PageCanvas({
                   setExpandedTextId(tb.id);
                 }}
                 onFinishEdit={() => setEditingTextId((cur) => (cur === tb.id ? null : cur))}
+                onSnapPosition={handleSnapBlockPosition}
+                onDragEnd={handleBlockDragEnd}
                 interactive={
                   activeTool === 'text' ||
                   activeTool === 'lasso' ||
@@ -899,6 +1003,35 @@ export const PageCanvas = memo(function PageCanvas({
                 }
               />
             ))}
+
+            {/* Smart Alignment Guides */}
+            {alignmentGuides.length > 0 && (
+              <div className="pointer-events-none absolute inset-0 z-30">
+                {alignmentGuides.map((g, idx) =>
+                  g.orientation === 'vertical' ? (
+                    <div
+                      key={`v-${idx}-${g.position}`}
+                      style={{
+                        left: g.position * zoom,
+                        top: g.start * zoom,
+                        height: Math.max(2, (g.end - g.start) * zoom),
+                      }}
+                      className="absolute w-px border-l border-dashed border-fuchsia-500/90"
+                    />
+                  ) : (
+                    <div
+                      key={`h-${idx}-${g.position}`}
+                      style={{
+                        top: g.position * zoom,
+                        left: g.start * zoom,
+                        width: Math.max(2, (g.end - g.start) * zoom),
+                      }}
+                      className="absolute h-px border-t border-dashed border-fuchsia-500/90"
+                    />
+                  )
+                )}
+              </div>
+            )}
 
             {/* Study Tape / Flashcard revision masks */}
             {page.tapeBlocks && page.tapeBlocks.length > 0 && (
@@ -945,6 +1078,8 @@ export const PageCanvas = memo(function PageCanvas({
                 recolorSelection={recolorSelection}
                 resizeSelectionStrokes={resizeSelectionStrokes}
                 openOcrModal={() => setOcrModalOpen(true)}
+                onQuickConvertToText={() => void handleQuickConvertSelectionToText()}
+                quickConvertBusy={quickConvertBusy}
                 copySelection={copySelection}
                 duplicateSelection={duplicateSelection}
                 deleteSelection={deleteSelection}

@@ -106,6 +106,7 @@ export interface TextBlock {
   fontFamily?: TextFontFamily;
   color: string;
   bgColor: string;
+  locked?: boolean;
 }
 
 export interface PdfClipRegion {
@@ -183,6 +184,7 @@ export interface Notebook {
   updatedAt: number;
   pages: Page[];
   conflictOfNotebookId?: string;
+  trashedAt?: number;
 }
 
 export interface Folder {

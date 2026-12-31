@@ -8,11 +8,13 @@ import {
   FolderPlus,
   FolderSimple,
   GitMerge,
+  MagnifyingGlass,
   PencilSimple,
   Plus,
   Star,
   Trash,
   UploadSimple,
+  X,
 } from '@phosphor-icons/react';
 import {
   buildFolderTreeOptions,
@@ -22,6 +24,7 @@ import {
 import { getLocaleCode, useT, type Language } from '../i18n';
 import { isTauriRuntime } from '../storage/localSync';
 import { useAppStore } from '../store/useAppStore';
+import { FolderPickerPopover } from './FolderPickerPopover';
 
 function formatRelativeTime(
   ts: number,
@@ -40,12 +43,13 @@ export function Sidebar() {
   const {
     sidebarOpen,
     folders,
-    notebooks,
+    notebooks: allNotebooks,
     activeNotebookId,
     selectNotebook,
     setNewNotebookOpen,
     toggleStarNotebook,
-    deleteNotebook,
+    trashNotebook,
+    setTrashModalOpen,
     moveNotebookToFolder,
     createFolder,
     renameFolder,
@@ -108,6 +112,8 @@ export function Sidebar() {
   const [editingFolderDraft, setEditingFolderDraft] = useState('');
   const [movingFolderId, setMovingFolderId] = useState<string | null>(null);
   const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>({});
+  const [foldersSectionCollapsed, setFoldersSectionCollapsed] = useState(false);
+  const [folderSearchQuery, setFolderSearchQuery] = useState('');
   const [draggingItem, setDraggingItem] = useState<
     { type: 'folder'; id: string } | { type: 'notebook'; id: string } | null
   >(null);
@@ -118,10 +124,27 @@ export function Sidebar() {
   const pdfInputRef = useRef<HTMLInputElement>(null);
   const jsonInputRef = useRef<HTMLInputElement>(null);
 
+  const notebooks = useMemo(
+    () => allNotebooks.filter((n) => !n.trashedAt),
+    [allNotebooks]
+  );
+  const trashedCount = useMemo(
+    () => allNotebooks.filter((n) => Boolean(n.trashedAt)).length,
+    [allNotebooks]
+  );
+
   const folderTree = useMemo(() => buildFolderTreeOptions(folders), [folders]);
 
-  // Compute visible tree items by hiding descendants of collapsed folders
+  // Compute visible tree items by hiding descendants of collapsed folders (or matching search query)
   const visibleFolderTree = useMemo(() => {
+    const q = folderSearchQuery.trim().toLowerCase();
+    if (q) {
+      return folderTree.filter(
+        ({ folder, pathLabel }) =>
+          folder.name.toLowerCase().includes(q) || pathLabel.toLowerCase().includes(q)
+      );
+    }
+
     const parentById = new Map<string, string | null>();
     for (const f of folders) parentById.set(f.id, f.parentId ?? null);
 
@@ -136,7 +159,7 @@ export function Sidebar() {
       }
       return true;
     });
-  }, [folderTree, folders, collapsedFolders]);
+  }, [folderTree, folders, collapsedFolders, folderSearchQuery]);
 
   const activeFolderDescendants = useMemo(() => {
     if (filterMode === 'all' || filterMode === 'starred') return null;
@@ -375,12 +398,22 @@ export function Sidebar() {
             }`}
             title={t('sidebar.dropRootTitle')}
           >
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-              {t('sidebar.folders')}
-            </span>
+            <button
+              type="button"
+              onClick={() => setFoldersSectionCollapsed((v) => !v)}
+              data-testid="sidebar-folders-toggle"
+              className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+            >
+              {foldersSectionCollapsed ? <CaretRight size={11} /> : <CaretDown size={11} />}
+              <span>
+                {t('sidebar.folders')}
+                {folders.length > 0 ? ` (${folders.length})` : ''}
+              </span>
+            </button>
             <button
               type="button"
               onClick={() => {
+                setFoldersSectionCollapsed(false);
                 setFolderDraft('');
                 setCreatingFolderParentId(null);
               }}
@@ -391,25 +424,55 @@ export function Sidebar() {
             </button>
           </div>
 
-          {creatingFolderParentId === null && (
-            <input
-              autoFocus
-              value={folderDraft}
-              onChange={(e) => setFolderDraft(e.target.value)}
-              onBlur={handleCreateFolder}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') handleCreateFolder();
-                if (e.key === 'Escape') {
-                  setFolderDraft('');
-                  setCreatingFolderParentId(undefined);
-                }
-              }}
-              placeholder={t('sidebar.folderPlaceholder')}
-              className="w-full rounded-lg border border-blue-500 bg-white px-2.5 py-1 text-xs outline-none dark:bg-zinc-800"
-            />
-          )}
+          {!foldersSectionCollapsed && (
+            <>
+              {folders.length >= 6 && (
+                <div className="flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2 py-1 dark:border-zinc-700 dark:bg-zinc-800/80">
+                  <MagnifyingGlass size={12} className="shrink-0 text-zinc-400" />
+                  <input
+                    value={folderSearchQuery}
+                    onChange={(e) => setFolderSearchQuery(e.target.value)}
+                    placeholder={lang === 'vi' ? 'Lọc nhanh thư mục...' : 'Filter folders...'}
+                    data-testid="sidebar-folder-filter"
+                    className="w-full bg-transparent text-[11px] text-zinc-800 outline-none placeholder:text-zinc-400 dark:text-zinc-100"
+                  />
+                  {folderSearchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setFolderSearchQuery('')}
+                      className="text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200"
+                    >
+                      <X size={11} />
+                    </button>
+                  )}
+                </div>
+              )}
 
-          {visibleFolderTree.map(({ folder, depth, pathLabel, hasChildren }) => {
+              {creatingFolderParentId === null && (
+                <input
+                  autoFocus
+                  value={folderDraft}
+                  onChange={(e) => setFolderDraft(e.target.value)}
+                  onBlur={handleCreateFolder}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') handleCreateFolder();
+                    if (e.key === 'Escape') {
+                      setFolderDraft('');
+                      setCreatingFolderParentId(undefined);
+                    }
+                  }}
+                  placeholder={t('sidebar.folderPlaceholder')}
+                  className="w-full rounded-lg border border-blue-500 bg-white px-2.5 py-1 text-xs outline-none dark:bg-zinc-800"
+                />
+              )}
+
+              <div className="max-h-52 overflow-y-auto inkfolio-scroll space-y-1 pr-0.5">
+                {visibleFolderTree.length === 0 && folderSearchQuery.trim() ? (
+                  <p className="py-2 text-center text-[11px] text-zinc-400">
+                    {lang === 'vi' ? 'Không thấy thư mục phù hợp.' : 'No matching folders.'}
+                  </p>
+                ) : (
+                  visibleFolderTree.map(({ folder, depth, pathLabel, hasChildren }) => {
             const count = folderSubtreeCounts.get(folder.id) ?? 0;
             const isEditing = editingFolderId === folder.id;
             const isMoving = movingFolderId === folder.id;
@@ -616,7 +679,11 @@ export function Sidebar() {
                 )}
               </div>
             );
-          })}
+          })
+                )}
+              </div>
+            </>
+          )}
         </div>
 
         {/* Tags */}
@@ -751,31 +818,20 @@ export function Sidebar() {
                         <div
                           className={`mt-1.5 ${isActive ? 'flex' : 'hidden group-hover:flex'} items-center justify-between gap-1 pt-1 border-t border-zinc-100 dark:border-zinc-700/60`}
                         >
-                          <select
-                            value={nb.folderId ?? ''}
-                            onClick={(e) => e.stopPropagation()}
-                            onChange={(e) =>
-                              moveNotebookToFolder(nb.id, e.target.value || null)
-                            }
-                            className="max-w-[140px] rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-600 outline-none dark:bg-zinc-700 dark:text-zinc-200"
-                          >
-                            <option value="">{t('sidebar.uncategorized')}</option>
-                            {folderTree.map(({ folder, depth }) => (
-                              <option key={folder.id} value={folder.id}>
-                                {`${'— '.repeat(depth)}${folder.name}`}
-                              </option>
-                            ))}
-                          </select>
+                          <FolderPickerPopover
+                            value={nb.folderId}
+                            options={folderTree}
+                            uncategorizedLabel={t('sidebar.uncategorized')}
+                            onChange={(nextFolderId) => moveNotebookToFolder(nb.id, nextFolderId)}
+                          />
 
                           <button
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              if (confirm(t('sidebar.deleteNotebookConfirm', { title: nb.title }))) {
-                                deleteNotebook(nb.id);
-                              }
+                              trashNotebook(nb.id);
                             }}
-                            title={t('sidebar.deleteNotebook')}
+                            title={lang === 'vi' ? 'Chuyển vào Thùng rác' : 'Move to Trash'}
                             className="rounded p-1 text-zinc-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/50"
                           >
                             <Trash size={12} />
@@ -789,6 +845,25 @@ export function Sidebar() {
             </div>
           )}
         </div>
+      </div>
+
+      <div className="shrink-0 border-t border-zinc-200 px-3 py-2 dark:border-zinc-800">
+        <button
+          type="button"
+          onClick={() => setTrashModalOpen(true)}
+          data-testid="sidebar-trash-btn"
+          className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100 transition-colors"
+        >
+          <span className="flex items-center gap-2">
+            <Trash size={14} />
+            {lang === 'vi' ? 'Thùng rác' : 'Trash'}
+          </span>
+          {trashedCount > 0 && (
+            <span className="rounded-full bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
+              {trashedCount}
+            </span>
+          )}
+        </button>
       </div>
     </aside>
   );

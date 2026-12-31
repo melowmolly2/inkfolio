@@ -12,6 +12,7 @@ import {
   type TranslationKey,
 } from '../i18n/translations';
 import {
+  deleteNotebookFromDB,
   getAllFolders,
   getAllNotebooks,
   getMeta,
@@ -160,6 +161,8 @@ export const useAppStore = create<AppState>((set, get) => {
 
     sidebarOpen: typeof window !== 'undefined' ? window.innerWidth >= 1024 : true,
     searchOpen: false,
+    searchInitialQuery: '',
+    trashModalOpen: false,
     exportOpen: false,
     activeRecallOpen: false,
     newNotebookOpen: false,
@@ -293,8 +296,23 @@ export const useAppStore = create<AppState>((set, get) => {
             }
           }
 
+          const TRASH_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+          const nowMs = Date.now();
+          const expiredTrash = notebooks.filter(
+            (n) => typeof n.trashedAt === 'number' && nowMs - n.trashedAt > TRASH_RETENTION_MS
+          );
+          if (expiredTrash.length > 0) {
+            const expiredSet = new Set(expiredTrash.map((n) => n.id));
+            notebooks = notebooks.filter((n) => !expiredSet.has(n.id));
+            for (const exp of expiredTrash) {
+              void deleteNotebookFromDB(exp.id);
+            }
+          }
+
           const activeNb =
-            notebooks.find((n) => n.id === savedActiveId) ?? notebooks[0] ?? null;
+            notebooks.find((n) => n.id === savedActiveId && !n.trashedAt) ??
+            notebooks.find((n) => !n.trashedAt) ??
+            null;
           const followSystemTheme = savedFollowSystem ?? false;
           const colorblindSafePalette = savedColorblindSafe ?? false;
           const themeId: ThemeId = followSystemTheme
@@ -668,7 +686,9 @@ export const useAppStore = create<AppState>((set, get) => {
     },
 
     setSidebarOpen: (open) => set({ sidebarOpen: open }),
-    setSearchOpen: (open) => set({ searchOpen: open }),
+    setSearchOpen: (open, initialQuery) =>
+      set({ searchOpen: open, searchInitialQuery: open ? (initialQuery ?? '') : '' }),
+    setTrashModalOpen: (open) => set({ trashModalOpen: open }),
     setExportOpen: (open) => set({ exportOpen: open }),
     setActiveRecallOpen: (open) => set({ activeRecallOpen: open }),
     setNewNotebookOpen: (open) => set({ newNotebookOpen: open }),

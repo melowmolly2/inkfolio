@@ -268,6 +268,194 @@
   accent-color: #2563eb;
 }
 
+.markdown-body mark.inkfolio-mark {
+  background: rgba(250, 204, 21, 0.42);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 0.15em;
+}
+
+.dark .markdown-body mark.inkfolio-mark {
+  background: rgba(250, 204, 21, 0.28);
+}
+
+/* Obsidian-style Live Preview (CodeMirror 6) */
+.inkfolio-live-md .cm-editor {
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: 1.5;
+  height: 100%;
+  outline: none;
+}
+
+.inkfolio-live-md .cm-editor.cm-focused {
+  outline: none;
+}
+
+.inkfolio-live-md .cm-scroller {
+  font-family: inherit;
+  line-height: inherit;
+  overflow: visible;
+}
+
+.inkfolio-live-md .cm-content {
+  padding: 0;
+  caret-color: currentColor;
+  min-height: 100%;
+}
+
+.inkfolio-live-md .cm-line {
+  padding: 0;
+}
+
+.inkfolio-live-md .cm-placeholder {
+  color: rgba(113, 113, 122, 0.65);
+}
+
+.inkfolio-live-md .cm-lp-h1 {
+  font-size: 1.35em;
+  font-weight: 700;
+  line-height: 1.25;
+  padding-bottom: 0.15em;
+}
+
+.inkfolio-live-md .cm-lp-h2 {
+  font-size: 1.15em;
+  font-weight: 600;
+  line-height: 1.3;
+  padding-bottom: 0.1em;
+}
+
+.inkfolio-live-md .cm-lp-h3 {
+  font-size: 1.04em;
+  font-weight: 600;
+}
+
+.inkfolio-live-md .cm-lp-h4,
+.inkfolio-live-md .cm-lp-h5,
+.inkfolio-live-md .cm-lp-h6 {
+  font-size: 0.98em;
+  font-weight: 600;
+  opacity: 0.9;
+}
+
+.inkfolio-live-md .cm-lp-bold {
+  font-weight: 700;
+}
+
+.inkfolio-live-md .cm-lp-italic {
+  font-style: italic;
+}
+
+.inkfolio-live-md .cm-lp-strike {
+  text-decoration: line-through;
+  opacity: 0.65;
+}
+
+.inkfolio-live-md .cm-lp-code {
+  font-family: 'Cascadia Code', 'Consolas', monospace;
+  font-size: 0.88em;
+  padding: 0.08em 0.32em;
+  border-radius: 4px;
+  background: rgba(113, 113, 122, 0.16);
+}
+
+.inkfolio-live-md .cm-lp-highlight {
+  background: rgba(250, 204, 21, 0.42);
+  border-radius: 3px;
+  padding: 0 0.12em;
+}
+
+.dark .inkfolio-live-md .cm-lp-highlight {
+  background: rgba(250, 204, 21, 0.28);
+}
+
+.inkfolio-live-md .cm-lp-quote {
+  border-left: 3px solid #2563eb;
+  padding-left: 0.65em !important;
+  opacity: 0.86;
+}
+
+.inkfolio-live-md .cm-lp-bullet {
+  color: #3b82f6;
+  font-weight: 700;
+  padding-right: 0.15em;
+  user-select: none;
+}
+
+.inkfolio-live-md .cm-lp-checkbox {
+  margin-right: 0.45em;
+  vertical-align: middle;
+  accent-color: #2563eb;
+  cursor: pointer;
+}
+
+.inkfolio-live-md .cm-lp-task-done {
+  text-decoration: line-through;
+  opacity: 0.6;
+}
+
+.inkfolio-live-md .cm-lp-hr {
+  border: 0;
+  border-top: 1.5px solid rgba(113, 113, 122, 0.35);
+  margin: 0.55em 0;
+  width: 100%;
+  display: inline-block;
+  vertical-align: middle;
+}
+
+.inkfolio-live-md .cm-lp-link {
+  color: #2563eb;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.dark .inkfolio-live-md .cm-lp-link {
+  color: #60a5fa;
+}
+
+.inkfolio-live-md .cm-lp-syntax {
+  opacity: 0.42;
+  font-weight: 400;
+}
+
+.inkfolio-live-md .cm-lp-codeblock-line {
+  font-family: 'Cascadia Code', 'Consolas', monospace;
+  font-size: 0.88em;
+  background: rgba(113, 113, 122, 0.12);
+  padding-left: 0.45em !important;
+  padding-right: 0.45em !important;
+}
+
+.inkfolio-live-md .cm-lp-math-inline {
+  display: inline-block;
+  cursor: pointer;
+  padding: 0 0.1em;
+  border-radius: 3px;
+}
+
+.inkfolio-live-md .cm-lp-math-inline:hover,
+.inkfolio-live-md .cm-lp-math-block:hover,
+.inkfolio-live-md .cm-lp-mermaid:hover {
+  background: rgba(59, 130, 246, 0.08);
+}
+
+.inkfolio-live-md .cm-lp-math-block {
+  display: block;
+  text-align: center;
+  padding: 0.3em 0;
+  cursor: pointer;
+  border-radius: 6px;
+}
+
+.inkfolio-live-md .cm-lp-mermaid {
+  cursor: pointer;
+  border-radius: 8px;
+  padding: 0.25em;
+}
+
 @keyframes inkfolio-scratch-poof {
   0% {
     opacity: 0.85;

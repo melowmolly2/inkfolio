@@ -1,4 +1,4 @@
-import { Copy, MagicWand, Plus, Trash } from '@phosphor-icons/react';
+import { Copy, MagicWand, Plus, TextT, Trash } from '@phosphor-icons/react';
 import { getInkSwatches } from '../../engine/smartColor';
 import { useT, type TranslationKey } from '../../i18n';
 import type { SelectionState } from '../../types/note';
@@ -14,6 +14,8 @@ interface SelectionOverlayProps {
   recolorSelection: (color: string) => void;
   resizeSelectionStrokes: (delta: number) => void;
   openOcrModal: () => void;
+  onQuickConvertToText?: () => void;
+  quickConvertBusy?: boolean;
   copySelection: () => void;
   duplicateSelection: () => void;
   deleteSelection: () => void;
@@ -30,11 +32,14 @@ export function SelectionOverlay({
   recolorSelection,
   resizeSelectionStrokes,
   openOcrModal,
+  onQuickConvertToText,
+  quickConvertBusy = false,
   copySelection,
   duplicateSelection,
   deleteSelection,
 }: SelectionOverlayProps) {
-  const { t } = useT();
+  const { t, lang } = useT();
+  const isVi = lang === 'vi';
 
   const boxLeft = selection.bbox.minX * zoom;
   const boxTop = selection.bbox.minY * zoom;
@@ -117,6 +122,23 @@ export function SelectionOverlay({
             >
               <MagicWand size={13} />
             </button>
+            {onQuickConvertToText && (
+              <button
+                type="button"
+                data-testid="lasso-quick-convert-btn"
+                disabled={quickConvertBusy}
+                onClick={onQuickConvertToText}
+                title={
+                  isVi
+                    ? 'Chuyển nhanh nét viết tay thành Text / Công thức'
+                    : 'Quick convert handwriting to Text / Math'
+                }
+                className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-semibold text-violet-600 hover:bg-violet-50 disabled:opacity-50 dark:text-violet-400 dark:hover:bg-violet-950/60"
+              >
+                <TextT size={12} />
+                {quickConvertBusy ? '…' : isVi ? '→ Chữ' : '→ Text'}
+              </button>
+            )}
           </>
         )}
         <button

@@ -1,8 +1,10 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowsOutCardinal,
   ArrowsOutSimple,
   Check,
+  Lock,
+  LockOpen,
   PencilSimple,
   Trash,
 } from '@phosphor-icons/react';
@@ -16,6 +18,7 @@ import {
   findCrossPageDropTarget,
   setCrossPageDropHighlight,
 } from './canvas/crossPageDrop';
+import type { LiveMarkdownEditorHandle } from './LiveMarkdownEditor';
 import {
   BG_OPTIONS,
   FONT_SIZE_PRESETS,
@@ -23,6 +26,10 @@ import {
   MIN_FONT_SIZE,
   TEXT_COLOR_OPTIONS,
 } from './textBlockConstants';
+
+const LiveMarkdownEditor = lazy(() =>
+  import('./LiveMarkdownEditor').then((m) => ({ default: m.LiveMarkdownEditor }))
+);
 
 interface Props {
   pageId: string;
@@ -36,6 +43,14 @@ interface Props {
   onRequestEdit: () => void;
   onRequestExpand: () => void;
   onFinishEdit: () => void;
+  onSnapPosition?: (moving: {
+    id: string;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  }) => { x: number; y: number };
+  onDragEnd?: () => void;
 }
 
 export function TextBlockItem({
@@ -50,15 +65,17 @@ export function TextBlockItem({
   onRequestEdit,
   onRequestExpand,
   onFinishEdit,
+  onSnapPosition,
+  onDragEnd,
 }: Props) {
-  const { t } = useT();
+  const { t, lang } = useT();
   const { updateTextBlock, moveTextBlockToPage, deleteTextBlock, snapshotHistory } = useAppStore();
   const [draft, setDraft] = useState<string | null>(null);
   const currentDraft = isEditing ? (draft ?? block.content) : block.content;
   const boxRef = useRef<HTMLDivElement>(null);
   const previewRef = useRef<HTMLDivElement>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const editorRef = useRef<LiveMarkdownEditorHandle>(null);
   const wasEditingRef = useRef(isEditing);
   const draftRef = useRef(block.content);
   const committedRef = useRef(false);
@@ -77,7 +94,7 @@ export function TextBlockItem({
         draftRef.current = block.content;
       }
       committedRef.current = false;
-      textareaRef.current?.focus();
+      editorRef.current?.focus();
     } else if (wasEditingRef.current && !committedRef.current) {
       // Save or prune draft if editing switched externally (e.g. clicking elsewhere in Text mode)
       committedRef.current = true;
@@ -122,17 +139,7 @@ export function TextBlockItem({
       : { background: `linear-gradient(${block.bgColor}, ${block.bgColor}), ${solidSurface}` }
     : { backgroundColor: block.bgColor };
 
-  useLayoutEffect(() => {
-    if (!isEditing) return;
-    const el = textareaRef.current;
-    if (!el) return;
-    const minPx = Math.max(72, Math.round(block.height * zoom));
-    const maxPx = Math.max(260, Math.round(window.innerHeight * 0.6));
-    el.style.height = 'auto';
-    const nextHeight = Math.max(minPx, Math.min(maxPx, el.scrollHeight));
-    el.style.height = `${nextHeight}px`;
-    el.style.overflowY = el.scrollHeight > maxPx ? 'auto' : 'hidden';
-  }, [isEditing, currentDraft, block.fontSize, block.width, block.height, zoom]);
+  // LiveMarkdownEditor handles its own min/max height & auto-growth via CSS
 
   useLayoutEffect(() => {
     const toolbar = toolbarRef.current;
@@ -172,6 +179,7 @@ export function TextBlockItem({
   };
 
   const handleDragPointerDown = (e: React.PointerEvent) => {
+    if (block.locked) return;
     e.stopPropagation();
     cleanupPointerRef.current?.();
     const pointerId = e.pointerId;
@@ -206,15 +214,24 @@ export function TextBlockItem({
         highlightedSurface,
         dropTarget?.element ?? null
       );
-      updateTextBlock(
-        pageId,
-        block.id,
-        { x: Math.max(8, origX + dx), y: Math.max(8, origY + dy) },
-        false
-      );
+      const rawX = Math.max(8, origX + dx);
+      const rawY = Math.max(8, origY + dy);
+      const snapped =
+        !dropTarget && onSnapPosition
+          ? onSnapPosition({
+              id: block.id,
+              x: rawX,
+              y: rawY,
+              width: block.width,
+              height: block.height,
+            })
+          : { x: rawX, y: rawY };
+      if (dropTarget) onDragEnd?.();
+      updateTextBlock(pageId, block.id, { x: snapped.x, y: snapped.y }, false);
     };
     const cleanup = () => {
       highlightedSurface = setCrossPageDropHighlight(highlightedSurface, null);
+      onDragEnd?.();
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
@@ -224,16 +241,30 @@ export function TextBlockItem({
     };
     const onUp = (up: PointerEvent) => {
       if (up.pointerId !== pointerId) return;
+      const dx = (up.clientX - startX) / safeZoom;
+      const dy = (up.clientY - startY) / safeZoom;
+      const dropTarget = snapshotted
+        ? findCrossPageDropTarget(
+            up.clientX,
+            up.clientY,
+            pageId,
+            safeZoom,
+            grabOffsetX,
+            grabOffsetY
+          )
+        : null;
+      const finalPos =
+        snapshotted && !dropTarget && onSnapPosition
+          ? onSnapPosition({
+              id: block.id,
+              x: Math.max(8, origX + dx),
+              y: Math.max(8, origY + dy),
+              width: block.width,
+              height: block.height,
+            })
+          : { x: Math.max(8, origX + dx), y: Math.max(8, origY + dy) };
       cleanup();
       if (snapshotted) {
-        const dropTarget = findCrossPageDropTarget(
-          up.clientX,
-          up.clientY,
-          pageId,
-          safeZoom,
-          grabOffsetX,
-          grabOffsetY
-        );
         if (dropTarget) {
           moveTextBlockToPage(
             pageId,
@@ -245,14 +276,7 @@ export function TextBlockItem({
           );
           return;
         }
-        const dx = (up.clientX - startX) / safeZoom;
-        const dy = (up.clientY - startY) / safeZoom;
-        updateTextBlock(
-          pageId,
-          block.id,
-          { x: Math.max(8, origX + dx), y: Math.max(8, origY + dy) },
-          false
-        );
+        updateTextBlock(pageId, block.id, { x: finalPos.x, y: finalPos.y }, false);
       }
     };
     cleanupPointerRef.current = cleanup;
@@ -262,6 +286,7 @@ export function TextBlockItem({
   };
 
   const handleResizePointerDown = (e: React.PointerEvent) => {
+    if (block.locked) return;
     e.stopPropagation();
     cleanupPointerRef.current?.();
     const pointerId = e.pointerId;
@@ -321,38 +346,13 @@ export function TextBlockItem({
   };
 
   const insertSnippet = (snippet: string) => {
-    const el = textareaRef.current;
-    if (!el) {
-      const next = draftRef.current + snippet;
-      draftRef.current = next;
-      setDraft(next);
+    if (editorRef.current) {
+      editorRef.current.insertSnippet(snippet);
       return;
     }
-    const start = el.selectionStart;
-    const end = el.selectionEnd;
-    const next = currentDraft.slice(0, start) + snippet + currentDraft.slice(end);
+    const next = draftRef.current + snippet;
     draftRef.current = next;
     setDraft(next);
-    setTimeout(() => {
-      el.focus();
-      el.setSelectionRange(start + snippet.length, start + snippet.length);
-    }, 0);
-  };
-
-  const wrapSelection = (before: string, after: string) => {
-    const el = textareaRef.current;
-    if (!el) return;
-    const start = el.selectionStart;
-    const end = el.selectionEnd;
-    const selected = currentDraft.slice(start, end);
-    const next =
-      currentDraft.slice(0, start) + before + selected + after + currentDraft.slice(end);
-    draftRef.current = next;
-    setDraft(next);
-    setTimeout(() => {
-      el.focus();
-      el.setSelectionRange(start + before.length, end + before.length);
-    }, 0);
   };
 
   const keepTextareaFocus = (e: React.MouseEvent) => {
@@ -404,12 +404,42 @@ export function TextBlockItem({
       >
         <button
           type="button"
+          disabled={Boolean(block.locked)}
           onMouseDown={keepTextareaFocus}
           onPointerDown={handleDragPointerDown}
-          title={t('text.drag')}
-          className="cursor-grab active:cursor-grabbing p-0.5 text-zinc-500 hover:text-zinc-900 dark:text-zinc-300"
+          title={
+            block.locked
+              ? lang === 'vi'
+                ? 'Đã khóa vị trí'
+                : 'Position locked'
+              : t('text.drag')
+          }
+          className="cursor-grab active:cursor-grabbing p-0.5 text-zinc-500 hover:text-zinc-900 disabled:cursor-not-allowed disabled:opacity-40 dark:text-zinc-300"
         >
           <ArrowsOutCardinal size={13} />
+        </button>
+
+        <button
+          type="button"
+          data-testid="text-lock-btn"
+          onMouseDown={keepTextareaFocus}
+          onClick={() => updateTextBlock(pageId, block.id, { locked: !block.locked })}
+          title={
+            block.locked
+              ? lang === 'vi'
+                ? 'Mở khóa Text Box'
+                : 'Unlock Text Box'
+              : lang === 'vi'
+                ? 'Khóa vị trí Text Box'
+                : 'Lock Text Box position'
+          }
+          className={`p-0.5 transition-colors ${
+            block.locked
+              ? 'text-amber-600 dark:text-amber-400'
+              : 'text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200'
+          }`}
+        >
+          {block.locked ? <Lock size={13} weight="fill" /> : <LockOpen size={13} />}
         </button>
 
         {isEditing ? (
@@ -484,7 +514,7 @@ export function TextBlockItem({
                 updateTextBlock(pageId, block.id, {
                   fontSize: Math.max(MIN_FONT_SIZE, Math.min(MAX_FONT_SIZE, Number(e.target.value))),
                 });
-                textareaRef.current?.focus();
+                editorRef.current?.focus();
               }}
               onBlur={(e) => {
                 const related = e.relatedTarget as HTMLElement | null;
@@ -588,10 +618,13 @@ export function TextBlockItem({
 
         <button
           type="button"
+          disabled={Boolean(block.locked)}
           onMouseDown={keepTextareaFocus}
-          onClick={() => deleteTextBlock(pageId, block.id)}
+          onClick={() => {
+            if (!block.locked) deleteTextBlock(pageId, block.id);
+          }}
           title={t('text.delete')}
-          className="p-0.5 text-zinc-400 hover:text-red-500"
+          className="p-0.5 text-zinc-400 hover:text-red-500 disabled:cursor-not-allowed disabled:opacity-35"
         >
           <Trash size={13} />
         </button>
@@ -599,52 +632,44 @@ export function TextBlockItem({
 
       {/* Content */}
       {isEditing ? (
-        <textarea
-          ref={textareaRef}
-          value={currentDraft}
-          onChange={(e) => {
-            draftRef.current = e.target.value;
-            setDraft(e.target.value);
-          }}
-          onBlur={(e) => {
-            const related = e.relatedTarget as HTMLElement | null;
-            if (related && boxRef.current?.contains(related)) return;
-            commitEdit();
-          }}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') {
+        <Suspense
+          fallback={
+            <div
+              style={{
+                fontSize: `${block.fontSize * zoom}px`,
+                minHeight: `${Math.max(72, Math.round(block.height * zoom))}px`,
+              }}
+              className="p-2.5 text-zinc-400"
+            >
+              {currentDraft || t('text.placeholder')}
+            </div>
+          }
+        >
+          <LiveMarkdownEditor
+            ref={editorRef}
+            value={currentDraft}
+            onChange={(next) => {
+              draftRef.current = next;
+              setDraft(next);
+            }}
+            darkMode={darkMode}
+            fontSizePx={block.fontSize * zoom}
+            fontFamily={block.fontFamily ?? 'sans'}
+            placeholder={t('text.placeholder')}
+            livePreview={true}
+            autoFocus={true}
+            minHeightPx={Math.max(72, Math.round(block.height * zoom))}
+            maxHeightPx={Math.max(260, Math.round(window.innerHeight * 0.6))}
+            className="rounded-xl p-2.5"
+            onCommit={commitEdit}
+            onEscape={commitEdit}
+            onBlur={(e) => {
+              const related = e.relatedTarget as HTMLElement | null;
+              if (related && boxRef.current?.contains(related)) return;
               commitEdit();
-              return;
-            }
-            if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-              commitEdit();
-              return;
-            }
-            if (e.key === 'Tab') {
-              e.preventDefault();
-              insertSnippet('  ');
-              return;
-            }
-            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
-              e.preventDefault();
-              wrapSelection('**', '**');
-              return;
-            }
-            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'i') {
-              e.preventDefault();
-              wrapSelection('*', '*');
-            }
-          }}
-          style={{ fontSize: `${block.fontSize * zoom}px` }}
-          placeholder={t('text.placeholder')}
-          className={`block w-full min-h-[72px] resize-none rounded-xl bg-transparent p-2.5 outline-none leading-relaxed inkfolio-scroll ${
-            block.fontFamily === 'mono'
-              ? 'font-mono text-[0.92em]'
-              : block.fontFamily === 'serif'
-                ? 'font-serif'
-                : 'font-sans'
-          }`}
-        />
+            }}
+          />
+        </Suspense>
       ) : (
         <div
           ref={previewRef}

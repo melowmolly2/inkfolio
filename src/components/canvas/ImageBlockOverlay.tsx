@@ -18,6 +18,8 @@ export function ImageBlockOverlay({
   zoom,
   isSelected,
   interactive,
+  onSnapPosition,
+  onDragEnd,
 }: {
   pageId: string;
   pageWidth?: number;
@@ -26,6 +28,14 @@ export function ImageBlockOverlay({
   zoom: number;
   isSelected: boolean;
   interactive: boolean;
+  onSnapPosition?: (moving: {
+    id: string;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  }) => { x: number; y: number };
+  onDragEnd?: () => void;
 }) {
   const { t } = useT();
   const { updateImageBlock, moveImageBlockToPage, deleteImageBlock, snapshotHistory } = useAppStore(
@@ -83,15 +93,24 @@ export function ImageBlockOverlay({
         highlightedSurface,
         dropTarget?.element ?? null
       );
-      updateImageBlock(
-        pageId,
-        block.id,
-        { x: Math.max(0, ox + dx), y: Math.max(0, oy + dy) },
-        false
-      );
+      const rawX = Math.max(0, ox + dx);
+      const rawY = Math.max(0, oy + dy);
+      const snapped =
+        !dropTarget && onSnapPosition
+          ? onSnapPosition({
+              id: block.id,
+              x: rawX,
+              y: rawY,
+              width: block.width,
+              height: block.height,
+            })
+          : { x: rawX, y: rawY };
+      if (dropTarget) onDragEnd?.();
+      updateImageBlock(pageId, block.id, { x: snapped.x, y: snapped.y }, false);
     };
     const cleanup = () => {
       highlightedSurface = setCrossPageDropHighlight(highlightedSurface, null);
+      onDragEnd?.();
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
@@ -106,16 +125,30 @@ export function ImageBlockOverlay({
     };
     const onUp = (up: PointerEvent) => {
       if (up.pointerId !== pointerId) return;
+      const dropTarget = snapshotted
+        ? findCrossPageDropTarget(
+            up.clientX,
+            up.clientY,
+            pageId,
+            safeZoom,
+            grabOffsetX,
+            grabOffsetY
+          )
+        : null;
+      const rawFinalX = Math.max(0, ox + (up.clientX - sx) / safeZoom);
+      const rawFinalY = Math.max(0, oy + (up.clientY - sy) / safeZoom);
+      const finalPos =
+        snapshotted && !dropTarget && onSnapPosition
+          ? onSnapPosition({
+              id: block.id,
+              x: rawFinalX,
+              y: rawFinalY,
+              width: block.width,
+              height: block.height,
+            })
+          : { x: rawFinalX, y: rawFinalY };
       cleanup();
       if (snapshotted) {
-        const dropTarget = findCrossPageDropTarget(
-          up.clientX,
-          up.clientY,
-          pageId,
-          safeZoom,
-          grabOffsetX,
-          grabOffsetY
-        );
         if (dropTarget) {
           moveImageBlockToPage(
             pageId,
@@ -127,15 +160,7 @@ export function ImageBlockOverlay({
           );
           return;
         }
-        updateImageBlock(
-          pageId,
-          block.id,
-          {
-            x: Math.max(0, ox + (up.clientX - sx) / safeZoom),
-            y: Math.max(0, oy + (up.clientY - sy) / safeZoom),
-          },
-          false
-        );
+        updateImageBlock(pageId, block.id, { x: finalPos.x, y: finalPos.y }, false);
       }
     };
     cleanupPointerRef.current = cleanup;

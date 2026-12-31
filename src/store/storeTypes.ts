@@ -86,6 +86,8 @@ export interface AppState {
 
   sidebarOpen: boolean;
   searchOpen: boolean;
+  searchInitialQuery: string;
+  trashModalOpen: boolean;
   exportOpen: boolean;
   activeRecallOpen: boolean;
   newNotebookOpen: boolean;
@@ -151,7 +153,8 @@ export interface AppState {
   markStylusDetected: () => void;
 
   setSidebarOpen: (open: boolean) => void;
-  setSearchOpen: (open: boolean) => void;
+  setSearchOpen: (open: boolean, initialQuery?: string) => void;
+  setTrashModalOpen: (open: boolean) => void;
   setExportOpen: (open: boolean) => void;
   setActiveRecallOpen: (open: boolean) => void;
   setNewNotebookOpen: (open: boolean) => void;
@@ -213,6 +216,9 @@ export interface AppState {
   toggleStarNotebook: (notebookId: string) => void;
   moveNotebookToFolder: (notebookId: string, folderId: string | null) => void;
   deleteNotebook: (notebookId: string) => void;
+  trashNotebook: (notebookId: string) => void;
+  restoreNotebook: (notebookId: string) => void;
+  emptyTrash: () => void;
   addTagToNotebook: (notebookId: string, tag: string) => void;
   removeTagFromNotebook: (notebookId: string, tag: string) => void;
 

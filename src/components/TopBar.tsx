@@ -43,6 +43,7 @@ import { LANGUAGE_OPTIONS, getLocaleCode, useT, type TranslationKey } from '../i
 import { getAsset, saveAsset } from '../storage/db';
 import { useAppStore } from '../store/useAppStore';
 import type { AudioRecording } from '../types/note';
+import { PomodoroTimer } from './PomodoroTimer';
 
 const EMPTY_AUDIO_RECORDINGS: AudioRecording[] = [];
 
@@ -635,21 +636,28 @@ export function TopBar({
           <span className="hidden 2xl:inline">{t('topbar.pages')}</span>
         </button>
 
-        {hasPdfPages && (
-          <button
-            type="button"
-            onClick={() => setPdfOutlineOpen(!pdfOutlineOpen)}
-            title={t('pdf.outlineTitle')}
-            className={`flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors ${
-              pdfOutlineOpen
-                ? 'border-blue-300 bg-blue-50 text-blue-700 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-300'
-                : 'border-zinc-200 bg-zinc-50 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-300 dark:hover:bg-zinc-800'
-            }`}
-          >
-            <ListBullets size={15} />
-            <span className="hidden xl:inline">{t('pdf.outlineButton')}</span>
-          </button>
-        )}
+        <button
+          type="button"
+          disabled={!activeNbId}
+          onClick={() => setPdfOutlineOpen(!pdfOutlineOpen)}
+          title={
+            hasPdfPages
+              ? t('pdf.outlineTitle')
+              : lang === 'vi'
+                ? 'Mục lục tiêu đề & Trang đã ghim'
+                : 'Headings TOC & Bookmarks'
+          }
+          className={`flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium disabled:opacity-40 transition-colors ${
+            pdfOutlineOpen
+              ? 'border-blue-300 bg-blue-50 text-blue-700 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-300'
+              : 'border-zinc-200 bg-zinc-50 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-300 dark:hover:bg-zinc-800'
+          }`}
+        >
+          <ListBullets size={15} />
+          <span className="hidden 2xl:inline">
+            {hasPdfPages ? t('pdf.outlineButton') : lang === 'vi' ? 'Mục lục' : 'Outline'}
+          </span>
+        </button>
 
         <button
           type="button"
@@ -1296,6 +1304,8 @@ export function TopBar({
             </div>
           )}
         </div>
+
+        <PomodoroTimer />
 
         <button
           type="button"

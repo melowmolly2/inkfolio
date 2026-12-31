@@ -1,6 +1,18 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { CaretDown, CaretRight, ListBullets, MagnifyingGlass, X } from '@phosphor-icons/react';
+import {
+  BookmarkSimple,
+  CaretDown,
+  CaretRight,
+  Hash,
+  ListBullets,
+  MagnifyingGlass,
+  X,
+} from '@phosphor-icons/react';
+import {
+  extractNotebookBookmarks,
+  extractNotebookHeadings,
+} from '../engine/markdownToc';
 import type { PdfOutlineNode, PdfTextMatch } from '../engine/pdfImport';
 import { useT } from '../i18n';
 import { useAppStore } from '../store/useAppStore';
@@ -71,7 +83,8 @@ function OutlineTree({
 }
 
 export function PdfOutlinePanel() {
-  const { t } = useT();
+  const { t, lang } = useT();
+  const isVi = lang === 'vi';
   const { pdfOutlineOpen, setPdfOutlineOpen, activeNb, activePageId, setActivePage } = useAppStore(
     useShallow((s) => ({
       pdfOutlineOpen: s.pdfOutlineOpen,
@@ -88,7 +101,9 @@ export function PdfOutlinePanel() {
     return activeNb?.pages.find((p) => p.pdfAssetId)?.pdfAssetId ?? null;
   }, [activeNb, activePageId]);
 
-  const [tab, setTab] = useState<'outline' | 'search'>('outline');
+  const [tab, setTab] = useState<'toc' | 'outline' | 'search'>(
+    primaryPdfAssetId ? 'outline' : 'toc'
+  );
   const [outlineState, setOutlineState] = useState<{
     assetId: string | null;
     nodes: PdfOutlineNode[];
@@ -100,6 +115,8 @@ export function PdfOutlinePanel() {
     map: Map<number, string> | null;
     searchFn: ((pagesText: Map<number, string>, query: string, maxResults?: number) => PdfTextMatch[]) | null;
   }>({ assetId: null, map: null, searchFn: null });
+
+  const activeTab = !primaryPdfAssetId ? 'toc' : tab;
 
   useEffect(() => {
     if (!pdfOutlineOpen || !primaryPdfAssetId) return;
@@ -122,7 +139,7 @@ export function PdfOutlinePanel() {
   }, [pdfOutlineOpen, primaryPdfAssetId]);
 
   useEffect(() => {
-    if (!pdfOutlineOpen || !primaryPdfAssetId || tab !== 'search') return;
+    if (!pdfOutlineOpen || !primaryPdfAssetId || activeTab !== 'search') return;
     let cancelled = false;
     void import('../engine/pdfImport')
       .then(async (m) => {
@@ -139,12 +156,12 @@ export function PdfOutlinePanel() {
     return () => {
       cancelled = true;
     };
-  }, [pdfOutlineOpen, primaryPdfAssetId, tab]);
+  }, [pdfOutlineOpen, primaryPdfAssetId, activeTab]);
 
   const loadingOutline = Boolean(primaryPdfAssetId && outlineState.assetId !== primaryPdfAssetId);
   const outline = outlineState.assetId === primaryPdfAssetId ? outlineState.nodes : [];
   const loadingText = Boolean(
-    tab === 'search' && primaryPdfAssetId && textState.assetId !== primaryPdfAssetId
+    activeTab === 'search' && primaryPdfAssetId && textState.assetId !== primaryPdfAssetId
   );
   const pagesText = textState.assetId === primaryPdfAssetId ? textState.map : null;
   const searchFn = textState.assetId === primaryPdfAssetId ? textState.searchFn : null;
@@ -154,7 +171,22 @@ export function PdfOutlinePanel() {
     return searchFn(pagesText, query, 50);
   }, [pagesText, searchFn, query]);
 
-  if (!pdfOutlineOpen || !primaryPdfAssetId || !activeNb) return null;
+  const mdHeadings = useMemo(
+    () => (activeNb ? extractNotebookHeadings(activeNb.pages) : []),
+    [activeNb]
+  );
+  const bookmarks = useMemo(
+    () => (activeNb ? extractNotebookBookmarks(activeNb.pages) : []),
+    [activeNb]
+  );
+
+  if (!pdfOutlineOpen || !activeNb) return null;
+
+  const jumpToPageId = (pageId: string) => {
+    setActivePage(pageId);
+    const el = document.getElementById(`page-${pageId}`);
+    el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
 
   const jumpToPdfPage = (pdfPageIndex: number) => {
     const targetPage =
@@ -162,9 +194,7 @@ export function PdfOutlinePanel() {
         (p) => p.pdfAssetId === primaryPdfAssetId && p.pdfPageIndex === pdfPageIndex
       ) ?? activeNb.pages[pdfPageIndex - 1];
     if (!targetPage) return;
-    setActivePage(targetPage.id);
-    const el = document.getElementById(`page-${targetPage.id}`);
-    el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    jumpToPageId(targetPage.id);
   };
 
   return (
@@ -172,7 +202,11 @@ export function PdfOutlinePanel() {
       <div className="flex h-10 shrink-0 items-center justify-between border-b border-zinc-200 px-3 dark:border-zinc-800">
         <span className="flex items-center gap-1.5 text-xs font-semibold text-zinc-800 dark:text-zinc-100">
           <ListBullets size={15} className="text-blue-600" />
-          {t('pdf.outlineTitle')}
+          {primaryPdfAssetId
+            ? t('pdf.outlineTitle')
+            : isVi
+              ? 'Mục lục & Trang đã ghim'
+              : 'Outline & Bookmarks'}
         </span>
         <button
           type="button"
@@ -183,32 +217,122 @@ export function PdfOutlinePanel() {
         </button>
       </div>
 
-      <div className="flex gap-1 border-b border-zinc-200 p-2 dark:border-zinc-800">
-        <button
-          type="button"
-          onClick={() => setTab('outline')}
-          className={`flex-1 rounded-lg py-1.5 text-xs font-medium transition-colors ${
-            tab === 'outline'
-              ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
-              : 'text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800'
-          }`}
-        >
-          {t('pdf.outlineTab')}
-        </button>
-        <button
-          type="button"
-          onClick={() => setTab('search')}
-          className={`flex-1 rounded-lg py-1.5 text-xs font-medium transition-colors ${
-            tab === 'search'
-              ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
-              : 'text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800'
-          }`}
-        >
-          {t('pdf.searchTab')}
-        </button>
-      </div>
+      {primaryPdfAssetId && (
+        <div className="flex gap-1 border-b border-zinc-200 p-2 dark:border-zinc-800">
+          <button
+            type="button"
+            onClick={() => setTab('toc')}
+            className={`flex-1 rounded-lg py-1.5 text-[11px] font-medium transition-colors ${
+              activeTab === 'toc'
+                ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
+                : 'text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800'
+            }`}
+          >
+            {isVi ? 'Ghi chú' : 'Notes'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('outline')}
+            className={`flex-1 rounded-lg py-1.5 text-[11px] font-medium transition-colors ${
+              activeTab === 'outline'
+                ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
+                : 'text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800'
+            }`}
+          >
+            {t('pdf.outlineTab')}
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('search')}
+            className={`flex-1 rounded-lg py-1.5 text-[11px] font-medium transition-colors ${
+              activeTab === 'search'
+                ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
+                : 'text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800'
+            }`}
+          >
+            {t('pdf.searchTab')}
+          </button>
+        </div>
+      )}
 
-      {tab === 'outline' ? (
+      {activeTab === 'toc' ? (
+        <div className="flex-1 overflow-y-auto p-3 space-y-4 inkfolio-scroll">
+          <div>
+            <div className="mb-1.5 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
+              <BookmarkSimple size={12} weight="fill" className="text-amber-500" />
+              {isVi ? `Trang đã ghim (${bookmarks.length})` : `Bookmarks (${bookmarks.length})`}
+            </div>
+            {bookmarks.length === 0 ? (
+              <p className="text-[11px] text-zinc-400">
+                {isVi
+                  ? 'Chưa có trang nào được ghim.'
+                  : 'No bookmarked pages yet.'}
+              </p>
+            ) : (
+              <div className="space-y-0.5">
+                {bookmarks.map((bm) => (
+                  <button
+                    key={bm.pageId}
+                    type="button"
+                    onClick={() => jumpToPageId(bm.pageId)}
+                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors ${
+                      activePageId === bm.pageId
+                        ? 'bg-amber-50 font-medium text-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
+                        : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800'
+                    }`}
+                  >
+                    <span className="truncate">
+                      {bm.title || t('search.page', { n: bm.pageIndex + 1 })}
+                    </span>
+                    <span className="shrink-0 text-[10px] tabular-nums text-zinc-400">
+                      #{bm.pageIndex + 1}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div>
+            <div className="mb-1.5 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
+              <Hash size={12} className="text-blue-500" />
+              {isVi
+                ? `Mục lục tiêu đề (${mdHeadings.length})`
+                : `Headings TOC (${mdHeadings.length})`}
+            </div>
+            {mdHeadings.length === 0 ? (
+              <p className="text-[11px] text-zinc-400">
+                {isVi
+                  ? 'Gõ # hoặc ## trong Text Box để tạo mục lục tự động.'
+                  : 'Use # or ## headings in Text Boxes to build an auto TOC.'}
+              </p>
+            ) : (
+              <div className="space-y-0.5">
+                {mdHeadings.map((h) => (
+                  <button
+                    key={h.id}
+                    type="button"
+                    onClick={() => jumpToPageId(h.pageId)}
+                    style={{ paddingLeft: `${(h.level - 1) * 10 + 8}px` }}
+                    className={`flex w-full items-center justify-between gap-2 rounded-lg py-1.5 pr-2 text-left text-xs transition-colors ${
+                      activePageId === h.pageId
+                        ? 'bg-blue-50/70 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300'
+                        : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800'
+                    }`}
+                  >
+                    <span className={`truncate ${h.level === 1 ? 'font-semibold' : ''}`}>
+                      {h.text}
+                    </span>
+                    <span className="shrink-0 text-[10px] tabular-nums text-zinc-400">
+                      p.{h.pageIndex + 1}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      ) : activeTab === 'outline' ? (
         <div className="flex-1 overflow-y-auto p-2 inkfolio-scroll">
           {loadingOutline ? (
             <p className="py-6 text-center text-xs text-zinc-400">{t('pdf.outlineLoading')}</p>

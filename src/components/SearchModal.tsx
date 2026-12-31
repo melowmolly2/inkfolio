@@ -1,5 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
-import { BookOpen, MagnifyingGlass, X } from '@phosphor-icons/react';
+import {
+  BookOpen,
+  Command,
+  MagnifyingGlass,
+  Terminal,
+  X,
+} from '@phosphor-icons/react';
 import { useT } from '../i18n';
 import { useAppStore } from '../store/useAppStore';
 
@@ -13,6 +19,15 @@ interface SearchResult {
   kind: 'title' | 'tag' | 'text' | 'ocr' | 'pdf';
 }
 
+interface CommandItem {
+  id: string;
+  labelVi: string;
+  labelEn: string;
+  shortcut?: string;
+  keywords: string[];
+  run: () => void;
+}
+
 export function SearchModal() {
   const searchOpen = useAppStore((s) => s.searchOpen);
   if (!searchOpen) return null;
@@ -20,9 +35,20 @@ export function SearchModal() {
 }
 
 function SearchModalContent() {
-  const { t } = useT();
-  const { setSearchOpen, notebooks, selectNotebook } = useAppStore();
-  const [query, setQuery] = useState('');
+  const { t, lang } = useT();
+  const isVi = lang === 'vi';
+  const {
+    setSearchOpen,
+    searchInitialQuery,
+    notebooks: allNotebooks,
+    selectNotebook,
+  } = useAppStore();
+  const notebooks = useMemo(
+    () => allNotebooks.filter((n) => !n.trashedAt),
+    [allNotebooks]
+  );
+
+  const [query, setQuery] = useState(searchInitialQuery);
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [pdfSearching, setPdfSearching] = useState(false);
   const [pdfSearchState, setPdfSearchState] = useState<{ query: string; hits: SearchResult[] }>({
@@ -30,7 +56,140 @@ function SearchModalContent() {
     hits: [],
   });
 
+  const isCommandMode = query.trimStart().startsWith('>');
+  const commandQuery = isCommandMode ? query.trimStart().slice(1).trim().toLowerCase() : '';
+
+  const commands = useMemo<CommandItem[]>(() => {
+    const st = useAppStore.getState();
+    return [
+      {
+        id: 'new-notebook',
+        labelVi: 'Tạo sổ tay mới',
+        labelEn: 'Create new notebook',
+        keywords: ['new', 'create', 'notebook', 'tao so'],
+        run: () => st.setNewNotebookOpen(true),
+      },
+      {
+        id: 'add-page',
+        labelVi: 'Thêm trang mới vào sổ hiện tại',
+        labelEn: 'Add new page to current notebook',
+        keywords: ['page', 'add', 'them trang'],
+        run: () => {
+          st.addPage(st.activePageId ?? undefined);
+        },
+      },
+      {
+        id: 'toggle-zen',
+        labelVi: 'Bật / Tắt chế độ Zen tối giản',
+        labelEn: 'Toggle Zen Mode',
+        shortcut: 'Alt+Z',
+        keywords: ['zen', 'focus', 'clean', 'toi gian'],
+        run: () => st.toggleZenMode(),
+      },
+      {
+        id: 'toggle-dark',
+        labelVi: 'Đổi giao diện Sáng / Tối',
+        labelEn: 'Toggle Light / Dark Theme',
+        keywords: ['dark', 'light', 'theme', 'toi', 'sang'],
+        run: () => st.toggleDarkMode(),
+      },
+      {
+        id: 'toggle-sidebar',
+        labelVi: 'Ẩn / Hiện thanh bên (Sidebar)',
+        labelEn: 'Toggle Sidebar',
+        shortcut: 'Ctrl+\\',
+        keywords: ['sidebar', 'panel', 'thanh ben'],
+        run: () => st.setSidebarOpen(!useAppStore.getState().sidebarOpen),
+      },
+      {
+        id: 'toggle-outline',
+        labelVi: 'Mở / Đóng Mục lục & Trang đã ghim',
+        labelEn: 'Toggle Outline & Bookmarks',
+        keywords: ['outline', 'toc', 'bookmark', 'muc luc', 'ghim'],
+        run: () => st.setPdfOutlineOpen(!useAppStore.getState().pdfOutlineOpen),
+      },
+      {
+        id: 'page-overview',
+        labelVi: 'Xem tổng quan tất cả các trang',
+        labelEn: 'Open Page Overview',
+        shortcut: 'Ctrl+G',
+        keywords: ['overview', 'grid', 'pages', 'tong quan'],
+        run: () => st.setPageOverviewOpen(true),
+      },
+      {
+        id: 'active-recall',
+        labelVi: 'Ôn tập chủ động (Active Recall / Anki)',
+        labelEn: 'Open Active Recall (SM-2 / Anki)',
+        keywords: ['recall', 'anki', 'study', 'tape', 'on tap'],
+        run: () => st.setActiveRecallOpen(true),
+      },
+      {
+        id: 'toggle-pomodoro',
+        labelVi: 'Bắt đầu / Tạm dừng đồng hồ Pomodoro',
+        labelEn: 'Start / Pause Pomodoro Timer',
+        keywords: ['pomodoro', 'timer', 'clock', 'dong ho', 'hoc'],
+        run: () => window.dispatchEvent(new Event('inkfolio:pomodoro:toggle')),
+      },
+      {
+        id: 'open-ocr',
+        labelVi: 'Nhận diện chữ viết tay & Công thức (OCR)',
+        labelEn: 'Handwriting & Math OCR',
+        keywords: ['ocr', 'math', 'latex', 'chu viet tay'],
+        run: () => st.setOcrModalOpen(true),
+      },
+      {
+        id: 'open-export',
+        labelVi: 'Xuất sổ tay (PDF / PNG / SVG / JSON)',
+        labelEn: 'Export Notebook (PDF / PNG / SVG / JSON)',
+        keywords: ['export', 'pdf', 'xuat'],
+        run: () => st.setExportOpen(true),
+      },
+      {
+        id: 'open-sync',
+        labelVi: 'Đồng bộ Đám mây (WebDAV / GitHub)',
+        labelEn: 'Cloud Sync (WebDAV / GitHub)',
+        keywords: ['sync', 'cloud', 'webdav', 'github', 'dong bo'],
+        run: () => st.setWebdavModalOpen(true),
+      },
+      {
+        id: 'open-trash',
+        labelVi: 'Mở Thùng rác (Khôi phục sổ đã xóa)',
+        labelEn: 'Open Trash (Recently Deleted)',
+        keywords: ['trash', 'deleted', 'restore', 'thung rac', 'khoi phuc'],
+        run: () => st.setTrashModalOpen(true),
+      },
+      {
+        id: 'toggle-ruler',
+        labelVi: 'Bật / Tắt Thước kẻ',
+        labelEn: 'Toggle Ruler',
+        shortcut: 'R',
+        keywords: ['ruler', 'thuoc ke'],
+        run: () => st.toggleRuler(),
+      },
+      {
+        id: 'open-help',
+        labelVi: 'Trợ giúp, Phím tắt & Báo lỗi',
+        labelEn: 'Help, Shortcuts & Bug Report',
+        shortcut: '?',
+        keywords: ['help', 'bug', 'about', 'tro giup', 'bao loi'],
+        run: () => st.setHelpModalOpen(true),
+      },
+    ];
+  }, []);
+
+  const filteredCommands = useMemo(() => {
+    if (!isCommandMode) return [];
+    if (!commandQuery) return commands;
+    return commands.filter(
+      (c) =>
+        c.labelVi.toLowerCase().includes(commandQuery) ||
+        c.labelEn.toLowerCase().includes(commandQuery) ||
+        c.keywords.some((k) => k.includes(commandQuery))
+    );
+  }, [commands, isCommandMode, commandQuery]);
+
   const syncResults = useMemo<SearchResult[]>(() => {
+    if (isCommandMode) return [];
     const q = query.trim().toLowerCase();
     const list: SearchResult[] = [];
 
@@ -132,9 +291,10 @@ function SearchModalContent() {
     }
 
     return list.slice(0, 30);
-  }, [notebooks, query, t]);
+  }, [isCommandMode, notebooks, query, t]);
 
   useEffect(() => {
+    if (isCommandMode) return;
     const trimmed = query.trim();
     if (trimmed.length < 2) {
       return;
@@ -201,16 +361,19 @@ function SearchModalContent() {
       window.clearTimeout(timer);
       setPdfSearching(false);
     };
-  }, [notebooks, query]);
+  }, [isCommandMode, notebooks, query]);
 
   const results = useMemo(() => {
+    if (isCommandMode) return [];
     const trimmed = query.trim();
     const activePdfResults =
       trimmed.length >= 2 && pdfSearchState.query === trimmed ? pdfSearchState.hits : [];
     return [...syncResults, ...activePdfResults].slice(0, 40);
-  }, [syncResults, query, pdfSearchState]);
+  }, [isCommandMode, syncResults, query, pdfSearchState]);
 
-  const safeSelectedIdx = results.length === 0 ? 0 : Math.min(selectedIdx, results.length - 1);
+  const activeListLength = isCommandMode ? filteredCommands.length : results.length;
+  const safeSelectedIdx =
+    activeListLength === 0 ? 0 : Math.min(selectedIdx, activeListLength - 1);
 
   const openResult = (r: SearchResult) => {
     selectNotebook(r.notebookId, r.pageId);
@@ -221,9 +384,17 @@ function SearchModalContent() {
     }, 60);
   };
 
+  const runCommand = (cmd: CommandItem) => {
+    setSearchOpen(false);
+    cmd.run();
+  };
+
   return (
     <div
       onClick={() => setSearchOpen(false)}
+      role="dialog"
+      aria-modal="true"
+      aria-label={isCommandMode ? (isVi ? 'Bảng lệnh' : 'Command Palette') : t('search.placeholder')}
       className="fixed inset-0 z-50 flex items-start justify-center bg-black/40 pt-20 px-4 backdrop-blur-xs"
     >
       <div
@@ -231,7 +402,11 @@ function SearchModalContent() {
         className="w-full max-w-xl overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl dark:border-zinc-700 dark:bg-zinc-900"
       >
         <div className="flex items-center gap-2.5 border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
-          <MagnifyingGlass size={18} className="text-zinc-400 shrink-0" />
+          {isCommandMode ? (
+            <Terminal size={18} className="text-blue-600 dark:text-blue-400 shrink-0" />
+          ) : (
+            <MagnifyingGlass size={18} className="text-zinc-400 shrink-0" />
+          )}
           <input
             autoFocus
             value={query}
@@ -244,25 +419,53 @@ function SearchModalContent() {
                 setSearchOpen(false);
               } else if (e.key === 'ArrowDown') {
                 e.preventDefault();
-                setSelectedIdx((i) => (results.length > 0 ? (i + 1) % results.length : 0));
+                setSelectedIdx((i) => (activeListLength > 0 ? (i + 1) % activeListLength : 0));
               } else if (e.key === 'ArrowUp') {
                 e.preventDefault();
                 setSelectedIdx((i) =>
-                  results.length > 0 ? (i - 1 + results.length) % results.length : 0
+                  activeListLength > 0 ? (i - 1 + activeListLength) % activeListLength : 0
                 );
-              } else if (e.key === 'Enter' && results.length > 0) {
+              } else if (e.key === 'Enter' && activeListLength > 0) {
                 e.preventDefault();
-                openResult(results[safeSelectedIdx]);
+                if (isCommandMode) {
+                  runCommand(filteredCommands[safeSelectedIdx]);
+                } else {
+                  openResult(results[safeSelectedIdx]);
+                }
               }
             }}
-            placeholder={t('search.placeholder')}
+            placeholder={
+              isCommandMode
+                ? isVi
+                  ? 'Gõ tên lệnh để chạy nhanh...'
+                  : 'Type a command to run...'
+                : isVi
+                  ? `${t('search.placeholder')} (gõ > để mở Bảng lệnh)`
+                  : `${t('search.placeholder')} (type > for commands)`
+            }
             className="w-full bg-transparent text-sm text-zinc-900 outline-none placeholder:text-zinc-400 dark:text-zinc-100"
           />
-          {pdfSearching && (
+          {pdfSearching && !isCommandMode && (
             <span className="shrink-0 text-[10px] font-medium text-amber-600 dark:text-amber-400">
               PDF…
             </span>
           )}
+          <button
+            type="button"
+            onClick={() => {
+              setQuery((prev) => (prev.trimStart().startsWith('>') ? prev.trimStart().slice(1).trimStart() : `> ${prev}`));
+              setSelectedIdx(0);
+            }}
+            title={isVi ? 'Chuyển sang Bảng lệnh (Ctrl+Shift+P)' : 'Toggle Command Palette (Ctrl+Shift+P)'}
+            className={`inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium transition-colors ${
+              isCommandMode
+                ? 'bg-blue-600 text-white'
+                : 'bg-zinc-100 text-zinc-600 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700'
+            }`}
+          >
+            <Command size={12} />
+            {isVi ? 'Lệnh' : 'Commands'}
+          </button>
           <button
             type="button"
             onClick={() => setSearchOpen(false)}
@@ -276,7 +479,39 @@ function SearchModalContent() {
           role="listbox"
           className="max-h-96 overflow-y-auto inkfolio-scroll p-2 space-y-1"
         >
-          {results.length === 0 ? (
+          {isCommandMode ? (
+            filteredCommands.length === 0 ? (
+              <div className="py-10 text-center text-xs text-zinc-500">
+                {isVi ? 'Không tìm thấy lệnh phù hợp.' : 'No matching commands.'}
+              </div>
+            ) : (
+              filteredCommands.map((cmd, idx) => (
+                <button
+                  key={cmd.id}
+                  type="button"
+                  role="option"
+                  aria-selected={idx === safeSelectedIdx}
+                  onMouseEnter={() => setSelectedIdx(idx)}
+                  onClick={() => runCommand(cmd)}
+                  className={`flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-xs transition-colors ${
+                    idx === safeSelectedIdx
+                      ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
+                      : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800'
+                  }`}
+                >
+                  <span className="flex items-center gap-2 font-medium">
+                    <Terminal size={13} className="shrink-0 opacity-75" />
+                    {isVi ? cmd.labelVi : cmd.labelEn}
+                  </span>
+                  {cmd.shortcut && (
+                    <kbd className="rounded-md border border-zinc-200 bg-zinc-100 px-1.5 py-0.5 font-mono text-[10px] text-zinc-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
+                      {cmd.shortcut}
+                    </kbd>
+                  )}
+                </button>
+              ))
+            )
+          ) : results.length === 0 ? (
             <div className="py-10 text-center text-xs text-zinc-500">
               {t('search.empty')}
             </div>

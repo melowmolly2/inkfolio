@@ -27,6 +27,10 @@ import { useT } from '../i18n';
 import { useAppStore } from '../store/useAppStore';
 import type { TextBlock } from '../types/note';
 import {
+  LiveMarkdownEditor,
+  type LiveMarkdownEditorHandle,
+} from './LiveMarkdownEditor';
+import {
   BG_OPTIONS,
   FONT_SIZE_PRESETS,
   MAX_FONT_SIZE,
@@ -57,12 +61,13 @@ export function TextBlockEditorModal({ pageId, block, darkMode, onClose }: Props
   const [color, setColor] = useState(block.color);
   const [bgColor, setBgColor] = useState(block.bgColor);
   const [viewMode, setViewMode] = useState<ViewMode>('split');
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const [livePreview, setLivePreview] = useState(true);
+  const editorRef = useRef<LiveMarkdownEditorHandle>(null);
   const previewRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (viewMode !== 'preview') {
-      textareaRef.current?.focus();
+      editorRef.current?.focus();
     }
   }, [viewMode]);
 
@@ -158,54 +163,19 @@ export function TextBlockEditorModal({ pageId, block, darkMode, onClose }: Props
   };
 
   const insertSnippet = (snippet: string) => {
-    const el = textareaRef.current;
-    if (!el) {
-      setContent((prev) => prev + snippet);
+    if (editorRef.current) {
+      editorRef.current.insertSnippet(snippet);
       return;
     }
-    const start = el.selectionStart;
-    const end = el.selectionEnd;
-    const next = content.slice(0, start) + snippet + content.slice(end);
-    setContent(next);
-    setTimeout(() => {
-      el.focus();
-      el.setSelectionRange(start + snippet.length, start + snippet.length);
-    }, 0);
+    setContent((prev) => prev + snippet);
   };
 
   const wrapSelection = (before: string, after: string) => {
-    const el = textareaRef.current;
-    if (!el) return;
-    const start = el.selectionStart;
-    const end = el.selectionEnd;
-    const selected = content.slice(start, end);
-    const next = content.slice(0, start) + before + selected + after + content.slice(end);
-    setContent(next);
-    setTimeout(() => {
-      el.focus();
-      el.setSelectionRange(start + before.length, end + before.length);
-    }, 0);
+    editorRef.current?.wrapSelection(before, after);
   };
 
   const prefixLines = (prefix: string) => {
-    const el = textareaRef.current;
-    if (!el) return;
-    const start = el.selectionStart;
-    const end = el.selectionEnd;
-    const lineStart = content.lastIndexOf('\n', start - 1) + 1;
-    const lineEndIdx = content.indexOf('\n', end);
-    const lineEnd = lineEndIdx === -1 ? content.length : lineEndIdx;
-    const selectedBlock = content.slice(lineStart, lineEnd);
-    const transformed = selectedBlock
-      .split('\n')
-      .map((line) => `${prefix}${line}`)
-      .join('\n');
-    const next = content.slice(0, lineStart) + transformed + content.slice(lineEnd);
-    setContent(next);
-    setTimeout(() => {
-      el.focus();
-      el.setSelectionRange(lineStart, lineStart + transformed.length);
-    }, 0);
+    editorRef.current?.prefixLines(prefix);
   };
 
   const keepFocus = (e: React.MouseEvent) => {
@@ -367,6 +337,20 @@ export function TextBlockEditorModal({ pageId, block, darkMode, onClose }: Props
           >
             <Graph size={14} />
           </button>
+          <button
+            type="button"
+            data-testid="text-editor-live-toggle"
+            title="Live Preview (Obsidian mode)"
+            onMouseDown={keepFocus}
+            onClick={() => setLivePreview((v) => !v)}
+            className={`rounded px-2 py-1 text-[11px] font-medium transition-colors ${
+              livePreview
+                ? 'bg-blue-100 text-blue-700 dark:bg-blue-900/50 dark:text-blue-300'
+                : 'text-zinc-600 hover:bg-zinc-200/70 dark:text-zinc-300 dark:hover:bg-zinc-800'
+            }`}
+          >
+            {livePreview ? 'Live' : 'Raw'}
+          </button>
 
           <span className="mx-0.5 h-4 w-px bg-zinc-300 dark:bg-zinc-700" />
 
@@ -508,26 +492,30 @@ export function TextBlockEditorModal({ pageId, block, darkMode, onClose }: Props
                 viewMode === 'split' ? 'border-b border-zinc-200 md:border-r md:border-b-0 dark:border-zinc-800' : ''
               }`}
             >
-              <textarea
-                ref={textareaRef}
+              <div
                 data-testid="text-editor-textarea"
-                value={content}
-                onChange={(e) => setContent(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Tab') {
-                    e.preventDefault();
-                    insertSnippet('  ');
-                  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
-                    e.preventDefault();
-                    wrapSelection('**', '**');
-                  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'i') {
-                    e.preventDefault();
-                    wrapSelection('*', '*');
-                  }
+                style={{
+                  ...previewBgStyle,
+                  color: previewTextColor,
                 }}
-                placeholder={t('text.placeholder')}
-                className="inkfolio-scroll h-full w-full flex-1 resize-none bg-transparent p-4 font-mono text-sm leading-relaxed text-zinc-900 outline-none placeholder:text-zinc-400 dark:text-zinc-100"
-              />
+                className="flex min-h-0 flex-1 flex-col p-4"
+              >
+                <LiveMarkdownEditor
+                  ref={editorRef}
+                  value={content}
+                  onChange={setContent}
+                  darkMode={darkMode}
+                  fontSizePx={fontSize}
+                  fontFamily={fontFamily}
+                  placeholder={t('text.placeholder')}
+                  livePreview={livePreview}
+                  autoFocus={true}
+                  minHeightPx={260}
+                  className="flex-1"
+                  onCommit={handleSave}
+                  onEscape={handleClose}
+                />
+              </div>
             </div>
           )}
 
