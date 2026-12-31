@@ -26,7 +26,10 @@ import {
   renderStrokesToPngDataUrl,
   runHandwritingOcr,
 } from './engine/handwritingOcr';
-import { handleWindowPasteEvent } from './components/canvas/canvasClipboard';
+import {
+  buildPastedTextBlock,
+  handleWindowPasteEvent,
+} from './components/canvas/canvasClipboard';
 import { getTheme } from './engine/themes';
 import { clampZoom, computeWheelZoom, stepZoom } from './engine/zoom';
 import { parseCollabInviteLink } from './storage/collabCrypto';
@@ -122,6 +125,7 @@ export function App() {
     pasteClipboard,
     duplicateSelection,
     addImageFromFile,
+    addTextBlock,
     addPage,
     setNewNotebookOpen,
     toggleRuler,
@@ -177,6 +181,7 @@ export function App() {
         pasteClipboard: s.pasteClipboard,
         duplicateSelection: s.duplicateSelection,
         addImageFromFile: s.addImageFromFile,
+        addTextBlock: s.addTextBlock,
         addPage: s.addPage,
         setNewNotebookOpen: s.setNewNotebookOpen,
         toggleRuler: s.toggleRuler,
@@ -1103,7 +1108,7 @@ export function App() {
     };
   }, [setZoom]);
 
-  // Clipboard paste (images or InkFolio selection)
+  // Clipboard paste (images, external plain text -> TextBlock, or InkFolio selection)
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
       handleWindowPasteEvent(e, {
@@ -1111,11 +1116,18 @@ export function App() {
         getInternalClip: () => useAppStore.getState().clipboard,
         pasteClipboard,
         addImageFromFile,
+        addTextFromClipboard: (pageId, text) => {
+          const targetPage = activeNb?.pages.find((p) => p.id === pageId);
+          addTextBlock(
+            pageId,
+            buildPastedTextBlock(text, targetPage?.width ?? 794, targetPage?.height ?? 1123)
+          );
+        },
       });
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  }, [activeNb, activePageId, addImageFromFile, pasteClipboard]);
+  }, [activeNb, activePageId, addImageFromFile, addTextBlock, pasteClipboard]);
 
   // Flush debounced notebook writes before tab hide / window close
   useEffect(() => {

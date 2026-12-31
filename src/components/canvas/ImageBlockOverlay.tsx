@@ -4,6 +4,10 @@ import { useShallow } from 'zustand/react/shallow';
 import { useT } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import type { ImageBlock } from '../../types/note';
+import {
+  findCrossPageDropTarget,
+  setCrossPageDropHighlight,
+} from './crossPageDrop';
 import { computeRotatedImageResize } from './imageBlockGeometry';
 
 export function ImageBlockOverlay({
@@ -24,9 +28,10 @@ export function ImageBlockOverlay({
   interactive: boolean;
 }) {
   const { t } = useT();
-  const { updateImageBlock, deleteImageBlock, snapshotHistory } = useAppStore(
+  const { updateImageBlock, moveImageBlockToPage, deleteImageBlock, snapshotHistory } = useAppStore(
     useShallow((s) => ({
       updateImageBlock: s.updateImageBlock,
+      moveImageBlockToPage: s.moveImageBlockToPage,
       deleteImageBlock: s.deleteImageBlock,
       snapshotHistory: s.snapshotHistory,
     }))
@@ -52,7 +57,11 @@ export function ImageBlockOverlay({
     const ox = block.x;
     const oy = block.y;
     const safeZoom = Math.max(0.1, zoom);
+    const targetRect = targetEl.getBoundingClientRect();
+    const grabOffsetX = Math.max(0, (sx - targetRect.left) / safeZoom);
+    const grabOffsetY = Math.max(0, (sy - targetRect.top) / safeZoom);
     let snapshotted = false;
+    let highlightedSurface: HTMLElement | null = null;
     const onMove = (mv: PointerEvent) => {
       if (mv.pointerId !== pointerId) return;
       const dx = (mv.clientX - sx) / safeZoom;
@@ -62,6 +71,18 @@ export function ImageBlockOverlay({
         snapshotHistory();
         snapshotted = true;
       }
+      const dropTarget = findCrossPageDropTarget(
+        mv.clientX,
+        mv.clientY,
+        pageId,
+        safeZoom,
+        grabOffsetX,
+        grabOffsetY
+      );
+      highlightedSurface = setCrossPageDropHighlight(
+        highlightedSurface,
+        dropTarget?.element ?? null
+      );
       updateImageBlock(
         pageId,
         block.id,
@@ -70,6 +91,7 @@ export function ImageBlockOverlay({
       );
     };
     const cleanup = () => {
+      highlightedSurface = setCrossPageDropHighlight(highlightedSurface, null);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
@@ -86,6 +108,25 @@ export function ImageBlockOverlay({
       if (up.pointerId !== pointerId) return;
       cleanup();
       if (snapshotted) {
+        const dropTarget = findCrossPageDropTarget(
+          up.clientX,
+          up.clientY,
+          pageId,
+          safeZoom,
+          grabOffsetX,
+          grabOffsetY
+        );
+        if (dropTarget) {
+          moveImageBlockToPage(
+            pageId,
+            dropTarget.pageId,
+            block.id,
+            dropTarget.x,
+            dropTarget.y,
+            false
+          );
+          return;
+        }
         updateImageBlock(
           pageId,
           block.id,

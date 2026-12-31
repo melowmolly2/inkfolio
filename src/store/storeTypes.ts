@@ -294,6 +294,14 @@ export interface AppState {
 
   addTextBlock: (pageId: string, block: Omit<TextBlock, 'id'>) => string;
   updateTextBlock: (pageId: string, blockId: string, patch: Partial<TextBlock>, recordHistory?: boolean) => void;
+  moveTextBlockToPage: (
+    fromPageId: string,
+    toPageId: string,
+    blockId: string,
+    x: number,
+    y: number,
+    recordHistory?: boolean
+  ) => void;
   deleteTextBlock: (pageId: string, blockId: string) => void;
 
   addImageFromFile: (pageId: string, file: File, x?: number, y?: number) => Promise<void>;
@@ -317,6 +325,14 @@ export interface AppState {
     blockDraft: Omit<ImageBlock, 'id' | 'x' | 'y'>
   ) => boolean;
   updateImageBlock: (pageId: string, blockId: string, patch: Partial<ImageBlock>, recordHistory?: boolean) => void;
+  moveImageBlockToPage: (
+    fromPageId: string,
+    toPageId: string,
+    blockId: string,
+    x: number,
+    y: number,
+    recordHistory?: boolean
+  ) => void;
   deleteImageBlock: (pageId: string, blockId: string) => void;
 
   importPdfIntoNewNotebook: (file: File) => Promise<void>;

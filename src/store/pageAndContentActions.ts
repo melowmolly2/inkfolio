@@ -966,6 +966,58 @@ export function createPageAndContentActions(
       }
     },
 
+    moveTextBlockToPage: (
+      fromPageId: string,
+      toPageId: string,
+      blockId: string,
+      x: number,
+      y: number,
+      recordHistory = true
+    ) => {
+      if (fromPageId === toPageId) {
+        get().updateTextBlock(fromPageId, blockId, { x: Math.max(8, x), y: Math.max(8, y) }, recordHistory);
+        return;
+      }
+      const nb = get().notebooks.find((n) => n.id === get().activeNotebookId);
+      const sourcePage = nb?.pages.find((p) => p.id === fromPageId);
+      const targetPage = nb?.pages.find((p) => p.id === toPageId);
+      const block = sourcePage?.textBlocks.find((tb) => tb.id === blockId);
+      if (!block || !targetPage) return;
+
+      const clampedX = Math.max(8, Math.min(Math.max(8, targetPage.width - 40), x));
+      const clampedY = Math.max(8, Math.min(Math.max(8, targetPage.height - 40), y));
+      const movedBlock: TextBlock = { ...block, x: clampedX, y: clampedY };
+
+      mutateActiveNotebookPages(
+        (pages) =>
+          pages.map((p) => {
+            if (p.id === fromPageId) {
+              return { ...p, textBlocks: p.textBlocks.filter((tb) => tb.id !== blockId) };
+            }
+            if (p.id === toPageId) {
+              return { ...p, textBlocks: [...p.textBlocks, movedBlock] };
+            }
+            return p;
+          }),
+        recordHistory
+      );
+      set({ activePageId: toPageId });
+      if (nb?.defaultPageSize === 'infinite') {
+        const right = movedBlock.x + movedBlock.width;
+        const bottom = movedBlock.y + movedBlock.height;
+        if (
+          right >= targetPage.width - INFINITE_EDGE_MARGIN ||
+          bottom >= targetPage.height - INFINITE_BOTTOM_MARGIN
+        ) {
+          get().expandInfinitePage(
+            toPageId,
+            right + INFINITE_EXPAND_PAD,
+            bottom + INFINITE_BOTTOM_PAD
+          );
+        }
+      }
+    },
+
     deleteTextBlock: (pageId: string, blockId: string) => {
       mutateActiveNotebookPages((pages) =>
         pages.map((p) =>
@@ -1336,6 +1388,77 @@ export function createPageAndContentActions(
               bottom + INFINITE_BOTTOM_PAD
             );
           }
+        }
+      }
+    },
+
+    moveImageBlockToPage: (
+      fromPageId: string,
+      toPageId: string,
+      blockId: string,
+      x: number,
+      y: number,
+      recordHistory = true
+    ) => {
+      if (fromPageId === toPageId) {
+        get().updateImageBlock(fromPageId, blockId, { x: Math.max(0, x), y: Math.max(0, y) }, recordHistory);
+        return;
+      }
+      const nb = get().notebooks.find((n) => n.id === get().activeNotebookId);
+      const sourcePage = nb?.pages.find((p) => p.id === fromPageId);
+      const targetPage = nb?.pages.find((p) => p.id === toPageId);
+      const block = sourcePage?.imageBlocks.find((ib) => ib.id === blockId);
+      if (!block || !targetPage) return;
+
+      const clampedX = Math.max(0, Math.min(Math.max(0, targetPage.width - 32), x));
+      const clampedY = Math.max(0, Math.min(Math.max(0, targetPage.height - 32), y));
+      const movedBlock: ImageBlock = { ...block, x: clampedX, y: clampedY };
+
+      mutateActiveNotebookPages(
+        (pages) =>
+          pages.map((p) => {
+            if (p.id === fromPageId) {
+              return { ...p, imageBlocks: p.imageBlocks.filter((ib) => ib.id !== blockId) };
+            }
+            if (p.id === toPageId) {
+              return { ...p, imageBlocks: [...p.imageBlocks, movedBlock] };
+            }
+            return p;
+          }),
+        recordHistory
+      );
+      set((state) => ({
+        activePageId: toPageId,
+        selection:
+          state.selection &&
+          state.selection.pageId === fromPageId &&
+          state.selection.imageIds.includes(blockId)
+            ? {
+                pageId: toPageId,
+                strokeIds: [],
+                textIds: [],
+                imageIds: [blockId],
+                bbox: {
+                  minX: movedBlock.x,
+                  minY: movedBlock.y,
+                  maxX: movedBlock.x + movedBlock.width,
+                  maxY: movedBlock.y + movedBlock.height,
+                },
+              }
+            : state.selection,
+      }));
+      if (nb?.defaultPageSize === 'infinite') {
+        const right = movedBlock.x + movedBlock.width;
+        const bottom = movedBlock.y + movedBlock.height;
+        if (
+          right >= targetPage.width - INFINITE_EDGE_MARGIN ||
+          bottom >= targetPage.height - INFINITE_BOTTOM_MARGIN
+        ) {
+          get().expandInfinitePage(
+            toPageId,
+            right + INFINITE_EXPAND_PAD,
+            bottom + INFINITE_BOTTOM_PAD
+          );
         }
       }
     },

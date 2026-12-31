@@ -7,10 +7,15 @@ import {
   Trash,
 } from '@phosphor-icons/react';
 import { renderMarkdownWithMath } from '../engine/markdownMath';
+import { hasMermaidCodeBlock, renderMermaidBlocksInContainer } from '../engine/mermaidRender';
 import { adaptInkColor } from '../engine/smartColor';
 import { useT } from '../i18n';
 import { useAppStore } from '../store/useAppStore';
 import type { TextBlock } from '../types/note';
+import {
+  findCrossPageDropTarget,
+  setCrossPageDropHighlight,
+} from './canvas/crossPageDrop';
 import {
   BG_OPTIONS,
   FONT_SIZE_PRESETS,
@@ -47,10 +52,11 @@ export function TextBlockItem({
   onFinishEdit,
 }: Props) {
   const { t } = useT();
-  const { updateTextBlock, deleteTextBlock, snapshotHistory } = useAppStore();
+  const { updateTextBlock, moveTextBlockToPage, deleteTextBlock, snapshotHistory } = useAppStore();
   const [draft, setDraft] = useState<string | null>(null);
   const currentDraft = isEditing ? (draft ?? block.content) : block.content;
   const boxRef = useRef<HTMLDivElement>(null);
+  const previewRef = useRef<HTMLDivElement>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const wasEditingRef = useRef(isEditing);
@@ -91,6 +97,16 @@ export function TextBlockItem({
   useEffect(() => () => cleanupPointerRef.current?.(), []);
 
   const renderedHtml = useMemo(() => renderMarkdownWithMath(block.content), [block.content]);
+  useEffect(() => {
+    if (isEditing || !hasMermaidCodeBlock(renderedHtml)) return;
+    const el = previewRef.current;
+    if (!el) return;
+    let cancelled = false;
+    void renderMermaidBlocksInContainer(el, darkMode, () => cancelled);
+    return () => {
+      cancelled = true;
+    };
+  }, [isEditing, renderedHtml, darkMode]);
   const fontSizeOptions = useMemo(() => {
     if (FONT_SIZE_PRESETS.includes(block.fontSize)) return FONT_SIZE_PRESETS;
     return [...FONT_SIZE_PRESETS, block.fontSize].sort((a, b) => a - b);
@@ -163,16 +179,33 @@ export function TextBlockItem({
     const startY = e.clientY;
     const origX = block.x;
     const origY = block.y;
+    const safeZoom = Math.max(0.1, zoom);
+    const boxRect = boxRef.current?.getBoundingClientRect();
+    const grabOffsetX = boxRect ? Math.max(0, (startX - boxRect.left) / safeZoom) : 24;
+    const grabOffsetY = boxRect ? Math.max(0, (startY - boxRect.top) / safeZoom) : 12;
     let snapshotted = false;
+    let highlightedSurface: HTMLElement | null = null;
 
     const onMove = (mv: PointerEvent) => {
       if (mv.pointerId !== pointerId) return;
-      const dx = (mv.clientX - startX) / zoom;
-      const dy = (mv.clientY - startY) / zoom;
+      const dx = (mv.clientX - startX) / safeZoom;
+      const dy = (mv.clientY - startY) / safeZoom;
       if (!snapshotted && (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5)) {
         snapshotHistory();
         snapshotted = true;
       }
+      const dropTarget = findCrossPageDropTarget(
+        mv.clientX,
+        mv.clientY,
+        pageId,
+        safeZoom,
+        grabOffsetX,
+        grabOffsetY
+      );
+      highlightedSurface = setCrossPageDropHighlight(
+        highlightedSurface,
+        dropTarget?.element ?? null
+      );
       updateTextBlock(
         pageId,
         block.id,
@@ -181,6 +214,7 @@ export function TextBlockItem({
       );
     };
     const cleanup = () => {
+      highlightedSurface = setCrossPageDropHighlight(highlightedSurface, null);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
@@ -192,8 +226,27 @@ export function TextBlockItem({
       if (up.pointerId !== pointerId) return;
       cleanup();
       if (snapshotted) {
-        const dx = (up.clientX - startX) / zoom;
-        const dy = (up.clientY - startY) / zoom;
+        const dropTarget = findCrossPageDropTarget(
+          up.clientX,
+          up.clientY,
+          pageId,
+          safeZoom,
+          grabOffsetX,
+          grabOffsetY
+        );
+        if (dropTarget) {
+          moveTextBlockToPage(
+            pageId,
+            dropTarget.pageId,
+            block.id,
+            dropTarget.x,
+            dropTarget.y,
+            false
+          );
+          return;
+        }
+        const dx = (up.clientX - startX) / safeZoom;
+        const dy = (up.clientY - startY) / safeZoom;
         updateTextBlock(
           pageId,
           block.id,
@@ -594,6 +647,7 @@ export function TextBlockItem({
         />
       ) : (
         <div
+          ref={previewRef}
           style={{ fontSize: `${block.fontSize * zoom}px` }}
           className={`markdown-body p-2.5 cursor-text ${
             block.fontFamily === 'mono'

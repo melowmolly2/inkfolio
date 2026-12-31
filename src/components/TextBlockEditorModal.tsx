@@ -6,6 +6,7 @@ import {
   Columns,
   Eye,
   FloppyDisk,
+  Graph,
   ListBullets,
   PencilSimple,
   Table,
@@ -16,6 +17,11 @@ import {
   X,
 } from '@phosphor-icons/react';
 import { renderMarkdownWithMath } from '../engine/markdownMath';
+import {
+  MERMAID_SNIPPET,
+  hasMermaidCodeBlock,
+  renderMermaidBlocksInContainer,
+} from '../engine/mermaidRender';
 import { adaptInkColor } from '../engine/smartColor';
 import { useT } from '../i18n';
 import { useAppStore } from '../store/useAppStore';
@@ -52,6 +58,7 @@ export function TextBlockEditorModal({ pageId, block, darkMode, onClose }: Props
   const [bgColor, setBgColor] = useState(block.bgColor);
   const [viewMode, setViewMode] = useState<ViewMode>('split');
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const previewRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (viewMode !== 'preview') {
@@ -60,6 +67,19 @@ export function TextBlockEditorModal({ pageId, block, darkMode, onClose }: Props
   }, [viewMode]);
 
   const renderedHtml = useMemo(() => renderMarkdownWithMath(content), [content]);
+  useEffect(() => {
+    if (viewMode === 'edit' || !hasMermaidCodeBlock(renderedHtml)) return;
+    const el = previewRef.current;
+    if (!el) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void renderMermaidBlocksInContainer(el, darkMode, () => cancelled);
+    }, 180);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [renderedHtml, darkMode, viewMode]);
   const fontSizeOptions = useMemo(() => {
     if (FONT_SIZE_PRESETS.includes(fontSize)) return FONT_SIZE_PRESETS;
     return [...FONT_SIZE_PRESETS, fontSize].sort((a, b) => a - b);
@@ -337,6 +357,16 @@ export function TextBlockEditorModal({ pageId, block, darkMode, onClose }: Props
           >
             <Table size={14} />
           </button>
+          <button
+            type="button"
+            data-testid="text-editor-insert-mermaid"
+            title="Mermaid diagram"
+            onMouseDown={keepFocus}
+            onClick={() => insertSnippet(MERMAID_SNIPPET)}
+            className="flex items-center gap-1 rounded px-1.5 py-1 text-zinc-700 hover:bg-zinc-200/70 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          >
+            <Graph size={14} />
+          </button>
 
           <span className="mx-0.5 h-4 w-px bg-zinc-300 dark:bg-zinc-700" />
 
@@ -508,6 +538,7 @@ export function TextBlockEditorModal({ pageId, block, darkMode, onClose }: Props
               </div>
               <div className="inkfolio-scroll flex-1 overflow-y-auto p-4">
                 <div
+                  ref={previewRef}
                   data-testid="text-editor-preview"
                   style={{
                     ...previewBgStyle,

@@ -31,7 +31,7 @@ import { useLaserPointer } from './canvas/useLaserPointer';
 import { usePdfBackgroundLayer } from './canvas/usePdfBackgroundLayer';
 import { isPointInImageBlock, usePointerEngine } from './canvas/usePointerEngine';
 import { useSnipSession } from './canvas/useSnipSession';
-import { pasteClipboardAtPosition } from './canvas/canvasClipboard';
+import { buildPastedTextBlock, pasteClipboardAtPosition } from './canvas/canvasClipboard';
 import { getTheme } from '../engine/themes';
 import { useT } from '../i18n';
 import { setPointerDrawingActive, useAppStore } from '../store/useAppStore';
@@ -667,6 +667,12 @@ export const PageCanvas = memo(function PageCanvas({
       getInternalClip: () => useAppStore.getState().clipboard,
       pasteClipboard,
       addImageFromFile,
+      addTextFromClipboard: (targetPageId, text, x, y) => {
+        addTextBlock(
+          targetPageId,
+          buildPastedTextBlock(text, page.width, page.height, x, y)
+        );
+      },
       showToast,
       emptyMessage: t('toast.clipboardEmpty'),
     });
@@ -704,6 +710,7 @@ export const PageCanvas = memo(function PageCanvas({
       {/* Page Surface */}
       <div
         ref={containerRef}
+        data-page-surface-id={page.id}
         onDragOver={(e) => e.preventDefault()}
         onDrop={handleDrop}
         onContextMenu={handlePageContextMenu}
