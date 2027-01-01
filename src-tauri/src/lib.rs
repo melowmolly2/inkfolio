@@ -983,6 +983,85 @@ async fn read_synced_notebook_file(app: tauri::AppHandle, rel_path: String) -> R
     .map_err(|e| format!("Tác vụ đọc tệp đồng bộ thất bại: {e}"))?
 }
 
+pub(crate) fn validate_external_url(raw: &str) -> Result<&str, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 8192 {
+        return Err("Đường dẫn ngoài không hợp lệ".to_string());
+    }
+    if trimmed.contains('\r') || trimmed.contains('\n') || trimmed.contains('\0') {
+        return Err("Đường dẫn ngoài chứa ký tự không hợp lệ".to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("https://")
+        || lower.starts_with("http://")
+        || lower.starts_with("mailto:")
+    {
+        Ok(trimmed)
+    } else {
+        Err("Chỉ cho phép mở liên kết http://, https:// hoặc mailto:".to_string())
+    }
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let validated = validate_external_url(&url)?;
+
+    #[cfg(windows)]
+    {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::PCWSTR;
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let verb: Vec<u16> = OsStr::new("open").encode_wide().chain(Some(0)).collect();
+        let target: Vec<u16> = OsStr::new(validated).encode_wide().chain(Some(0)).collect();
+        let res = unsafe {
+            ShellExecuteW(
+                None,
+                PCWSTR(verb.as_ptr()),
+                PCWSTR(target.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if (res.0 as isize) <= 32 {
+            return Err(format!("Không thể mở liên kết ngoài (mã lỗi {})", res.0 as isize));
+        }
+        return Ok(());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(validated)
+            .spawn()
+            .map_err(|e| format!("Không thể mở liên kết ngoài: {e}"))?;
+        return Ok(());
+    }
+
+    #[cfg(all(
+        unix,
+        not(target_os = "macos"),
+        not(target_os = "android"),
+        not(target_os = "ios")
+    ))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(validated)
+            .spawn()
+            .map_err(|e| format!("Không thể mở liên kết ngoài: {e}"))?;
+        return Ok(());
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = validated;
+        Err("Mở liên kết ngoài qua lệnh desktop không hỗ trợ trên di động".to_string())
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
@@ -1012,7 +1091,8 @@ pub fn run() {
             keychain::is_keychain_available,
             keychain::keychain_get_secret,
             keychain::keychain_set_secret,
-            keychain::keychain_delete_secret
+            keychain::keychain_delete_secret,
+            open_external_url
         ])
         .run(tauri::generate_context!())
         .expect("error while running InkFolio Tauri application");
@@ -1160,6 +1240,18 @@ mod tests {
         assert!(!state.is_read_path_approved(&read_file));
         state.approve_read_path(read_file.clone());
         assert!(state.is_read_path_approved(&read_file));
+    }
+
+    #[test]
+    fn validates_external_urls() {
+        assert!(super::validate_external_url("https://github.com/melowmolly2/inkfolio").is_ok());
+        assert!(super::validate_external_url("http://example.com/a?x=1&y=2").is_ok());
+        assert!(super::validate_external_url("mailto:minhchuantom@gmail.com?subject=Bug").is_ok());
+        assert!(super::validate_external_url("  HTTPS://x.com/melowmolly69  ").is_ok());
+        assert!(super::validate_external_url("").is_err());
+        assert!(super::validate_external_url("file:///C:/Windows/win.ini").is_err());
+        assert!(super::validate_external_url("javascript:alert(1)").is_err());
+        assert!(super::validate_external_url("https://example.com\nfoo").is_err());
     }
 
     #[test]

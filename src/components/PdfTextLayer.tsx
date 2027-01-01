@@ -5,6 +5,7 @@ import type {
   PdfPageLayerData,
 } from '../engine/pdfImport';
 import { useT } from '../i18n';
+import { openExternalUrl } from '../utils/openExternalUrl';
 import { useAppStore } from '../store/useAppStore';
 
 const HIGHLIGHT_OPTIONS = [
@@ -228,7 +229,7 @@ export function PdfTextLayer({
             if (link.destPageIndex !== null) {
               onNavigateToPdfPage(link.destPageIndex);
             } else if (link.url) {
-              window.open(link.url, '_blank', 'noopener,noreferrer');
+              void openExternalUrl(link.url);
             }
           }}
           title={

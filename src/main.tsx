@@ -4,8 +4,10 @@ import './index.css';
 import App from './App';
 import { CrashBoundary } from './components/CrashBoundary';
 import { installGlobalCrashHandlers } from './engine/crashReporter';
+import { installExternalLinkInterceptor } from './utils/openExternalUrl';
 
 installGlobalCrashHandlers();
+installExternalLinkInterceptor();
 
 const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
