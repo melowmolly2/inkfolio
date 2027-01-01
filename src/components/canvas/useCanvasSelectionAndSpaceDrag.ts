@@ -2,6 +2,11 @@ import { useCallback, useEffect, useRef } from 'react';
 import { INFINITE_MAX_HEIGHT } from '../../engine/infiniteCanvas';
 import { useAppStore } from '../../store/useAppStore';
 import type { Page, SelectionState } from '../../types/note';
+import {
+  createDragEdgeAutoScroller,
+  findCrossPageDropTarget,
+  setCrossPageDropHighlight,
+} from './crossPageDrop';
 
 export interface AddSpaceBarState {
   originY: number;
@@ -104,11 +109,37 @@ export function useCanvasSelectionAndSpaceDrag({
       } catch {
         // Ignore
       }
+      const safeZoom = Math.max(0.1, zoom);
+      const targetRect = targetEl.getBoundingClientRect();
+      const grabOffsetX = Math.max(0, (e.clientX - targetRect.left) / safeZoom);
+      const grabOffsetY = Math.max(0, (e.clientY - targetRect.top) / safeZoom);
       let snapshotted = false;
       let lastX = e.clientX;
       let lastY = e.clientY;
       const startX = e.clientX;
       const startY = e.clientY;
+      let highlightedSurface: HTMLElement | null = null;
+
+      const updateHighlight = (clientX: number, clientY: number) => {
+        const dropTarget = findCrossPageDropTarget(
+          clientX,
+          clientY,
+          page.id,
+          safeZoom,
+          grabOffsetX,
+          grabOffsetY
+        );
+        highlightedSurface = setCrossPageDropHighlight(
+          highlightedSurface,
+          dropTarget?.element ?? null
+        );
+      };
+
+      const autoScroller = createDragEdgeAutoScroller((dScrollX, dScrollY, cx, cy) => {
+        if (!snapshotted) return;
+        moveSelection(dScrollX / safeZoom, dScrollY / safeZoom, false);
+        updateHighlight(cx, cy);
+      });
 
       const onMove = (mv: PointerEvent) => {
         if (mv.pointerId !== pointerId) return;
@@ -117,15 +148,18 @@ export function useCanvasSelectionAndSpaceDrag({
           snapshotHistory();
           snapshotted = true;
         }
-        const safeZoom = Math.max(0.1, zoom);
         const dx = (mv.clientX - lastX) / safeZoom;
         const dy = (mv.clientY - lastY) / safeZoom;
         lastX = mv.clientX;
         lastY = mv.clientY;
         moveSelection(dx, dy, false);
+        updateHighlight(mv.clientX, mv.clientY);
+        autoScroller.update(mv.clientX, mv.clientY);
       };
 
       const cleanup = () => {
+        autoScroller.stop();
+        highlightedSurface = setCrossPageDropHighlight(highlightedSurface, null);
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
         window.removeEventListener('pointercancel', onUp);
@@ -141,7 +175,22 @@ export function useCanvasSelectionAndSpaceDrag({
 
       const onUp = (up: PointerEvent) => {
         if (up.pointerId !== pointerId) return;
+        const dropTarget = snapshotted
+          ? findCrossPageDropTarget(
+              up.clientX,
+              up.clientY,
+              page.id,
+              safeZoom,
+              grabOffsetX,
+              grabOffsetY
+            )
+          : null;
         cleanup();
+        if (dropTarget) {
+          useAppStore
+            .getState()
+            .moveSelectionToPage(dropTarget.pageId, dropTarget.x, dropTarget.y, false);
+        }
       };
 
       cleanupWindowDragRef.current = cleanup;
@@ -149,7 +198,7 @@ export function useCanvasSelectionAndSpaceDrag({
       window.addEventListener('pointerup', onUp);
       window.addEventListener('pointercancel', onUp);
     },
-    [activeSelection, moveSelection, snapshotHistory, zoom]
+    [activeSelection, moveSelection, page.id, snapshotHistory, zoom]
   );
 
   const handleSelectionScalePointerDown = useCallback(

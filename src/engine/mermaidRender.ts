@@ -76,13 +76,6 @@ export function hasMermaidCodeBlock(html: string): boolean {
 function applyMermaidScale(wrapper: HTMLElement, scale: number): void {
   const svgEl = wrapper.querySelector('svg');
   if (!svgEl) return;
-  if (Math.abs(scale - 1) < 0.01) {
-    svgEl.style.removeProperty('width');
-    svgEl.style.removeProperty('flex-shrink');
-    svgEl.style.maxWidth = '100%';
-    svgEl.style.height = 'auto';
-    return;
-  }
   const viewBox = svgEl.getAttribute('viewBox');
   let baseWidth = 0;
   if (viewBox) {
@@ -103,6 +96,10 @@ function applyMermaidScale(wrapper: HTMLElement, scale: number): void {
     if (scale > 1) {
       wrapper.classList.remove('justify-center');
     }
+  } else if (Math.abs(scale - 1) < 0.01) {
+    svgEl.style.removeProperty('width');
+    svgEl.style.removeProperty('flex-shrink');
+    svgEl.style.height = 'auto';
   }
 }
 

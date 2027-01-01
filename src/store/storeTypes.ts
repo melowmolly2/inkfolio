@@ -272,6 +272,12 @@ export interface AppState {
   setSelection: (selection: SelectionState | null) => void;
   clearSelection: () => void;
   moveSelection: (dx: number, dy: number, recordHistory?: boolean) => void;
+  moveSelectionToPage: (
+    targetPageId: string,
+    targetMinX: number,
+    targetMinY: number,
+    recordHistory?: boolean
+  ) => void;
   scaleSelection: (scaleX: number, scaleY: number, anchorX: number, anchorY: number, recordHistory?: boolean) => void;
   recolorSelection: (color: string) => void;
   resizeSelectionStrokes: (deltaSize: number) => void;

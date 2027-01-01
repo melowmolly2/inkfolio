@@ -183,6 +183,104 @@ export function createSelectionActions(
       }
     },
 
+    moveSelectionToPage: (
+      targetPageId: string,
+      targetMinX: number,
+      targetMinY: number,
+      recordHistory = true
+    ) => {
+      const sel = get().selection;
+      if (!sel || sel.pageId === targetPageId) return;
+      const dx = Math.max(0, targetMinX) - sel.bbox.minX;
+      const dy = Math.max(0, targetMinY) - sel.bbox.minY;
+      let movedBBox: BBox | null = null;
+
+      mutateActiveNotebookPages((pages) => {
+        const src = pages.find((p) => p.id === sel.pageId);
+        const dst = pages.find((p) => p.id === targetPageId);
+        if (!src || !dst) return null;
+
+        const sSet = new Set(sel.strokeIds);
+        const tSet = new Set(sel.textIds);
+        const iSet = new Set(sel.imageIds);
+
+        const movedStrokes = src.strokes
+          .filter((s) => sSet.has(s.id))
+          .map((s) => {
+            const points = s.points.map((pt) => ({ ...pt, x: pt.x + dx, y: pt.y + dy }));
+            const shape = s.shape
+              ? {
+                  ...s.shape,
+                  points: s.shape.points.map((pt) => ({ x: pt.x + dx, y: pt.y + dy })),
+                  cx: s.shape.cx !== undefined ? s.shape.cx + dx : undefined,
+                  cy: s.shape.cy !== undefined ? s.shape.cy + dy : undefined,
+                }
+              : undefined;
+            return {
+              ...s,
+              points,
+              shape,
+              bbox: {
+                minX: s.bbox.minX + dx,
+                minY: s.bbox.minY + dy,
+                maxX: s.bbox.maxX + dx,
+                maxY: s.bbox.maxY + dy,
+              },
+            };
+          });
+
+        const movedTextBlocks = src.textBlocks
+          .filter((tb) => tSet.has(tb.id))
+          .map((tb) => ({ ...tb, x: tb.x + dx, y: tb.y + dy }));
+
+        const movedImageBlocks = src.imageBlocks
+          .filter((ib) => iSet.has(ib.id))
+          .map((ib) => ({ ...ib, x: ib.x + dx, y: ib.y + dy }));
+
+        if (
+          movedStrokes.length === 0 &&
+          movedTextBlocks.length === 0 &&
+          movedImageBlocks.length === 0
+        ) {
+          return null;
+        }
+
+        const updatedDst: Page = {
+          ...dst,
+          strokes: [...dst.strokes, ...movedStrokes],
+          textBlocks: [...dst.textBlocks, ...movedTextBlocks],
+          imageBlocks: [...dst.imageBlocks, ...movedImageBlocks],
+        };
+        movedBBox = computeUnionBBox(updatedDst, sel.strokeIds, sel.textIds, sel.imageIds);
+
+        return pages.map((p) => {
+          if (p.id === sel.pageId) {
+            return {
+              ...p,
+              strokes: p.strokes.filter((s) => !sSet.has(s.id)),
+              textBlocks: p.textBlocks.filter((tb) => !tSet.has(tb.id)),
+              imageBlocks: p.imageBlocks.filter((ib) => !iSet.has(ib.id)),
+            };
+          }
+          if (p.id === targetPageId) {
+            return updatedDst;
+          }
+          return p;
+        });
+      }, recordHistory);
+
+      if (movedBBox) {
+        set({
+          activePageId: targetPageId,
+          selection: {
+            ...sel,
+            pageId: targetPageId,
+            bbox: movedBBox,
+          },
+        });
+      }
+    },
+
     scaleSelection: (
       scaleX: number,
       scaleY: number,

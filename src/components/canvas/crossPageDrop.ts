@@ -57,6 +57,103 @@ export function setCrossPageDropHighlight(
   return nextEl;
 }
 
+export interface DragEdgeAutoScroller {
+  update: (clientX: number, clientY: number) => void;
+  stop: () => void;
+}
+
+/**
+ * Smoothly scrolls the workspace `<main>` container when the user drags an item
+ * near the top/bottom (or left/right) viewport edges, allowing effortless
+ * cross-page drag-and-drop at 100%+ zoom.
+ */
+export function createDragEdgeAutoScroller(
+  onScrolled?: (dScrollX: number, dScrollY: number, clientX: number, clientY: number) => void
+): DragEdgeAutoScroller {
+  const EDGE_PX = 72;
+  const MAX_SPEED = 18;
+  let rafId: number | null = null;
+  let lastClientX = 0;
+  let lastClientY = 0;
+  let active = false;
+
+  const computeVelocity = (scroller: HTMLElement) => {
+    const r = scroller.getBoundingClientRect();
+    let vx = 0;
+    let vy = 0;
+
+    if (lastClientY < r.top + EDGE_PX) {
+      const ratio = Math.min(1, Math.max(0, (r.top + EDGE_PX - lastClientY) / EDGE_PX));
+      vy = -Math.ceil(ratio * ratio * MAX_SPEED + 2);
+    } else if (lastClientY > r.bottom - EDGE_PX) {
+      const ratio = Math.min(1, Math.max(0, (lastClientY - (r.bottom - EDGE_PX)) / EDGE_PX));
+      vy = Math.ceil(ratio * ratio * MAX_SPEED + 2);
+    }
+
+    if (lastClientX < r.left + EDGE_PX) {
+      const ratio = Math.min(1, Math.max(0, (r.left + EDGE_PX - lastClientX) / EDGE_PX));
+      vx = -Math.ceil(ratio * ratio * MAX_SPEED + 2);
+    } else if (lastClientX > r.right - EDGE_PX) {
+      const ratio = Math.min(1, Math.max(0, (lastClientX - (r.right - EDGE_PX)) / EDGE_PX));
+      vx = Math.ceil(ratio * ratio * MAX_SPEED + 2);
+    }
+
+    return { vx, vy };
+  };
+
+  const stop = () => {
+    active = false;
+    if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(rafId);
+    }
+    rafId = null;
+  };
+
+  const tick = () => {
+    rafId = null;
+    if (!active || typeof document === 'undefined') return;
+    const scroller = document.querySelector<HTMLElement>('main[data-tour="canvas"], main');
+    if (!scroller) return;
+
+    const { vx, vy } = computeVelocity(scroller);
+    if (vx === 0 && vy === 0) return;
+
+    const prevLeft = scroller.scrollLeft;
+    const prevTop = scroller.scrollTop;
+    if (vx !== 0) scroller.scrollLeft = prevLeft + vx;
+    if (vy !== 0) scroller.scrollTop = prevTop + vy;
+
+    const dScrollX = scroller.scrollLeft - prevLeft;
+    const dScrollY = scroller.scrollTop - prevTop;
+    if (dScrollX !== 0 || dScrollY !== 0) {
+      onScrolled?.(dScrollX, dScrollY, lastClientX, lastClientY);
+    }
+
+    if (active && typeof requestAnimationFrame === 'function') {
+      rafId = requestAnimationFrame(tick);
+    }
+  };
+
+  const update = (clientX: number, clientY: number) => {
+    lastClientX = clientX;
+    lastClientY = clientY;
+    if (typeof document === 'undefined') return;
+    const scroller = document.querySelector<HTMLElement>('main[data-tour="canvas"], main');
+    if (!scroller) return;
+    const { vx, vy } = computeVelocity(scroller);
+    if (vx === 0 && vy === 0) {
+      stop();
+      return;
+    }
+    active = true;
+    if (rafId === null && typeof requestAnimationFrame === 'function') {
+      rafId = requestAnimationFrame(tick);
+    }
+  };
+
+  return { update, stop };
+}
+
 export interface ViewportPageAnchor {
   pageId: string;
   x: number;

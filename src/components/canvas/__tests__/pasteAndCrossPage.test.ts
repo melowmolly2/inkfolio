@@ -164,6 +164,65 @@ describe('cross-page block movement in store', () => {
     expect(afterUndoImage.pages[0].imageBlocks).toHaveLength(1);
     expect(afterUndoImage.pages[1].imageBlocks).toHaveLength(0);
   });
+
+  it('moves a mixed Lasso selection (stroke + TextBlock + ImageBlock) from page 1 to page 2 and supports undo', () => {
+    useAppStore.setState((s) => ({
+      notebooks: s.notebooks.map((nb) => ({
+        ...nb,
+        pages: nb.pages.map((p) =>
+          p.id === 'p1'
+            ? {
+                ...p,
+                strokes: [
+                  {
+                    id: 'st-1',
+                    tool: 'ballpoint',
+                    color: '#111111',
+                    size: 3,
+                    opacity: 1,
+                    points: [
+                      { x: 20, y: 30, pressure: 0.5, tiltX: 0, tiltY: 0, t: 1 },
+                      { x: 60, y: 70, pressure: 0.5, tiltX: 0, tiltY: 0, t: 2 },
+                    ],
+                    bbox: { minX: 20, minY: 30, maxX: 60, maxY: 70 },
+                  },
+                ],
+              }
+            : p
+        ),
+      })),
+      selection: {
+        pageId: 'p1',
+        strokeIds: ['st-1'],
+        textIds: ['tb-1'],
+        imageIds: ['ib-1'],
+        bbox: { minX: 10, minY: 10, maxX: 220, maxY: 160 },
+      },
+    }));
+
+    useAppStore.getState().moveSelectionToPage('p2', 110, 210, true);
+
+    const stateAfter = useAppStore.getState();
+    const nb = stateAfter.notebooks[0];
+    expect(nb.pages[0].strokes).toHaveLength(0);
+    expect(nb.pages[0].textBlocks).toHaveLength(0);
+    expect(nb.pages[0].imageBlocks).toHaveLength(0);
+    expect(nb.pages[1].strokes).toHaveLength(1);
+    expect(nb.pages[1].strokes[0].points[0]).toMatchObject({ x: 120, y: 230 });
+    expect(nb.pages[1].textBlocks).toHaveLength(1);
+    expect(nb.pages[1].textBlocks[0]).toMatchObject({ id: 'tb-1', x: 150, y: 260 });
+    expect(nb.pages[1].imageBlocks).toHaveLength(1);
+    expect(nb.pages[1].imageBlocks[0]).toMatchObject({ id: 'ib-1', x: 140, y: 240 });
+    expect(stateAfter.activePageId).toBe('p2');
+    expect(stateAfter.selection?.pageId).toBe('p2');
+
+    useAppStore.getState().undo();
+    const nbAfterUndo = useAppStore.getState().notebooks[0];
+    expect(nbAfterUndo.pages[0].strokes).toHaveLength(1);
+    expect(nbAfterUndo.pages[0].textBlocks).toHaveLength(1);
+    expect(nbAfterUndo.pages[0].imageBlocks).toHaveLength(1);
+    expect(nbAfterUndo.pages[1].strokes).toHaveLength(0);
+  });
 });
 
 describe('Mermaid block detection in Markdown output', () => {

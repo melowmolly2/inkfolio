@@ -26,6 +26,7 @@ import type {
   TextBlock,
 } from '../types/note';
 import {
+  createDragEdgeAutoScroller,
   findCrossPageDropTarget,
   setCrossPageDropHighlight,
 } from './canvas/crossPageDrop';
@@ -245,18 +246,15 @@ export function TextBlockItem({
     const grabOffsetY = boxRect ? Math.max(0, (startY - boxRect.top) / safeZoom) : 12;
     let snapshotted = false;
     let highlightedSurface: HTMLElement | null = null;
+    let scrollOffsetX = 0;
+    let scrollOffsetY = 0;
 
-    const onMove = (mv: PointerEvent) => {
-      if (mv.pointerId !== pointerId) return;
-      const dx = (mv.clientX - startX) / safeZoom;
-      const dy = (mv.clientY - startY) / safeZoom;
-      if (!snapshotted && (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5)) {
-        snapshotHistory();
-        snapshotted = true;
-      }
+    const applyDragPos = (clientX: number, clientY: number) => {
+      const dx = (clientX - startX + scrollOffsetX) / safeZoom;
+      const dy = (clientY - startY + scrollOffsetY) / safeZoom;
       const dropTarget = findCrossPageDropTarget(
-        mv.clientX,
-        mv.clientY,
+        clientX,
+        clientY,
         pageId,
         safeZoom,
         grabOffsetX,
@@ -281,7 +279,29 @@ export function TextBlockItem({
       if (dropTarget) onDragEnd?.();
       updateTextBlock(pageId, block.id, { x: snapped.x, y: snapped.y }, false);
     };
+
+    const autoScroller = createDragEdgeAutoScroller((dScrollX, dScrollY, cx, cy) => {
+      if (!snapshotted) return;
+      scrollOffsetX += dScrollX;
+      scrollOffsetY += dScrollY;
+      applyDragPos(cx, cy);
+    });
+
+    const onMove = (mv: PointerEvent) => {
+      if (mv.pointerId !== pointerId) return;
+      const dx = (mv.clientX - startX + scrollOffsetX) / safeZoom;
+      const dy = (mv.clientY - startY + scrollOffsetY) / safeZoom;
+      if (!snapshotted && (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5)) {
+        snapshotHistory();
+        snapshotted = true;
+      }
+      if (snapshotted) {
+        applyDragPos(mv.clientX, mv.clientY);
+        autoScroller.update(mv.clientX, mv.clientY);
+      }
+    };
     const cleanup = () => {
+      autoScroller.stop();
       highlightedSurface = setCrossPageDropHighlight(highlightedSurface, null);
       onDragEnd?.();
       window.removeEventListener('pointermove', onMove);
@@ -293,8 +313,8 @@ export function TextBlockItem({
     };
     const onUp = (up: PointerEvent) => {
       if (up.pointerId !== pointerId) return;
-      const dx = (up.clientX - startX) / safeZoom;
-      const dy = (up.clientY - startY) / safeZoom;
+      const dx = (up.clientX - startX + scrollOffsetX) / safeZoom;
+      const dy = (up.clientY - startY + scrollOffsetY) / safeZoom;
       const dropTarget = snapshotted
         ? findCrossPageDropTarget(
             up.clientX,

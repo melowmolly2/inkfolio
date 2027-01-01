@@ -5,6 +5,7 @@ import { useT } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import type { ImageBlock } from '../../types/note';
 import {
+  createDragEdgeAutoScroller,
   findCrossPageDropTarget,
   setCrossPageDropHighlight,
 } from './crossPageDrop';
@@ -72,18 +73,15 @@ export function ImageBlockOverlay({
     const grabOffsetY = Math.max(0, (sy - targetRect.top) / safeZoom);
     let snapshotted = false;
     let highlightedSurface: HTMLElement | null = null;
-    const onMove = (mv: PointerEvent) => {
-      if (mv.pointerId !== pointerId) return;
-      const dx = (mv.clientX - sx) / safeZoom;
-      const dy = (mv.clientY - sy) / safeZoom;
-      if (!snapshotted) {
-        if (Math.abs(dx) <= 0.5 && Math.abs(dy) <= 0.5) return;
-        snapshotHistory();
-        snapshotted = true;
-      }
+    let scrollOffsetX = 0;
+    let scrollOffsetY = 0;
+
+    const applyDragPos = (clientX: number, clientY: number) => {
+      const dx = (clientX - sx + scrollOffsetX) / safeZoom;
+      const dy = (clientY - sy + scrollOffsetY) / safeZoom;
       const dropTarget = findCrossPageDropTarget(
-        mv.clientX,
-        mv.clientY,
+        clientX,
+        clientY,
         pageId,
         safeZoom,
         grabOffsetX,
@@ -108,7 +106,28 @@ export function ImageBlockOverlay({
       if (dropTarget) onDragEnd?.();
       updateImageBlock(pageId, block.id, { x: snapped.x, y: snapped.y }, false);
     };
+
+    const autoScroller = createDragEdgeAutoScroller((dScrollX, dScrollY, cx, cy) => {
+      if (!snapshotted) return;
+      scrollOffsetX += dScrollX;
+      scrollOffsetY += dScrollY;
+      applyDragPos(cx, cy);
+    });
+
+    const onMove = (mv: PointerEvent) => {
+      if (mv.pointerId !== pointerId) return;
+      const dx = (mv.clientX - sx + scrollOffsetX) / safeZoom;
+      const dy = (mv.clientY - sy + scrollOffsetY) / safeZoom;
+      if (!snapshotted) {
+        if (Math.abs(dx) <= 0.5 && Math.abs(dy) <= 0.5) return;
+        snapshotHistory();
+        snapshotted = true;
+      }
+      applyDragPos(mv.clientX, mv.clientY);
+      autoScroller.update(mv.clientX, mv.clientY);
+    };
     const cleanup = () => {
+      autoScroller.stop();
       highlightedSurface = setCrossPageDropHighlight(highlightedSurface, null);
       onDragEnd?.();
       window.removeEventListener('pointermove', onMove);
@@ -135,8 +154,8 @@ export function ImageBlockOverlay({
             grabOffsetY
           )
         : null;
-      const rawFinalX = Math.max(0, ox + (up.clientX - sx) / safeZoom);
-      const rawFinalY = Math.max(0, oy + (up.clientY - sy) / safeZoom);
+      const rawFinalX = Math.max(0, ox + (up.clientX - sx + scrollOffsetX) / safeZoom);
+      const rawFinalY = Math.max(0, oy + (up.clientY - sy + scrollOffsetY) / safeZoom);
       const finalPos =
         snapshotted && !dropTarget && onSnapPosition
           ? onSnapPosition({
