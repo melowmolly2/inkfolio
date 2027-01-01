@@ -1029,7 +1029,7 @@ fn open_external_url(url: String) -> Result<(), String> {
         if (res.0 as isize) <= 32 {
             return Err(format!("Không thể mở liên kết ngoài (mã lỗi {})", res.0 as isize));
         }
-        return Ok(());
+        Ok(())
     }
 
     #[cfg(target_os = "macos")]
@@ -1038,7 +1038,7 @@ fn open_external_url(url: String) -> Result<(), String> {
             .arg(validated)
             .spawn()
             .map_err(|e| format!("Không thể mở liên kết ngoài: {e}"))?;
-        return Ok(());
+        Ok(())
     }
 
     #[cfg(all(
@@ -1052,7 +1052,7 @@ fn open_external_url(url: String) -> Result<(), String> {
             .arg(validated)
             .spawn()
             .map_err(|e| format!("Không thể mở liên kết ngoài: {e}"))?;
-        return Ok(());
+        Ok(())
     }
 
     #[cfg(any(target_os = "android", target_os = "ios"))]
