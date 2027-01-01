@@ -13,6 +13,16 @@ import {
 import DOMPurify from 'dompurify';
 import katex from 'katex';
 import type { MermaidOptions } from '../types/note';
+import {
+  addTableColumn,
+  addTableRow,
+  deleteTableColumn,
+  deleteTableRow,
+  parseGfmTable,
+  serializeGfmTable,
+  updateTableCell,
+  type ParsedGfmTable,
+} from './gfmTable';
 import { renderMarkdownWithMath } from './markdownMath';
 import { renderMermaidBlocksInContainer } from './mermaidRender';
 
@@ -298,29 +308,365 @@ class ImageLinkWidget extends WidgetType {
   }
 }
 
+let pendingTableFocus: { tableFrom: number; row: number; col: number } | null = null;
+
 class TableWidget extends WidgetType {
   readonly source: string;
-  readonly clickPos: number;
-  constructor(source: string, clickPos: number) {
+  readonly tableFrom: number;
+  readonly tableTo: number;
+  constructor(source: string, tableFrom: number, tableTo: number) {
     super();
     this.source = source;
-    this.clickPos = clickPos;
+    this.tableFrom = tableFrom;
+    this.tableTo = tableTo;
   }
   eq(other: TableWidget): boolean {
-    return other.source === this.source && other.clickPos === this.clickPos;
+    return (
+      other.source === this.source &&
+      other.tableFrom === this.tableFrom &&
+      other.tableTo === this.tableTo
+    );
   }
   toDOM(view: EditorView): HTMLElement {
     const host = document.createElement('div');
     host.className = 'cm-lp-table inkfolio-md';
-    host.innerHTML = renderMarkdownWithMath(this.source);
-    host.addEventListener('mousedown', (e) => {
-      if (e.target instanceof Element && e.target.closest('a[href]')) {
+
+    const parsed = parseGfmTable(this.source);
+    if (!parsed) {
+      host.innerHTML = renderMarkdownWithMath(this.source);
+      host.addEventListener('mousedown', (e) => {
+        if (e.target instanceof Element && e.target.closest('a[href]')) return;
+        e.preventDefault();
+        view.dispatch({ selection: { anchor: this.tableFrom } });
+        view.focus();
+      });
+      return host;
+    }
+
+    let currentTable: ParsedGfmTable = parsed;
+    let activeCell: { row: number; col: number } | null = null;
+    const cellElements = new Map<string, HTMLTableCellElement>();
+    const cellKey = (r: number, c: number) => `${r}:${c}`;
+
+    const commitTable = (
+      nextTable: ParsedGfmTable,
+      nextFocus: { row: number; col: number } | null
+    ) => {
+      const nextMd = serializeGfmTable(nextTable);
+      if (nextMd === this.source) {
+        if (nextFocus) {
+          activateCell(nextFocus.row, nextFocus.col);
+        } else {
+          deactivateActiveCell(false);
+        }
         return;
       }
-      e.preventDefault();
-      view.dispatch({ selection: { anchor: this.clickPos } });
-      view.focus();
+      pendingTableFocus = nextFocus
+        ? { tableFrom: this.tableFrom, row: nextFocus.row, col: nextFocus.col }
+        : null;
+      view.dispatch({
+        changes: { from: this.tableFrom, to: this.tableTo, insert: nextMd },
+      });
+    };
+
+    const renderCellContent = (td: HTMLTableCellElement, rawText: string) => {
+      const trimmed = rawText.trim();
+      if (!trimmed) {
+        td.innerHTML = '<span class="cm-lp-table-empty">&nbsp;</span>';
+      } else {
+        td.innerHTML = renderMarkdownWithMath(trimmed);
+      }
+    };
+
+    const getCellText = (row: number, col: number): string => {
+      if (row === -1) return currentTable.headers[col] ?? '';
+      return currentTable.rows[row]?.[col] ?? '';
+    };
+
+    const deactivateActiveCell = (commitValue: boolean, overrideValue?: string) => {
+      if (!activeCell) return;
+      const { row, col } = activeCell;
+      const td = cellElements.get(cellKey(row, col));
+      const textarea = td?.querySelector('textarea.cm-lp-table-input') as HTMLTextAreaElement | null;
+      const value = overrideValue ?? textarea?.value ?? getCellText(row, col);
+      activeCell = null;
+      host.classList.remove('cm-lp-table-editing');
+      if (td) {
+        td.classList.remove('cm-lp-table-cell-active');
+        renderCellContent(td, value);
+      }
+      if (commitValue && value !== getCellText(row, col)) {
+        const next = updateTableCell(currentTable, row, col, value);
+        currentTable = next;
+        commitTable(next, null);
+      }
+    };
+
+    const activateCell = (row: number, col: number) => {
+      const maxRow = currentTable.rows.length - 1;
+      const maxCol = currentTable.headers.length - 1;
+      const clampedRow = Math.max(-1, Math.min(maxRow, row));
+      const clampedCol = Math.max(0, Math.min(maxCol, col));
+
+      if (activeCell && (activeCell.row !== clampedRow || activeCell.col !== clampedCol)) {
+        deactivateActiveCell(true);
+      }
+
+      const td = cellElements.get(cellKey(clampedRow, clampedCol));
+      if (!td) return;
+
+      activeCell = { row: clampedRow, col: clampedCol };
+      host.classList.add('cm-lp-table-editing');
+      td.classList.add('cm-lp-table-cell-active');
+
+      const rawVal = getCellText(clampedRow, clampedCol).replace(/<br\s*\/?>/gi, '\n');
+      const input = document.createElement('textarea');
+      input.className = 'cm-lp-table-input';
+      input.rows = 1;
+      input.value = rawVal;
+
+      const autoSize = () => {
+        input.style.height = 'auto';
+        input.style.height = `${Math.max(22, input.scrollHeight)}px`;
+      };
+
+      let handledByKey = false;
+
+      input.addEventListener('input', autoSize);
+      input.addEventListener('mousedown', (e) => {
+        e.stopPropagation();
+      });
+
+      input.addEventListener('keydown', (e) => {
+        e.stopPropagation();
+
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          handledByKey = true;
+          const next = updateTableCell(currentTable, clampedRow, clampedCol, input.value);
+          currentTable = next;
+          const changed = serializeGfmTable(next) !== this.source;
+          activeCell = null;
+          host.classList.remove('cm-lp-table-editing');
+          td.classList.remove('cm-lp-table-cell-active');
+          renderCellContent(td, input.value);
+          if (changed) {
+            commitTable(next, null);
+          }
+          return;
+        }
+
+        if (e.key === 'Tab') {
+          e.preventDefault();
+          handledByKey = true;
+          const updated = updateTableCell(currentTable, clampedRow, clampedCol, input.value);
+          currentTable = updated;
+          const colCount = updated.headers.length;
+          const rowCount = updated.rows.length;
+
+          if (e.shiftKey) {
+            let prevRow = clampedRow;
+            let prevCol = clampedCol - 1;
+            if (prevCol < 0) {
+              prevRow -= 1;
+              prevCol = colCount - 1;
+            }
+            if (prevRow < -1) {
+              commitTable(updated, null);
+            } else {
+              commitTable(updated, { row: prevRow, col: prevCol });
+            }
+          } else {
+            let nextRow = clampedRow;
+            let nextCol = clampedCol + 1;
+            if (nextCol >= colCount) {
+              nextRow += 1;
+              nextCol = 0;
+            }
+            if (nextRow >= rowCount) {
+              // Tab past last cell adds a new row automatically (like Obsidian)
+              const withNewRow = addTableRow(updated);
+              currentTable = withNewRow;
+              commitTable(withNewRow, { row: rowCount, col: 0 });
+            } else {
+              commitTable(updated, { row: nextRow, col: nextCol });
+            }
+          }
+          return;
+        }
+
+        if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault();
+          handledByKey = true;
+          const updated = updateTableCell(currentTable, clampedRow, clampedCol, input.value);
+          currentTable = updated;
+          const nextRow = clampedRow + 1;
+          if (nextRow >= updated.rows.length) {
+            const withNewRow = addTableRow(updated);
+            currentTable = withNewRow;
+            commitTable(withNewRow, { row: updated.rows.length, col: clampedCol });
+          } else {
+            commitTable(updated, { row: nextRow, col: clampedCol });
+          }
+        }
+      });
+
+      input.addEventListener('blur', (e) => {
+        if (handledByKey) return;
+        const related = e.relatedTarget as Node | null;
+        if (related && host.contains(related)) return;
+        deactivateActiveCell(true, input.value);
+      });
+
+      td.innerHTML = '';
+      td.appendChild(input);
+      autoSize();
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+    };
+
+    // Compact Obsidian-style table toolbar (shown on hover / active edit)
+    const toolbar = document.createElement('div');
+    toolbar.className = 'cm-lp-table-toolbar';
+
+    const makeBtn = (label: string, title: string, onClick: () => void, disabled = false) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'cm-lp-table-btn';
+      btn.textContent = label;
+      btn.title = title;
+      btn.disabled = disabled;
+      btn.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        // Flush any active cell edit before mutating table structure
+        if (activeCell) {
+          const td = cellElements.get(cellKey(activeCell.row, activeCell.col));
+          const ta = td?.querySelector('textarea.cm-lp-table-input') as HTMLTextAreaElement | null;
+          if (ta) {
+            currentTable = updateTableCell(currentTable, activeCell.row, activeCell.col, ta.value);
+          }
+        }
+        onClick();
+      });
+      return btn;
+    };
+
+    toolbar.appendChild(
+      makeBtn('+ Hàng', 'Thêm hàng mới', () => {
+        const insertIdx =
+          activeCell && activeCell.row >= 0 ? activeCell.row + 1 : currentTable.rows.length;
+        const next = addTableRow(currentTable, insertIdx);
+        commitTable(next, { row: insertIdx, col: activeCell?.col ?? 0 });
+      })
+    );
+
+    toolbar.appendChild(
+      makeBtn('+ Cột', 'Thêm cột mới', () => {
+        const insertIdx = activeCell ? activeCell.col + 1 : currentTable.headers.length;
+        const next = addTableColumn(currentTable, insertIdx, `Cột ${insertIdx + 1}`);
+        commitTable(next, { row: -1, col: insertIdx });
+      })
+    );
+
+    toolbar.appendChild(
+      makeBtn(
+        '− Hàng',
+        'Xóa hàng đang chọn (hoặc hàng cuối)',
+        () => {
+          const delIdx =
+            activeCell && activeCell.row >= 0 ? activeCell.row : currentTable.rows.length - 1;
+          const next = deleteTableRow(currentTable, delIdx);
+          const nextRow = next.rows.length > 0 ? Math.min(delIdx, next.rows.length - 1) : -1;
+          commitTable(next, { row: nextRow, col: activeCell?.col ?? 0 });
+        },
+        currentTable.rows.length === 0
+      )
+    );
+
+    toolbar.appendChild(
+      makeBtn(
+        '− Cột',
+        'Xóa cột đang chọn (hoặc cột cuối)',
+        () => {
+          const delIdx = activeCell ? activeCell.col : currentTable.headers.length - 1;
+          const next = deleteTableColumn(currentTable, delIdx);
+          const nextCol = Math.min(delIdx, next.headers.length - 1);
+          commitTable(next, { row: activeCell?.row ?? -1, col: nextCol });
+        },
+        currentTable.headers.length <= 1
+      )
+    );
+
+    toolbar.appendChild(
+      makeBtn('</>', 'Sửa Markdown thô của bảng', () => {
+        pendingTableFocus = null;
+        view.dispatch({ selection: { anchor: this.tableFrom } });
+        view.focus();
+      })
+    );
+
+    host.appendChild(toolbar);
+
+    // Build interactive HTML table
+    const tableEl = document.createElement('table');
+    tableEl.className = 'cm-lp-table-grid';
+
+    const thead = document.createElement('thead');
+    const headerTr = document.createElement('tr');
+    currentTable.headers.forEach((hText, colIdx) => {
+      const th = document.createElement('th');
+      th.className = 'cm-lp-table-cell';
+      const align = currentTable.alignments[colIdx];
+      if (align && align !== 'none') th.style.textAlign = align;
+      renderCellContent(th, hText);
+      th.addEventListener('mousedown', (e) => {
+        if (e.target instanceof Element && e.target.closest('a[href]')) return;
+        if (activeCell?.row === -1 && activeCell?.col === colIdx) return;
+        e.preventDefault();
+        e.stopPropagation();
+        activateCell(-1, colIdx);
+      });
+      cellElements.set(cellKey(-1, colIdx), th);
+      headerTr.appendChild(th);
     });
+    thead.appendChild(headerTr);
+    tableEl.appendChild(thead);
+
+    const tbody = document.createElement('tbody');
+    currentTable.rows.forEach((rowCells, rowIdx) => {
+      const tr = document.createElement('tr');
+      rowCells.forEach((cText, colIdx) => {
+        const td = document.createElement('td');
+        td.className = 'cm-lp-table-cell';
+        const align = currentTable.alignments[colIdx];
+        if (align && align !== 'none') td.style.textAlign = align;
+        renderCellContent(td, cText);
+        td.addEventListener('mousedown', (e) => {
+          if (e.target instanceof Element && e.target.closest('a[href]')) return;
+          if (activeCell?.row === rowIdx && activeCell?.col === colIdx) return;
+          e.preventDefault();
+          e.stopPropagation();
+          activateCell(rowIdx, colIdx);
+        });
+        cellElements.set(cellKey(rowIdx, colIdx), td);
+        tr.appendChild(td);
+      });
+      tbody.appendChild(tr);
+    });
+    tableEl.appendChild(tbody);
+
+    const scrollWrap = document.createElement('div');
+    scrollWrap.className = 'cm-lp-table-scroll';
+    scrollWrap.appendChild(tableEl);
+    host.appendChild(scrollWrap);
+
+    if (pendingTableFocus && pendingTableFocus.tableFrom === this.tableFrom) {
+      const target = pendingTableFocus;
+      pendingTableFocus = null;
+      queueMicrotask(() => activateCell(target.row, target.col));
+    }
+
     return host;
   }
   ignoreEvent(event: Event): boolean {
@@ -767,7 +1113,7 @@ function buildLivePreviewDecorations(state: EditorState): DecorationSet {
       blocked.push([tbl.start, tbl.end]);
       decos.push(
         Decoration.replace({
-          widget: new TableWidget(tbl.raw, tbl.start),
+          widget: new TableWidget(tbl.raw, tbl.start, tbl.end),
           block: true,
         }).range(tbl.start, tbl.end)
       );

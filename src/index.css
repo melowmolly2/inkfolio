@@ -649,17 +649,105 @@
 }
 
 .inkfolio-live-md .cm-lp-table {
-  cursor: pointer;
+  position: relative;
   border-radius: 6px;
-  padding: 0.15em 0;
-  overflow-x: auto;
+  padding: 0.2em 0;
   white-space: normal;
 }
 
-.inkfolio-live-md .cm-lp-table table {
-  margin: 0.25em 0;
+.inkfolio-live-md .cm-lp-table-scroll {
+  overflow-x: auto;
+}
+
+.inkfolio-live-md .cm-lp-table-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  gap: 4px;
+  margin-bottom: 4px;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+
+.inkfolio-live-md .cm-lp-table:hover .cm-lp-table-toolbar,
+.inkfolio-live-md .cm-lp-table.cm-lp-table-editing .cm-lp-table-toolbar {
+  opacity: 1;
+}
+
+.inkfolio-live-md .cm-lp-table-btn {
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 1.2;
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid rgba(113, 113, 122, 0.3);
+  background: rgba(113, 113, 122, 0.1);
+  color: inherit;
+  cursor: pointer;
+  user-select: none;
+}
+
+.inkfolio-live-md .cm-lp-table-btn:hover:not(:disabled) {
+  background: rgba(59, 130, 246, 0.16);
+  border-color: rgba(59, 130, 246, 0.45);
+}
+
+.inkfolio-live-md .cm-lp-table-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+.inkfolio-live-md .cm-lp-table table.cm-lp-table-grid {
+  margin: 0;
   width: 100%;
   border-collapse: collapse;
+}
+
+.inkfolio-live-md .cm-lp-table-cell {
+  border: 1px solid rgba(113, 113, 122, 0.28);
+  padding: 0.35em 0.6em;
+  vertical-align: top;
+  cursor: text;
+  min-width: 64px;
+}
+
+.inkfolio-live-md .cm-lp-table-grid th.cm-lp-table-cell {
+  background: rgba(113, 113, 122, 0.12);
+  font-weight: 600;
+}
+
+.inkfolio-live-md .cm-lp-table-cell:hover {
+  background: rgba(59, 130, 246, 0.06);
+}
+
+.inkfolio-live-md .cm-lp-table-cell p {
+  margin: 0;
+}
+
+.inkfolio-live-md .cm-lp-table-cell-active {
+  padding: 0.2em 0.4em;
+  outline: 2px solid #3b82f6;
+  outline-offset: -2px;
+  background: rgba(59, 130, 246, 0.08) !important;
+}
+
+.inkfolio-live-md .cm-lp-table-input {
+  display: block;
+  width: 100%;
+  min-height: 22px;
+  resize: none;
+  overflow: hidden;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  padding: 0.15em 0.2em;
+}
+
+.inkfolio-live-md .cm-lp-table-empty {
+  display: inline-block;
+  min-width: 1ch;
 }
 
 .inkfolio-mermaid-diagram .nodeLabel,
