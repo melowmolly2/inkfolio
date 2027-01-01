@@ -257,79 +257,83 @@ export function ImageBlockOverlay({
   const toolbarWidthPx = 176;
   const toolbarHeightPx = 44;
   const rotNorm = (((block.rotation ?? 0) % 360) + 360) % 360;
+  const isQuarterTurn = rotNorm === 90 || rotNorm === 270;
+  const rawW = block.width * zoom;
+  const rawH = block.height * zoom;
+  const visW = isQuarterTurn ? rawH : rawW;
+  const visH = isQuarterTurn ? rawW : rawH;
+  const cx = (block.x + block.width / 2) * zoom;
+  const cy = (block.y + block.height / 2) * zoom;
+  const visLeft = cx - visW / 2;
+  const visTop = cy - visH / 2;
+
   let toolbarVClass = '-bottom-10';
   let toolbarHClass = 'left-0';
   if (typeof pageHeight === 'number' && typeof pageWidth === 'number') {
     const pageWpx = pageWidth * zoom;
     const pageHpx = pageHeight * zoom;
-    if (rotNorm === 180) {
-      const fitsVisuallyAbove = block.y * zoom >= toolbarHeightPx;
-      const fitsVisuallyBelow = (block.y + block.height) * zoom + toolbarHeightPx <= pageHpx;
-      const inside = !fitsVisuallyAbove && !fitsVisuallyBelow;
-      toolbarVClass = fitsVisuallyAbove ? '-bottom-10' : fitsVisuallyBelow ? '-top-10' : 'bottom-1.5';
-      const fitsVisuallyRightToLeft = (block.x + block.width) * zoom >= toolbarWidthPx;
-      toolbarHClass = fitsVisuallyRightToLeft
-        ? inside
-          ? 'left-1.5'
-          : 'left-0'
-        : inside
-          ? 'right-1.5'
-          : 'right-0';
-    } else if (rotNorm === 90 || rotNorm === 270) {
-      const cx = (block.x + block.width / 2) * zoom;
-      const cy = (block.y + block.height / 2) * zoom;
-      const halfVisW = (block.height / 2) * zoom;
-      const halfVisH = (block.width / 2) * zoom;
-      const nearEdge =
-        cx - halfVisW < toolbarHeightPx ||
-        cx + halfVisW > pageWpx - toolbarHeightPx ||
-        cy - halfVisH < toolbarHeightPx ||
-        cy + halfVisH > pageHpx - toolbarHeightPx;
-      toolbarVClass = nearEdge ? 'bottom-1.5' : '-bottom-10';
-      toolbarHClass = nearEdge ? 'left-1.5' : 'left-0';
-    } else {
-      const fitsBelow = (block.y + block.height) * zoom + toolbarHeightPx <= pageHpx;
-      const fitsAbove = block.y * zoom >= toolbarHeightPx;
-      const inside = !fitsBelow && !fitsAbove;
-      toolbarVClass = fitsBelow ? '-bottom-10' : fitsAbove ? '-top-10' : 'bottom-1.5';
-      const alignRight = block.x * zoom + toolbarWidthPx > pageWpx;
-      toolbarHClass = alignRight
-        ? inside
-          ? 'right-1.5'
-          : 'right-0'
-        : inside
-          ? 'left-1.5'
-          : 'left-0';
-    }
+    const fitsBelow = visTop + visH + toolbarHeightPx <= pageHpx;
+    const fitsAbove = visTop >= toolbarHeightPx;
+    const inside = !fitsBelow && !fitsAbove;
+    toolbarVClass = fitsBelow ? '-bottom-10' : fitsAbove ? '-top-10' : 'bottom-1.5';
+    const alignRight = visLeft + toolbarWidthPx > pageWpx;
+    toolbarHClass = alignRight
+      ? inside
+        ? 'right-1.5'
+        : 'right-0'
+      : inside
+        ? 'left-1.5'
+        : 'left-0';
   }
 
   return (
     <div
-      onPointerDown={handleDrag}
       style={{
-        left: block.x * zoom,
-        top: block.y * zoom,
-        width: block.width * zoom,
-        height: block.height * zoom,
-        transform: block.rotation ? `rotate(${block.rotation}deg)` : undefined,
-        transformOrigin: 'center center',
-        touchAction: 'none',
+        left: visLeft,
+        top: visTop,
+        width: visW,
+        height: visH,
       }}
-      className={`group absolute z-[5] rounded transition-shadow ${
-        !interactive
-          ? 'pointer-events-none'
-          : block.locked
-            ? isSelected
-              ? 'pointer-events-auto cursor-default ring-2 ring-amber-500/90'
-              : 'pointer-events-none'
-            : isSelected
-              ? 'pointer-events-auto cursor-move ring-2 ring-blue-500'
-              : 'pointer-events-auto cursor-move hover:ring-1 hover:ring-blue-400/70'
-      }`}
+      className="group pointer-events-none absolute z-[5]"
     >
       <div
+        onPointerDown={handleDrag}
+        style={{
+          left: (visW - rawW) / 2,
+          top: (visH - rawH) / 2,
+          width: rawW,
+          height: rawH,
+          transform: rotNorm ? `rotate(${rotNorm}deg)` : undefined,
+          transformOrigin: 'center center',
+          touchAction: 'none',
+        }}
+        className={`absolute rounded transition-shadow ${
+          !interactive
+            ? 'pointer-events-none'
+            : block.locked
+              ? isSelected
+                ? 'pointer-events-auto cursor-default ring-2 ring-amber-500/90'
+                : 'pointer-events-none'
+              : isSelected
+                ? 'pointer-events-auto cursor-move ring-2 ring-blue-500'
+                : 'pointer-events-auto cursor-move hover:ring-1 hover:ring-blue-400/70'
+        }`}
+      >
+        {!block.locked && (
+          <div
+            onPointerDown={handleResize}
+            title={t('page.resizeProportional')}
+            className={`absolute bottom-0 right-0 h-3.5 w-3.5 cursor-nwse-resize rounded-tl bg-blue-600 ${
+              isSelected ? 'block' : 'hidden group-hover:block'
+            }`}
+          />
+        )}
+      </div>
+
+      {/* Upright floating toolbar independent of image rotation */}
+      <div
         onPointerDown={(e) => e.stopPropagation()}
-        className={`absolute ${toolbarVClass} ${toolbarHClass} items-center gap-1 whitespace-nowrap rounded-lg border border-zinc-200 bg-white/95 px-1.5 py-1 shadow-md backdrop-blur-md dark:border-zinc-700 dark:bg-zinc-900/95 ${
+        className={`pointer-events-auto absolute z-10 ${toolbarVClass} ${toolbarHClass} items-center gap-1 whitespace-nowrap rounded-lg border border-zinc-200 bg-white/95 px-1.5 py-1 shadow-md backdrop-blur-md dark:border-zinc-700 dark:bg-zinc-900/95 ${
           isSelected ? 'flex' : 'hidden group-hover:flex'
         }`}
       >
@@ -385,15 +389,6 @@ export function ImageBlockOverlay({
           <Trash size={13} />
         </button>
       </div>
-      {!block.locked && (
-        <div
-          onPointerDown={handleResize}
-          title={t('page.resizeProportional')}
-          className={`absolute bottom-0 right-0 h-3.5 w-3.5 cursor-nwse-resize rounded-tl bg-blue-600 ${
-            isSelected ? 'block' : 'hidden group-hover:block'
-          }`}
-        />
-      )}
     </div>
   );
 }

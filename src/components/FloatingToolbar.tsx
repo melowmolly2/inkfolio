@@ -48,6 +48,7 @@ import { useT, type TranslationKey } from '../i18n';
 import { useAppStore } from '../store/useAppStore';
 import type { ActiveTool, PenPreset, PenTool, ShapePresetKind } from '../types/note';
 import { ColorPickerPopover } from './ColorPickerPopover';
+import { findViewportCenterPageAnchor } from './canvas/crossPageDrop';
 
 const BUILTIN_PRESET_KEYS: Record<string, 'preset.black' | 'preset.blue' | 'preset.red' | 'preset.hl'> = {
   'preset-black': 'preset.black',
@@ -101,6 +102,8 @@ export function FloatingToolbar() {
     insertStamp,
     eraserMode,
     setEraserMode,
+    eraserSize,
+    setEraserSize,
     tapeColor,
     setTapeColor,
     setAllTapesRevealed,
@@ -122,6 +125,7 @@ export function FloatingToolbar() {
     activePageId,
     activePageTemplate,
     activePageLineSpacing,
+    setActivePage,
     setPageTemplate,
     setPageLineSpacing,
     snapshotHistory,
@@ -154,6 +158,8 @@ export function FloatingToolbar() {
         insertStamp: s.insertStamp,
         eraserMode: s.eraserMode,
         setEraserMode: s.setEraserMode,
+        eraserSize: s.eraserSize,
+        setEraserSize: s.setEraserSize,
         tapeColor: s.tapeColor,
         setTapeColor: s.setTapeColor,
         setAllTapesRevealed: s.setAllTapesRevealed,
@@ -175,6 +181,7 @@ export function FloatingToolbar() {
         activePageId: page?.id ?? null,
         activePageTemplate: page?.template ?? null,
         activePageLineSpacing: page?.lineSpacing ?? 32,
+        setActivePage: s.setActivePage,
         setPageTemplate: s.setPageTemplate,
         setPageLineSpacing: s.setPageLineSpacing,
         snapshotHistory: s.snapshotHistory,
@@ -199,9 +206,38 @@ export function FloatingToolbar() {
     setColorPickerOpen(false);
   }
   const isCollapsed = zenMode ? !zenExpanded : collapsed;
+  const dockContainerRef = useRef<HTMLDivElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const pdfInputRef = useRef<HTMLInputElement>(null);
   const sliderSnapshotTakenRef = useRef(false);
+
+  const anyPopoverOpen = settingsOpen || stampsOpen || colorPickerOpen;
+  useEffect(() => {
+    if (!anyPopoverOpen) return;
+    const closeAll = () => {
+      setSettingsOpen(false);
+      setStampsOpen(false);
+      setColorPickerOpen(false);
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      const container = dockContainerRef.current;
+      if (!container) return;
+      if (e.target instanceof Node && container.contains(e.target)) return;
+      closeAll();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      closeAll();
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [anyPopoverOpen]);
 
   const persistCollapsed = (next: boolean) => {
     try {
@@ -280,14 +316,14 @@ export function FloatingToolbar() {
 
   const toolItems: { id: ActiveTool; label: string; shortcut: string; icon: React.ReactNode }[] = [
     { id: 'ballpoint', label: t('tool.ballpoint'), shortcut: 'P', icon: <Pen size={17} /> },
-    { id: 'fountain', label: t('tool.fountain'), shortcut: '', icon: <PenNib size={17} /> },
-    { id: 'pencil', label: t('tool.pencil'), shortcut: '', icon: <PencilSimple size={17} /> },
+    { id: 'fountain', label: t('tool.fountain'), shortcut: 'F', icon: <PenNib size={17} /> },
+    { id: 'pencil', label: t('tool.pencil'), shortcut: 'C', icon: <PencilSimple size={17} /> },
     { id: 'highlighter', label: t('tool.highlighter'), shortcut: 'H', icon: <Highlighter size={17} /> },
     { id: 'eraser', label: t('tool.eraser'), shortcut: 'E', icon: <Eraser size={17} /> },
     { id: 'lasso', label: t('tool.lasso'), shortcut: 'L', icon: <Lasso size={17} /> },
     { id: 'snip', label: t('tool.snip'), shortcut: 'S', icon: <Crop size={17} /> },
     { id: 'text', label: t('tool.text'), shortcut: 'T', icon: <TextT size={17} /> },
-    { id: 'tape', label: t('tool.tape'), shortcut: '', icon: <EyeSlash size={17} /> },
+    { id: 'tape', label: t('tool.tape'), shortcut: 'M', icon: <EyeSlash size={17} /> },
     { id: 'shape', label: t('tool.shape'), shortcut: 'G', icon: <Shapes size={17} /> },
     { id: 'laser', label: t('tool.laser'), shortcut: 'K', icon: <Sparkle size={17} /> },
     { id: 'pan', label: t('tool.pan'), shortcut: 'Space', icon: <Hand size={17} /> },
@@ -376,6 +412,7 @@ export function FloatingToolbar() {
 
   return (
     <div
+      ref={dockContainerRef}
       style={{ bottom: 'max(1rem, env(safe-area-inset-bottom))' }}
       className="pointer-events-none fixed left-1/2 z-30 -translate-x-1/2 flex flex-col items-center gap-2 max-w-[96vw]"
     >
@@ -644,7 +681,15 @@ export function FloatingToolbar() {
               key={st.id}
               type="button"
               onClick={() => {
-                insertStamp(activePageId, st.id);
+                const anchor = findViewportCenterPageAnchor(
+                  activePageId,
+                  useAppStore.getState().zoom
+                );
+                if (anchor) {
+                  insertStamp(anchor.pageId, st.id, anchor.x, anchor.y);
+                } else {
+                  insertStamp(activePageId, st.id);
+                }
                 setStampsOpen(false);
               }}
               className="flex w-full items-center justify-between rounded-xl px-2.5 py-1.5 text-left font-medium text-zinc-700 hover:bg-blue-50 hover:text-blue-700 dark:text-zinc-200 dark:hover:bg-blue-950/50 dark:hover:text-blue-300"
@@ -738,8 +783,9 @@ export function FloatingToolbar() {
 
       {/* Quick 1-tap Pen Presets Strip */}
       <div className="pointer-events-auto flex max-w-[96vw] overflow-x-auto items-center gap-1 rounded-full border border-zinc-200/85 bg-white/85 px-2.5 py-1 shadow-md backdrop-blur-md dark:border-zinc-700/80 dark:bg-zinc-900/85">
-        {penPresets.map((preset) => {
+        {penPresets.map((preset, idx) => {
           const presetLabel = resolvePresetLabel(preset, t);
+          const shortcutNum = idx < 5 ? idx + 1 : null;
           const isMatched =
             activeTool === preset.tool &&
             toolConfigs[preset.tool].color.toLowerCase() === preset.color.toLowerCase() &&
@@ -749,13 +795,18 @@ export function FloatingToolbar() {
               <button
                 type="button"
                 onClick={() => applyPenPreset(preset.id)}
-                title={`${presetLabel} (${preset.size}px)`}
+                title={`${presetLabel} (${preset.size}px)${shortcutNum ? ` · ${shortcutNum}` : ''}`}
                 className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition-all ${
                   isMatched
                     ? 'bg-blue-600/15 text-blue-700 ring-1 ring-blue-500/60 dark:text-blue-300'
                     : 'text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800'
                 }`}
               >
+                {shortcutNum !== null && (
+                  <span className="hidden sm:inline text-[9px] font-semibold tabular-nums opacity-55">
+                    {shortcutNum}
+                  </span>
+                )}
                 <span
                   className="h-2.5 w-2.5 rounded-full border border-black/15 shrink-0"
                   style={{
@@ -859,6 +910,46 @@ export function FloatingToolbar() {
             >
               {t('eraser.highlighter')}
             </button>
+            <div className="mx-1 h-5 w-px bg-zinc-200 dark:bg-zinc-700" />
+            <div className="flex items-center gap-1">
+              {[8, 14, 24].map((sz) => {
+                const selected = Math.abs(eraserSize - sz) <= 2;
+                const dotPx = sz === 8 ? 6 : sz === 14 ? 9 : 13;
+                return (
+                  <button
+                    key={sz}
+                    type="button"
+                    data-testid={`eraser-size-${sz}`}
+                    title={`${sz}px`}
+                    onClick={() => setEraserSize(sz)}
+                    className={`flex h-7 w-7 items-center justify-center rounded-lg transition-colors ${
+                      selected
+                        ? 'bg-blue-50 dark:bg-blue-950/60 ring-1 ring-blue-500'
+                        : 'hover:bg-zinc-100 dark:hover:bg-zinc-800'
+                    }`}
+                  >
+                    <span
+                      className="rounded-full border border-zinc-500 bg-zinc-200 dark:border-zinc-400 dark:bg-zinc-700"
+                      style={{ width: dotPx, height: dotPx }}
+                    />
+                  </button>
+                );
+              })}
+              <input
+                type="range"
+                data-testid="eraser-size-slider"
+                min={4}
+                max={40}
+                step={1}
+                value={eraserSize}
+                onChange={(e) => setEraserSize(Number(e.target.value))}
+                title={`${eraserSize}px`}
+                className="hidden sm:block w-16 accent-blue-600 cursor-pointer"
+              />
+              <span className="hidden md:inline min-w-[28px] text-[10px] font-medium tabular-nums text-zinc-500 dark:text-zinc-400">
+                {eraserSize}px
+              </span>
+            </div>
           </div>
         ) : activeTool === 'snip' ? (
           <div className="flex items-center gap-1.5 px-2 text-[11px] font-medium text-blue-700 dark:text-blue-300">
@@ -1009,7 +1100,17 @@ export function FloatingToolbar() {
         <div className="flex items-center gap-0.5">
           <button
             type="button"
-            onClick={toggleRuler}
+            onClick={() => {
+              if (!rulerVisible && activePageId) {
+                const anchor = findViewportCenterPageAnchor(
+                  activePageId,
+                  useAppStore.getState().zoom
+                );
+                toggleRuler(anchor ?? undefined);
+              } else {
+                toggleRuler();
+              }
+            }}
             title={t('toolbar.ruler')}
             className={`flex h-9 w-9 items-center justify-center rounded-xl transition-colors ${
               rulerVisible
@@ -1090,7 +1191,21 @@ export function FloatingToolbar() {
           onChange={(e) => {
             const file = e.target.files?.[0];
             if (file && activePageId) {
-              void addImageFromFile(activePageId, file).catch((err) => {
+              const anchor = findViewportCenterPageAnchor(
+                activePageId,
+                useAppStore.getState().zoom
+              );
+              const targetPageId = anchor?.pageId ?? activePageId;
+              if (anchor && anchor.pageId !== activePageId) {
+                setActivePage(anchor.pageId);
+              }
+              void addImageFromFile(
+                targetPageId,
+                file,
+                anchor?.x,
+                anchor?.y,
+                anchor ? { centerAt: true } : undefined
+              ).catch((err) => {
                 showToast(err instanceof Error ? err.message : String(err));
               });
             }

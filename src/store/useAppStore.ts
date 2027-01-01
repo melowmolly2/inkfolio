@@ -139,6 +139,7 @@ export const useAppStore = create<AppState>((set, get) => {
     penPresets: DEFAULT_PEN_PRESETS,
     ruler: DEFAULT_RULER_STATE,
     eraserMode: 'stroke',
+    eraserSize: 14,
     palmRejection: true,
     pressureEnabled: true,
     scratchOutEnabled: true,
@@ -228,6 +229,7 @@ export const useAppStore = create<AppState>((set, get) => {
             savedActiveTool,
             savedToolConfigs,
             savedEraserMode,
+            savedEraserSize,
             savedFolders,
             savedNotebooks,
             savedActiveId,
@@ -248,6 +250,7 @@ export const useAppStore = create<AppState>((set, get) => {
             getMeta<ActiveTool>('activeTool'),
             getMeta<Partial<Record<PenTool, Partial<ToolConfig>>>>('toolConfigs'),
             getMeta<EraserMode>('eraserMode'),
+            getMeta<number>('eraserSize'),
             getAllFolders(),
             getAllNotebooks(),
             getMeta<string>('activeNotebookId'),
@@ -355,6 +358,10 @@ export const useAppStore = create<AppState>((set, get) => {
             savedEraserMode && validEraserModes.includes(savedEraserMode)
               ? savedEraserMode
               : 'stroke';
+          const restoredEraserSize =
+            typeof savedEraserSize === 'number' && Number.isFinite(savedEraserSize)
+              ? Math.max(4, Math.min(40, Math.round(savedEraserSize)))
+              : 14;
 
           let shouldShowOnboarding = false;
           try {
@@ -381,6 +388,7 @@ export const useAppStore = create<AppState>((set, get) => {
             lastPenTool: restoredLastPenTool,
             toolConfigs: restoredToolConfigs,
             eraserMode: restoredEraserMode,
+            eraserSize: restoredEraserSize,
             themeId,
             followSystemTheme,
             colorblindSafePalette,
@@ -511,19 +519,26 @@ export const useAppStore = create<AppState>((set, get) => {
       void setMeta('penPresets', updated);
     },
 
-    toggleRuler: () => {
+    toggleRuler: (anchor) => {
       const nextVisible = !get().ruler.visible;
       const nb = get().notebooks.find((n) => n.id === get().activeNotebookId);
-      const page = nb?.pages.find((p) => p.id === get().activePageId) ?? nb?.pages[0];
+      const targetPageId = (nextVisible && anchor?.pageId) || get().activePageId;
+      const page = nb?.pages.find((p) => p.id === targetPageId) ?? nb?.pages[0];
+      const clampedX =
+        nextVisible && page
+          ? Math.max(80, Math.min(page.width - 80, anchor?.x ?? page.width / 2))
+          : get().ruler.x;
+      const clampedY =
+        nextVisible && page
+          ? Math.max(80, Math.min(page.height - 80, anchor?.y ?? get().ruler.y))
+          : get().ruler.y;
       set((s) => ({
+        ...(nextVisible && page ? { activePageId: page.id } : {}),
         ruler: {
           ...s.ruler,
           visible: nextVisible,
-          x: nextVisible && page ? page.width / 2 : s.ruler.x,
-          y:
-            nextVisible && page
-              ? Math.min(page.height - 80, Math.max(120, s.ruler.y))
-              : s.ruler.y,
+          x: clampedX,
+          y: clampedY,
         },
       }));
     },
@@ -536,6 +551,12 @@ export const useAppStore = create<AppState>((set, get) => {
     setEraserMode: (mode) => {
       set({ eraserMode: mode });
       void setMeta('eraserMode', mode);
+    },
+
+    setEraserSize: (size) => {
+      const clamped = Math.max(4, Math.min(40, Math.round(size)));
+      set({ eraserSize: clamped });
+      void setMeta('eraserSize', clamped);
     },
 
     togglePalmRejection: () => {

@@ -56,3 +56,75 @@ export function setCrossPageDropHighlight(
   }
   return nextEl;
 }
+
+export interface ViewportPageAnchor {
+  pageId: string;
+  x: number;
+  y: number;
+}
+
+/**
+ * Finds the page currently visible at the center of the workspace viewport
+ * and returns the corresponding page-local (x, y) coordinates.
+ */
+export function findViewportCenterPageAnchor(
+  fallbackPageId: string,
+  zoom: number
+): ViewportPageAnchor | null {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return null;
+  const mainEl = document.querySelector('main');
+  const containerRect = mainEl?.getBoundingClientRect();
+  const centerX = containerRect
+    ? containerRect.left + containerRect.width / 2
+    : window.innerWidth / 2;
+  const centerY = containerRect
+    ? containerRect.top + containerRect.height / 2
+    : window.innerHeight / 2;
+
+  const scope = mainEl ?? document;
+  const surfaces = Array.from(
+    scope.querySelectorAll<HTMLElement>('[data-page-surface-id]')
+  );
+  if (surfaces.length === 0) return null;
+
+  let bestEl: HTMLElement | null = null;
+  let bestDist = Infinity;
+
+  for (const el of surfaces) {
+    const pageId = el.dataset.pageSurfaceId;
+    if (!pageId) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) continue;
+
+    // Exact hit at viewport center wins immediately
+    if (
+      centerX >= r.left &&
+      centerX <= r.right &&
+      centerY >= r.top &&
+      centerY <= r.bottom
+    ) {
+      bestEl = el;
+      bestDist = 0;
+      break;
+    }
+
+    const clampedX = Math.max(r.left, Math.min(r.right, centerX));
+    const clampedY = Math.max(r.top, Math.min(r.bottom, centerY));
+    const dist = Math.hypot(centerX - clampedX, centerY - clampedY);
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestEl = el;
+    }
+  }
+
+  if (!bestEl) {
+    return null;
+  }
+
+  const pageId = bestEl.dataset.pageSurfaceId || fallbackPageId;
+  const rect = bestEl.getBoundingClientRect();
+  const safeZoom = Math.max(0.1, zoom);
+  const rawX = (centerX - rect.left) / safeZoom;
+  const rawY = (centerY - rect.top) / safeZoom;
+  return { pageId, x: rawX, y: rawY };
+}

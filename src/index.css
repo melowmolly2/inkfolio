@@ -456,6 +456,12 @@
   padding: 0.25em;
 }
 
+.inkfolio-mermaid-diagram .nodeLabel,
+.inkfolio-mermaid-diagram .edgeLabel,
+.inkfolio-mermaid-diagram .label {
+  line-height: 1.4;
+}
+
 @keyframes inkfolio-scratch-poof {
   0% {
     opacity: 0.85;

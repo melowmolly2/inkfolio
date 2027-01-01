@@ -8,6 +8,10 @@ interface FolderPickerPopoverProps {
   options: FolderTreeItem[];
   uncategorizedLabel: string;
   onChange: (folderId: string | null) => void;
+  initialOpen?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  buttonClassName?: string;
+  testId?: string;
 }
 
 interface PopoverCoords {
@@ -21,15 +25,53 @@ export function FolderPickerPopover({
   options,
   uncategorizedLabel,
   onChange,
+  initialOpen = false,
+  onOpenChange,
+  buttonClassName,
+  testId = 'notebook-folder-picker-btn',
 }: FolderPickerPopoverProps) {
   const { lang } = useT();
   const isVi = lang === 'vi';
-  const [open, setOpen] = useState(false);
+  const [open, setOpenState] = useState(false);
   const [query, setQuery] = useState('');
   const [highlightIdx, setHighlightIdx] = useState(0);
   const [coords, setCoords] = useState<PopoverCoords>({ top: 0, left: 0 });
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
+  const onOpenChangeRef = useRef(onOpenChange);
+  useEffect(() => {
+    onOpenChangeRef.current = onOpenChange;
+  });
+
+  const setOpen = (next: boolean) => {
+    setOpenState(next);
+    onOpenChangeRef.current?.(next);
+  };
+
+  const computeAndOpen = () => {
+    const rect = triggerRef.current?.getBoundingClientRect();
+    if (rect) {
+      const popoverHeight = 270;
+      const popoverWidth = 224;
+      const spaceBelow = window.innerHeight - rect.bottom;
+      const openAbove = spaceBelow < popoverHeight && rect.top > popoverHeight * 0.65;
+      const left = Math.max(8, Math.min(rect.left, window.innerWidth - popoverWidth - 8));
+      setCoords(
+        openAbove
+          ? { bottom: window.innerHeight - rect.top + 4, left }
+          : { top: rect.bottom + 4, left }
+      );
+    }
+    setQuery('');
+    setHighlightIdx(0);
+    setOpen(true);
+  };
+
+  useEffect(() => {
+    if (!initialOpen) return;
+    computeAndOpen();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialOpen]);
 
   const selectedOpt = useMemo(
     () => options.find((opt) => opt.folder.id === value) ?? null,
@@ -82,27 +124,12 @@ export function FolderPickerPopover({
       setOpen(false);
       return;
     }
-    const rect = triggerRef.current?.getBoundingClientRect();
-    if (rect) {
-      const popoverHeight = 270;
-      const popoverWidth = 224;
-      const spaceBelow = window.innerHeight - rect.bottom;
-      const openAbove = spaceBelow < popoverHeight && rect.top > popoverHeight * 0.65;
-      const left = Math.max(8, Math.min(rect.left, window.innerWidth - popoverWidth - 8));
-      setCoords(
-        openAbove
-          ? { bottom: window.innerHeight - rect.top + 4, left }
-          : { top: rect.bottom + 4, left }
-      );
-    }
-    setQuery('');
-    setHighlightIdx(0);
-    setOpen(true);
+    computeAndOpen();
   };
 
   useEffect(() => {
     if (!open) return;
-    const onPointerDown = (ev: MouseEvent) => {
+    const onPointerDown = (ev: PointerEvent) => {
       const target = ev.target as Node;
       if (
         popoverRef.current?.contains(target) ||
@@ -114,6 +141,7 @@ export function FolderPickerPopover({
     };
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape') {
+        ev.preventDefault();
         ev.stopPropagation();
         setOpen(false);
       }
@@ -124,12 +152,12 @@ export function FolderPickerPopover({
       }
       setOpen(false);
     };
-    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('pointerdown', onPointerDown, true);
     document.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('scroll', onScrollOrResize, true);
     window.addEventListener('resize', onScrollOrResize);
     return () => {
-      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('pointerdown', onPointerDown, true);
       document.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('scroll', onScrollOrResize, true);
       window.removeEventListener('resize', onScrollOrResize);
@@ -148,8 +176,11 @@ export function FolderPickerPopover({
         type="button"
         onClick={openPopover}
         title={selectedOpt ? selectedOpt.pathLabel : uncategorizedLabel}
-        data-testid="notebook-folder-picker-btn"
-        className="inline-flex max-w-[140px] items-center gap-1 rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-600 hover:bg-zinc-200/80 dark:bg-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-600 transition-colors"
+        data-testid={testId}
+        className={
+          buttonClassName ??
+          'inline-flex max-w-[140px] items-center gap-1 rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-600 hover:bg-zinc-200/80 dark:bg-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-600 transition-colors'
+        }
       >
         {selectedOpt && (
           <span

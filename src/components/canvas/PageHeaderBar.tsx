@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { ArrowDown, ArrowUp, BookmarkSimple, Copy, Plus, Trash } from '@phosphor-icons/react';
 import {
   LINE_SPACING_STEP,
@@ -39,7 +40,19 @@ export function PageHeaderBar({
   duplicatePage,
   deletePage,
 }: PageHeaderBarProps) {
-  const { t } = useT();
+  const { t, lang } = useT();
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const hasContent =
+    page.strokes.length > 0 ||
+    page.textBlocks.length > 0 ||
+    page.imageBlocks.length > 0 ||
+    Boolean(page.pdfAssetId);
+
+  useEffect(() => {
+    if (!confirmDelete) return;
+    const timer = window.setTimeout(() => setConfirmDelete(false), 3500);
+    return () => window.clearTimeout(timer);
+  }, [confirmDelete]);
 
   return (
     <div
@@ -168,11 +181,28 @@ export function PageHeaderBar({
         {totalPages > 1 && (
           <button
             type="button"
-            onClick={() => deletePage(page.id)}
-            title={t('page.delete')}
-            className="rounded p-1 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
+            onClick={() => {
+              if (hasContent && !confirmDelete) {
+                setConfirmDelete(true);
+                return;
+              }
+              setConfirmDelete(false);
+              deletePage(page.id);
+            }}
+            title={
+              confirmDelete
+                ? lang === 'vi'
+                  ? 'Bấm lần nữa để xác nhận xóa trang'
+                  : 'Click again to confirm deleting page'
+                : t('page.delete')
+            }
+            className={`rounded transition-colors ${
+              confirmDelete
+                ? 'bg-red-600 px-1.5 py-0.5 text-[10px] font-semibold text-white hover:bg-red-700'
+                : 'p-1 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40'
+            }`}
           >
-            <Trash size={13} />
+            {confirmDelete ? <span>{lang === 'vi' ? 'Xóa?' : 'Delete?'}</span> : <Trash size={13} />}
           </button>
         )}
       </div>

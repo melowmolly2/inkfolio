@@ -95,6 +95,20 @@ export interface Stroke {
   usePressure?: boolean;
 }
 
+export type MermaidThemeOption = 'auto' | 'dark' | 'default' | 'forest' | 'neutral';
+export type MermaidCurveOption = 'basis' | 'linear' | 'stepAfter';
+
+export interface MermaidOptions {
+  fontSize?: number;
+  padding?: number;
+  scale?: number;
+  wrappingWidth?: number;
+  nodeSpacing?: number;
+  rankSpacing?: number;
+  curve?: MermaidCurveOption;
+  theme?: MermaidThemeOption;
+}
+
 export interface TextBlock {
   id: string;
   x: number;
@@ -107,6 +121,7 @@ export interface TextBlock {
   color: string;
   bgColor: string;
   locked?: boolean;
+  mermaidOptions?: MermaidOptions;
 }
 
 export interface PdfClipRegion {

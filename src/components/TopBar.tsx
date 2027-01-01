@@ -61,6 +61,8 @@ export function TopBar({
     activeNbCoverColor,
     activeNbTags,
     activePageId,
+    activePageNumber,
+    totalPages,
     activePageAudio,
     canUndo,
     canRedo,
@@ -109,7 +111,9 @@ export function TopBar({
   } = useAppStore(
     useShallow((s) => {
       const nb = s.notebooks.find((n) => n.id === s.activeNotebookId) ?? null;
-      const page = nb?.pages.find((p) => p.id === s.activePageId) ?? nb?.pages[0] ?? null;
+      const pageIdx = nb ? nb.pages.findIndex((p) => p.id === s.activePageId) : -1;
+      const resolvedPageIdx = nb && nb.pages.length > 0 ? (pageIdx >= 0 ? pageIdx : 0) : -1;
+      const page = resolvedPageIdx >= 0 && nb ? nb.pages[resolvedPageIdx] : null;
       const stack = nb ? s.historyByNotebook[nb.id] : undefined;
       return {
         activeNbId: nb?.id ?? null,
@@ -117,6 +121,8 @@ export function TopBar({
         activeNbCoverColor: nb?.coverColor ?? null,
         activeNbTags: nb?.tags ?? null,
         activePageId: page?.id ?? null,
+        activePageNumber: resolvedPageIdx >= 0 ? resolvedPageIdx + 1 : 0,
+        totalPages: nb?.pages.length ?? 0,
         activePageAudio: page?.audioRecordings ?? EMPTY_AUDIO_RECORDINGS,
         canUndo: Boolean(stack && stack.past.length > 0),
         canRedo: Boolean(stack && stack.future.length > 0),
@@ -174,6 +180,18 @@ export function TopBar({
   const audioMenuRef = useRef<HTMLDivElement>(null);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const moreMenuRef = useRef<HTMLDivElement>(null);
+  const [tagMenuOpen, setTagMenuOpen] = useState(false);
+  const tagMenuRef = useRef<HTMLDivElement>(null);
+  const [tagDraft, setTagDraft] = useState('');
+
+  const closeAllMenus = () => {
+    setThemeMenuOpen(false);
+    setLangMenuOpen(false);
+    setAudioMenuOpen(false);
+    setMoreMenuOpen(false);
+    setTagMenuOpen(false);
+    setTagDraft('');
+  };
   const [isRecording, setIsRecording] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [playingRecId, setPlayingRecId] = useState<string | null>(null);
@@ -187,16 +205,35 @@ export function TopBar({
   const playReqIdRef = useRef(0);
   const startingRecordingRef = useRef(false);
 
+  const anyMenuOpen = themeMenuOpen || langMenuOpen || audioMenuOpen || moreMenuOpen || tagMenuOpen;
   useEffect(() => {
-    if (!audioMenuOpen) return;
-    const onDocDown = (e: MouseEvent) => {
-      if (audioMenuRef.current && !audioMenuRef.current.contains(e.target as Node)) {
-        setAudioMenuOpen(false);
+    if (!anyMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node;
+      if (
+        (audioMenuOpen && audioMenuRef.current?.contains(target)) ||
+        (themeMenuOpen && themeMenuRef.current?.contains(target)) ||
+        (langMenuOpen && langMenuRef.current?.contains(target)) ||
+        (moreMenuOpen && moreMenuRef.current?.contains(target)) ||
+        (tagMenuOpen && tagMenuRef.current?.contains(target))
+      ) {
+        return;
       }
+      closeAllMenus();
     };
-    document.addEventListener('mousedown', onDocDown);
-    return () => document.removeEventListener('mousedown', onDocDown);
-  }, [audioMenuOpen]);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      closeAllMenus();
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [anyMenuOpen, audioMenuOpen, themeMenuOpen, langMenuOpen, moreMenuOpen, tagMenuOpen]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -459,52 +496,19 @@ export function TopBar({
     });
   }, [audioSeekRequest, setAudioPlaybackTime, showToast, t]);
 
-  useEffect(() => {
-    if (!themeMenuOpen) return;
-    const onDocDown = (e: MouseEvent) => {
-      if (themeMenuRef.current && !themeMenuRef.current.contains(e.target as Node)) {
-        setThemeMenuOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', onDocDown);
-    return () => document.removeEventListener('mousedown', onDocDown);
-  }, [themeMenuOpen]);
-
-  useEffect(() => {
-    if (!langMenuOpen) return;
-    const onDocDown = (e: MouseEvent) => {
-      if (langMenuRef.current && !langMenuRef.current.contains(e.target as Node)) {
-        setLangMenuOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', onDocDown);
-    return () => document.removeEventListener('mousedown', onDocDown);
-  }, [langMenuOpen]);
-
-  useEffect(() => {
-    if (!moreMenuOpen) return;
-    const onDocDown = (e: MouseEvent) => {
-      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
-        setMoreMenuOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', onDocDown);
-    return () => document.removeEventListener('mousedown', onDocDown);
-  }, [moreMenuOpen]);
-
   const currentTheme = getTheme(themeId);
   const currentLangOption = LANGUAGE_OPTIONS.find((o) => o.id === lang) ?? LANGUAGE_OPTIONS[0];
 
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
   const [addingTag, setAddingTag] = useState(false);
-  const [tagDraft, setTagDraft] = useState('');
   const [prevActiveNbId, setPrevActiveNbId] = useState(activeNbId);
   if (activeNbId !== prevActiveNbId) {
     setPrevActiveNbId(activeNbId);
     setEditingTitle(false);
     setAddingTag(false);
     setTagDraft('');
+    setTagMenuOpen(false);
   }
 
   const commitTitle = () => {
@@ -565,11 +569,96 @@ export function TopBar({
                   setEditingTitle(true);
                 }}
                 title={t('topbar.renameNotebook')}
-                className="truncate min-w-0 max-w-[220px] sm:max-w-[300px] text-left text-sm font-semibold text-zinc-900 hover:text-blue-600 dark:text-zinc-100 dark:hover:text-blue-400 transition-colors"
+                className="truncate min-w-0 max-w-[140px] 2xl:max-w-[260px] text-left text-sm font-semibold text-zinc-900 hover:text-blue-600 dark:text-zinc-100 dark:hover:text-blue-400 transition-colors"
               >
                 {activeNbTitle}
               </button>
             )}
+
+            {/* Compact Tags Popover for narrow screens (< xl) */}
+            <div ref={tagMenuRef} className="relative xl:hidden shrink-0">
+              <button
+                type="button"
+                data-testid="topbar-tags-popover-btn"
+                onClick={() => {
+                  const next = !tagMenuOpen;
+                  closeAllMenus();
+                  setTagMenuOpen(next);
+                }}
+                title={lang === 'vi' ? 'Quản lý thẻ (#tag)' : 'Manage tags'}
+                className={`inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[11px] font-medium transition-colors ${
+                  tagMenuOpen || (activeNbTags && activeNbTags.length > 0)
+                    ? 'border-blue-300 bg-blue-50 text-blue-700 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-300'
+                    : 'border-dashed border-zinc-300 text-zinc-500 hover:border-blue-500 hover:text-blue-600 dark:border-zinc-700 dark:text-zinc-400'
+                }`}
+              >
+                <Tag size={11} />
+                {activeNbTags && activeNbTags.length > 0 && (
+                  <span className="tabular-nums">{activeNbTags.length}</span>
+                )}
+              </button>
+
+              {tagMenuOpen && (
+                <div className="fixed left-14 top-13 z-50 w-60 rounded-xl border border-zinc-200 bg-white/95 p-2.5 shadow-xl backdrop-blur-md dark:border-zinc-700 dark:bg-zinc-900/95 space-y-2">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                    {t('sidebar.tags')}
+                  </div>
+                  {(activeNbTags ?? []).length > 0 && (
+                    <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto inkfolio-scroll">
+                      {(activeNbTags ?? []).map((tag) => (
+                        <span
+                          key={tag}
+                          className="inline-flex items-center gap-1 rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-medium text-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
+                        >
+                          #{tag}
+                          <button
+                            type="button"
+                            onClick={() => removeTagFromNotebook(activeNbId, tag)}
+                            className="hover:text-red-500"
+                            title={t('topbar.removeTag')}
+                          >
+                            <X size={10} />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  <div className="flex items-center gap-1">
+                    <input
+                      autoFocus
+                      value={tagDraft}
+                      onChange={(e) => setTagDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          if (tagDraft.trim()) {
+                            addTagToNotebook(activeNbId, tagDraft);
+                            setTagDraft('');
+                          }
+                        } else if (e.key === 'Escape') {
+                          setTagDraft('');
+                          setTagMenuOpen(false);
+                        }
+                      }}
+                      placeholder={t('topbar.tagPlaceholder')}
+                      className="h-7 flex-1 rounded-lg border border-zinc-200 bg-zinc-50 px-2 text-xs outline-none focus:border-blue-500 dark:border-zinc-700 dark:bg-zinc-800"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (tagDraft.trim()) {
+                          addTagToNotebook(activeNbId, tagDraft);
+                          setTagDraft('');
+                        }
+                      }}
+                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-white hover:bg-blue-700"
+                      title={t('topbar.addTag')}
+                    >
+                      <Plus size={12} weight="bold" />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
 
             <div className="hidden xl:flex items-center gap-1 overflow-x-auto min-w-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
               {(activeNbTags ?? []).map((tag) => (
@@ -613,7 +702,7 @@ export function TopBar({
                   className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-full border border-dashed border-zinc-300 px-2 py-0.5 text-[11px] text-zinc-500 hover:border-blue-500 hover:text-blue-600 dark:border-zinc-700 dark:text-zinc-400"
                 >
                   <Tag size={11} />
-                  <span>{t('topbar.tag')}</span>
+                  <span className="hidden 2xl:inline">{t('topbar.tag')}</span>
                 </button>
               )}
             </div>
@@ -624,7 +713,7 @@ export function TopBar({
       </div>
 
       {/* Right: Search, Overview, Undo/Redo, Zoom, Dark Mode, Language, Sync, Export */}
-      <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+      <div className="flex items-center gap-0.5 2xl:gap-1.5 shrink-0">
         <button
           type="button"
           onClick={() => setPageOverviewOpen(true)}
@@ -634,6 +723,14 @@ export function TopBar({
         >
           <SquaresFour size={15} />
           <span className="hidden 2xl:inline">{t('topbar.pages')}</span>
+          {totalPages > 0 && (
+            <span
+              data-testid="topbar-page-indicator"
+              className="text-[11px] font-medium tabular-nums text-zinc-500 dark:text-zinc-400"
+            >
+              {activePageNumber}/{totalPages}
+            </span>
+          )}
         </button>
 
         <button
@@ -647,7 +744,7 @@ export function TopBar({
                 ? 'Mục lục tiêu đề & Trang đã ghim'
                 : 'Headings TOC & Bookmarks'
           }
-          className={`flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium disabled:opacity-40 transition-colors ${
+          className={`flex h-8 items-center gap-1.5 rounded-lg border px-1.5 2xl:px-2.5 text-xs font-medium disabled:opacity-40 transition-colors ${
             pdfOutlineOpen
               ? 'border-blue-300 bg-blue-50 text-blue-700 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-300'
               : 'border-zinc-200 bg-zinc-50 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-300 dark:hover:bg-zinc-800'
@@ -664,7 +761,7 @@ export function TopBar({
           disabled={!activeNbId}
           onClick={() => setOcrModalOpen(true)}
           title={t('ocr.buttonTitle')}
-          className="hidden lg:flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 text-xs font-medium text-zinc-600 hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-300 dark:hover:bg-zinc-800"
+          className="hidden lg:flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-1.5 2xl:px-2.5 text-xs font-medium text-zinc-600 hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-300 dark:hover:bg-zinc-800"
         >
           <MagicWand size={15} />
           <span className="hidden 2xl:inline">{t('ocr.button')}</span>
@@ -674,10 +771,10 @@ export function TopBar({
           type="button"
           onClick={() => setSearchOpen(true)}
           title={t('topbar.searchTitle')}
-          className="flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 text-xs font-medium text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-300 dark:hover:bg-zinc-800"
+          className="flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-1.5 2xl:px-2.5 text-xs font-medium text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-300 dark:hover:bg-zinc-800"
         >
           <MagnifyingGlass size={15} />
-          <span className="hidden lg:inline">{t('topbar.search')}</span>
+          <span className="hidden 2xl:inline">{t('topbar.search')}</span>
           <kbd className="hidden 2xl:inline rounded bg-zinc-200/80 px-1 py-0.5 text-[10px] font-mono text-zinc-600 dark:bg-zinc-700 dark:text-zinc-300">
             Ctrl+K
           </kbd>
@@ -690,7 +787,7 @@ export function TopBar({
           disabled={!canUndo}
           onClick={undo}
           title={t('topbar.undo')}
-          className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-700 hover:bg-zinc-100 disabled:opacity-35 disabled:pointer-events-none dark:text-zinc-300 dark:hover:bg-zinc-800"
+          className="flex h-8 w-7 2xl:w-8 items-center justify-center rounded-lg text-zinc-700 hover:bg-zinc-100 disabled:opacity-35 disabled:pointer-events-none dark:text-zinc-300 dark:hover:bg-zinc-800"
         >
           <ArrowCounterClockwise size={17} />
         </button>
@@ -699,7 +796,7 @@ export function TopBar({
           disabled={!canRedo}
           onClick={redo}
           title={t('topbar.redo')}
-          className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-700 hover:bg-zinc-100 disabled:opacity-35 disabled:pointer-events-none dark:text-zinc-300 dark:hover:bg-zinc-800"
+          className="flex h-8 w-7 2xl:w-8 items-center justify-center rounded-lg text-zinc-700 hover:bg-zinc-100 disabled:opacity-35 disabled:pointer-events-none dark:text-zinc-300 dark:hover:bg-zinc-800"
         >
           <ArrowClockwise size={17} />
         </button>
@@ -709,7 +806,7 @@ export function TopBar({
             type="button"
             onClick={() => setZoom(stepZoom(zoom, -1))}
             title={t('topbar.zoomOut')}
-            className="flex h-7 w-7 items-center justify-center rounded text-zinc-600 hover:text-zinc-900 dark:text-zinc-300"
+            className="flex h-7 w-6 2xl:w-7 items-center justify-center rounded text-zinc-600 hover:text-zinc-900 dark:text-zinc-300"
           >
             <Minus size={14} />
           </button>
@@ -717,7 +814,7 @@ export function TopBar({
             type="button"
             onClick={() => setZoom(1)}
             title={t('topbar.zoomReset')}
-            className="px-1.5 text-xs font-medium tabular-nums text-zinc-700 dark:text-zinc-200"
+            className="px-1 2xl:px-1.5 text-xs font-medium tabular-nums text-zinc-700 dark:text-zinc-200"
           >
             {Math.round(zoom * 100)}%
           </button>
@@ -725,7 +822,7 @@ export function TopBar({
             type="button"
             onClick={() => setZoom(stepZoom(zoom, 1))}
             title={t('topbar.zoomIn')}
-            className="flex h-7 w-7 items-center justify-center rounded text-zinc-600 hover:text-zinc-900 dark:text-zinc-300"
+            className="flex h-7 w-6 2xl:w-7 items-center justify-center rounded text-zinc-600 hover:text-zinc-900 dark:text-zinc-300"
           >
             <Plus size={14} />
           </button>
@@ -733,7 +830,7 @@ export function TopBar({
             type="button"
             onClick={onFitWidth}
             title={t('topbar.fitWidth')}
-            className="flex h-7 w-7 items-center justify-center rounded text-zinc-600 hover:text-blue-600 dark:text-zinc-300"
+            className="flex h-7 w-6 2xl:w-7 items-center justify-center rounded text-zinc-600 hover:text-blue-600 dark:text-zinc-300"
           >
             <ArrowsOutLineHorizontal size={14} />
           </button>
@@ -758,7 +855,9 @@ export function TopBar({
               if (isRecording) {
                 stopRecording();
               } else {
-                setAudioMenuOpen((v) => !v);
+                const next = !audioMenuOpen;
+                closeAllMenus();
+                setAudioMenuOpen(next);
               }
             }}
             title={
@@ -869,7 +968,7 @@ export function TopBar({
           type="button"
           onClick={() => void toggleAlwaysOnTop()}
           title={alwaysOnTop ? t('topbar.unpinWindow') : t('topbar.pinWindow')}
-          className={`hidden lg:flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
+          className={`hidden lg:flex h-8 w-7 2xl:w-8 items-center justify-center rounded-lg transition-colors ${
             alwaysOnTop
               ? 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
               : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800'
@@ -883,7 +982,7 @@ export function TopBar({
           data-testid="topbar-zen-btn"
           onClick={toggleZenMode}
           title={t('topbar.zenMode')}
-          className={`hidden lg:flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
+          className={`hidden lg:flex h-8 w-7 2xl:w-8 items-center justify-center rounded-lg transition-colors ${
             zenMode
               ? 'bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
               : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800'
@@ -896,7 +995,7 @@ export function TopBar({
           type="button"
           onClick={onToggleFocusMode}
           title={t('topbar.focusMode')}
-          className="hidden lg:flex h-8 w-8 items-center justify-center rounded-lg text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          className="hidden lg:flex h-8 w-7 2xl:w-8 items-center justify-center rounded-lg text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
         >
           <CornersOut size={17} />
         </button>
@@ -905,12 +1004,16 @@ export function TopBar({
         <div ref={langMenuRef} className="relative">
           <button
             type="button"
-            onClick={() => setLangMenuOpen((v) => !v)}
+            onClick={() => {
+              const next = !langMenuOpen;
+              closeAllMenus();
+              setLangMenuOpen(next);
+            }}
             title={t('topbar.languageTitle')}
             className="flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
           >
             <Globe size={16} />
-            <span className="hidden md:inline text-[11px] font-semibold">
+            <span className="hidden 2xl:inline text-[11px] font-semibold">
               {currentLangOption.shortLabel}
             </span>
           </button>
@@ -949,7 +1052,11 @@ export function TopBar({
         <div ref={themeMenuRef} className="relative">
           <button
             type="button"
-            onClick={() => setThemeMenuOpen((v) => !v)}
+            onClick={() => {
+              const next = !themeMenuOpen;
+              closeAllMenus();
+              setThemeMenuOpen(next);
+            }}
             title={t('topbar.themeTitle', { theme: t(`theme.${themeId}` as TranslationKey) })}
             className="flex h-8 items-center gap-1.5 rounded-lg px-2 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
           >
@@ -1094,7 +1201,7 @@ export function TopBar({
                 ? t('topbar.syncConnectedHandle', { status: syncStatus })
                 : t('topbar.syncConnectPrompt')
           }
-          className={`hidden lg:flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors ${
+          className={`hidden lg:flex h-8 items-center gap-1.5 rounded-lg px-1.5 2xl:px-2.5 text-xs font-medium transition-colors ${
             syncDirHandle || syncDirPath
               ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800'
               : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800'
@@ -1105,7 +1212,7 @@ export function TopBar({
           ) : (
             <FolderSimple size={16} />
           )}
-          <span className="hidden lg:inline">
+          <span className="hidden 2xl:inline">
             {syncDirHandle || syncDirPath ? t('topbar.synced') : t('topbar.folder')}
           </span>
         </button>
@@ -1115,7 +1222,7 @@ export function TopBar({
           data-testid="topbar-collab-btn"
           onClick={() => setCollabModalOpen(true)}
           title={t('collab.buttonTitle')}
-          className={`hidden lg:flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors ${
+          className={`hidden lg:flex h-8 items-center gap-1.5 rounded-lg px-1.5 2xl:px-2.5 text-xs font-medium transition-colors ${
             collabInfo
               ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300'
               : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800'
@@ -1134,7 +1241,7 @@ export function TopBar({
           type="button"
           onClick={() => setWebdavModalOpen(true)}
           title={t('webdav.buttonTitle')}
-          className="hidden lg:flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800 transition-colors"
+          className="hidden lg:flex h-8 items-center gap-1.5 rounded-lg px-1.5 2xl:px-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800 transition-colors"
         >
           <CloudArrowUp size={16} />
           <span className="hidden 2xl:inline">{t('webdav.button')}</span>
@@ -1146,7 +1253,7 @@ export function TopBar({
           onClick={() => setHelpModalOpen(true)}
           title={t('help.buttonTitle')}
           aria-label={t('help.button')}
-          className="hidden lg:flex h-8 w-8 items-center justify-center rounded-lg text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800 transition-colors"
+          className="hidden lg:flex h-8 w-7 2xl:w-8 items-center justify-center rounded-lg text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800 transition-colors"
         >
           <Question size={17} />
         </button>
@@ -1155,7 +1262,11 @@ export function TopBar({
         <div ref={moreMenuRef} className="relative lg:hidden">
           <button
             type="button"
-            onClick={() => setMoreMenuOpen((v) => !v)}
+            onClick={() => {
+              const next = !moreMenuOpen;
+              closeAllMenus();
+              setMoreMenuOpen(next);
+            }}
             title={t('topbar.more')}
             aria-label={t('topbar.more')}
             aria-expanded={moreMenuOpen}
@@ -1316,10 +1427,10 @@ export function TopBar({
               ? `Ôn tập chủ động từ Tape (${activeNbTapeCount} thẻ)`
               : `Active Recall from Tape (${activeNbTapeCount} cards)`
           }
-          className="relative flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 hover:border-amber-400 hover:bg-amber-50/70 hover:text-amber-800 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-amber-950/40 dark:hover:text-amber-300 transition-all"
+          className="relative flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-1.5 2xl:px-2.5 text-xs font-medium text-zinc-700 hover:border-amber-400 hover:bg-amber-50/70 hover:text-amber-800 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-amber-950/40 dark:hover:text-amber-300 transition-all"
         >
           <Cards size={15} />
-          <span className="hidden lg:inline">{lang === 'vi' ? 'Ôn tập' : 'Recall'}</span>
+          <span className="hidden 2xl:inline">{lang === 'vi' ? 'Ôn tập' : 'Recall'}</span>
           {activeNbTapeCount > 0 && (
             <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-amber-800 dark:bg-amber-900/50 dark:text-amber-200">
               {activeNbTapeCount}

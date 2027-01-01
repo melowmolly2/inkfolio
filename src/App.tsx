@@ -30,6 +30,7 @@ import {
   buildPastedTextBlock,
   handleWindowPasteEvent,
 } from './components/canvas/canvasClipboard';
+import { findViewportCenterPageAnchor } from './components/canvas/crossPageDrop';
 import { getTheme } from './engine/themes';
 import { clampZoom, computeWheelZoom, stepZoom } from './engine/zoom';
 import { parseCollabInviteLink } from './storage/collabCrypto';
@@ -932,6 +933,23 @@ export function App() {
         return;
       }
 
+      if (
+        !mod &&
+        !e.altKey &&
+        useAppStore.getState().selection &&
+        (e.key === 'ArrowUp' ||
+          e.key === 'ArrowDown' ||
+          e.key === 'ArrowLeft' ||
+          e.key === 'ArrowRight')
+      ) {
+        e.preventDefault();
+        const step = e.shiftKey ? 10 : 1;
+        const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+        const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+        useAppStore.getState().moveSelection(dx, dy, !e.repeat);
+        return;
+      }
+
       if (e.key === 'Escape' && !e.defaultPrevented && useAppStore.getState().selection) {
         clearSelection();
         return;
@@ -965,6 +983,12 @@ export function App() {
         case 'p':
           setActiveTool('ballpoint');
           break;
+        case 'f':
+          setActiveTool('fountain');
+          break;
+        case 'c':
+          setActiveTool('pencil');
+          break;
         case 'h':
           setActiveTool('highlighter');
           break;
@@ -986,12 +1010,33 @@ export function App() {
         case 't':
           setActiveTool('text');
           break;
+        case 'm':
+          setActiveTool('tape');
+          break;
         case 'k':
           setActiveTool('laser');
           break;
-        case 'r':
-          toggleRuler();
+        case 'r': {
+          const st = useAppStore.getState();
+          if (!st.ruler.visible && st.activePageId) {
+            const anchor = findViewportCenterPageAnchor(st.activePageId, st.zoom);
+            toggleRuler(anchor ?? undefined);
+          } else {
+            toggleRuler();
+          }
           break;
+        }
+        case '1':
+        case '2':
+        case '3':
+        case '4':
+        case '5': {
+          const idx = Number(e.key) - 1;
+          const st = useAppStore.getState();
+          const preset = st.penPresets[idx];
+          if (preset) st.applyPenPreset(preset.id);
+          break;
+        }
       }
     };
 

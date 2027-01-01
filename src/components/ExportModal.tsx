@@ -64,8 +64,10 @@ function ExportModalContent() {
 
   if (!activeNb) return null;
 
-  const activePage =
-    activeNb.pages.find((p) => p.id === activePageId) ?? activeNb.pages[0];
+  const activePageIdx = activeNb.pages.findIndex((p) => p.id === activePageId);
+  const resolvedPageIdx = activePageIdx >= 0 ? activePageIdx : 0;
+  const activePage = activeNb.pages[resolvedPageIdx] ?? null;
+  const activePageNum = resolvedPageIdx + 1;
   const exportTheme = useLightPaper ? 'light' : themeId;
 
   const runExport = async (
@@ -83,11 +85,11 @@ function ExportModalContent() {
         fallbackToast = t('export.toastPdf');
       } else if (kind === 'png' && activePage) {
         const { exportPageToPNG } = await import('../engine/export');
-        res = await exportPageToPNG(activePage, `${activeNb.title}-page`, exportTheme);
+        res = await exportPageToPNG(activePage, `${activeNb.title}-page-${activePageNum}`, exportTheme);
         fallbackToast = t('export.toastPng');
       } else if (kind === 'svg' && activePage) {
         const { exportPageToSVG } = await import('../engine/export');
-        res = await exportPageToSVG(activePage, `${activeNb.title}-page`, exportTheme);
+        res = await exportPageToSVG(activePage, `${activeNb.title}-page-${activePageNum}`, exportTheme);
         fallbackToast = t('export.toastSvg');
       } else if (kind === 'json') {
         res = await exportNotebookBackupJSON(activeNb);
@@ -199,8 +201,11 @@ function ExportModalContent() {
           >
             <FileImage size={22} className="text-blue-600 shrink-0" />
             <div className="flex-1">
-              <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                {t('export.pngTitle')}
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                <span>{t('export.pngTitle')}</span>
+                <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
+                  #{activePageNum}/{activeNb.pages.length}
+                </span>
               </div>
               <div className="text-[11px] text-zinc-500">{t('export.pngDesc')}</div>
             </div>
@@ -215,8 +220,11 @@ function ExportModalContent() {
           >
             <FileCode size={22} className="text-emerald-600 shrink-0" />
             <div className="flex-1">
-              <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                {t('export.svgTitle')}
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                <span>{t('export.svgTitle')}</span>
+                <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
+                  #{activePageNum}/{activeNb.pages.length}
+                </span>
               </div>
               <div className="text-[11px] text-zinc-500">{t('export.svgDesc')}</div>
             </div>

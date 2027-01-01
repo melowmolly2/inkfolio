@@ -37,7 +37,7 @@ export function computePageContentHash(page: Page): string {
   }
   for (const t of page.textBlocks) {
     feed(
-      `|tb:${t.id}:${Math.round(t.x)},${Math.round(t.y)},${Math.round(t.width)},${Math.round(t.height)}:${t.fontSize}:${t.fontFamily ?? ''}:${t.color}:${t.bgColor}:${t.content}`
+      `|tb:${t.id}:${Math.round(t.x)},${Math.round(t.y)},${Math.round(t.width)},${Math.round(t.height)}:${t.fontSize}:${t.fontFamily ?? ''}:${t.color}:${t.bgColor}:${t.mermaidOptions ? JSON.stringify(t.mermaidOptions) : ''}:${t.content}`
     );
   }
   for (const img of page.imageBlocks) {

@@ -39,6 +39,7 @@ import {
   MAX_HISTORY,
   clonePages,
   fitImageDimensions,
+  getImageBlockVisualBBox,
   pruneHistoryMap,
   reconcileSelectionWithPage,
 } from './storeHelpers';
@@ -506,15 +507,51 @@ export function createPageAndContentActions(
       const page = nb?.pages.find((p) => p.id === pageId);
       if (!page) return;
       const color = get().toolConfigs.ballpoint.color;
-      const strokes = createStampStrokes(
-        kind,
-        cx ?? page.width / 2,
-        cy ?? page.height / 2,
-        color
-      );
+
+      const marginX = Math.min(120, page.width / 2);
+      const marginY = Math.min(120, page.height / 2);
+      let targetX = Math.max(marginX, Math.min(page.width - marginX, cx ?? page.width / 2));
+      let targetY = Math.max(marginY, Math.min(page.height - marginY, cy ?? page.height / 2));
+
+      // Offset slightly if inserting repeatedly at the same spot as the active selection
+      const prevSel = get().selection;
+      if (prevSel && prevSel.pageId === pageId) {
+        const selCx = (prevSel.bbox.minX + prevSel.bbox.maxX) / 2;
+        const selCy = (prevSel.bbox.minY + prevSel.bbox.maxY) / 2;
+        if (Math.hypot(selCx - targetX, selCy - targetY) < 16) {
+          targetX = Math.min(page.width - marginX, targetX + 24);
+          targetY = Math.min(page.height - marginY, targetY + 24);
+        }
+      }
+
+      const strokes = createStampStrokes(kind, targetX, targetY, color);
       mutateActiveNotebookPages((pages) =>
         pages.map((p) => (p.id === pageId ? { ...p, strokes: [...p.strokes, ...strokes] } : p))
       );
+
+      if (strokes.length > 0) {
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
+        for (const s of strokes) {
+          if (s.bbox.minX < minX) minX = s.bbox.minX;
+          if (s.bbox.minY < minY) minY = s.bbox.minY;
+          if (s.bbox.maxX > maxX) maxX = s.bbox.maxX;
+          if (s.bbox.maxY > maxY) maxY = s.bbox.maxY;
+        }
+        set({
+          activePageId: pageId,
+          selection: {
+            pageId,
+            strokeIds: strokes.map((s) => s.id),
+            textIds: [],
+            imageIds: [],
+            bbox: { minX, minY, maxX, maxY },
+          },
+        });
+      }
+
       get().showToast(translate(get().language, 'toast.stampInserted'));
     },
 
@@ -1029,7 +1066,13 @@ export function createPageAndContentActions(
       syncSelectionAfterPageEdit(pageId);
     },
 
-    addImageFromFile: async (pageId: string, file: File, x = 80, y = 120) => {
+    addImageFromFile: async (
+      pageId: string,
+      file: File,
+      x = 80,
+      y = 120,
+      options?: { centerAt?: boolean }
+    ) => {
       const targetNotebookId = get().activeNotebookId;
       if (!targetNotebookId) return;
       const initialNb = get().notebooks.find((n) => n.id === targetNotebookId);
@@ -1068,21 +1111,28 @@ export function createPageAndContentActions(
               img.src = url;
             });
 
-      const block: ImageBlock = {
-        id: `ib-${crypto.randomUUID()}`,
-        assetId,
-        x,
-        y,
-        width: dims.w,
-        height: dims.h,
-      };
-
       const state = get();
       const targetNb = state.notebooks.find((n) => n.id === targetNotebookId);
       const targetPage = targetNb?.pages.find((p) => p.id === pageId);
       if (!targetNb || !targetPage) {
         return;
       }
+
+      const finalX = options?.centerAt
+        ? Math.max(12, Math.min(Math.max(12, targetPage.width - dims.w - 12), Math.round(x - dims.w / 2)))
+        : x;
+      const finalY = options?.centerAt
+        ? Math.max(12, Math.min(Math.max(12, targetPage.height - dims.h - 12), Math.round(y - dims.h / 2)))
+        : y;
+
+      const block: ImageBlock = {
+        id: `ib-${crypto.randomUUID()}`,
+        assetId,
+        x: finalX,
+        y: finalY,
+        width: dims.w,
+        height: dims.h,
+      };
 
       const updatedNb: Notebook = {
         ...targetNb,
@@ -1370,6 +1420,15 @@ export function createPageAndContentActions(
         patch.x !== undefined ||
         patch.y !== undefined ||
         patch.width !== undefined ||
+        patch.height !== undefined ||
+        patch.rotation !== undefined
+      ) {
+        syncSelectionAfterPageEdit(pageId);
+      }
+      if (
+        patch.x !== undefined ||
+        patch.y !== undefined ||
+        patch.width !== undefined ||
         patch.height !== undefined
       ) {
         const nb = get().notebooks.find((n) => n.id === get().activeNotebookId);
@@ -1438,12 +1497,7 @@ export function createPageAndContentActions(
                 strokeIds: [],
                 textIds: [],
                 imageIds: [blockId],
-                bbox: {
-                  minX: movedBlock.x,
-                  minY: movedBlock.y,
-                  maxX: movedBlock.x + movedBlock.width,
-                  maxY: movedBlock.y + movedBlock.height,
-                },
+                bbox: getImageBlockVisualBBox(movedBlock),
               }
             : state.selection,
       }));

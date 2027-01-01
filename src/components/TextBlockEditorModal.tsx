@@ -78,13 +78,13 @@ export function TextBlockEditorModal({ pageId, block, darkMode, onClose }: Props
     if (!el) return;
     let cancelled = false;
     const timer = window.setTimeout(() => {
-      void renderMermaidBlocksInContainer(el, darkMode, () => cancelled);
+      void renderMermaidBlocksInContainer(el, darkMode, () => cancelled, block.mermaidOptions);
     }, 180);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [renderedHtml, darkMode, viewMode]);
+  }, [renderedHtml, darkMode, viewMode, block.mermaidOptions]);
   const fontSizeOptions = useMemo(() => {
     if (FONT_SIZE_PRESETS.includes(fontSize)) return FONT_SIZE_PRESETS;
     return [...FONT_SIZE_PRESETS, fontSize].sort((a, b) => a - b);

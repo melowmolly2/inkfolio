@@ -50,7 +50,15 @@ export function TabBar() {
 
   return (
     <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-zinc-200/80 bg-zinc-50/95 px-2 dark:border-zinc-800 dark:bg-zinc-900/95">
-      <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto inkfolio-scroll">
+      <div
+        onWheel={(e) => {
+          const el = e.currentTarget;
+          if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && el.scrollWidth > el.clientWidth) {
+            el.scrollLeft += e.deltaY;
+          }
+        }}
+        className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto inkfolio-scroll"
+      >
         {openTabs.map((nb) => {
           const isActive = nb.id === activeNotebookId;
           const isSplit = nb.id === splitNotebookId;
@@ -58,6 +66,17 @@ export function TabBar() {
             <div
               key={nb.id}
               onClick={() => selectNotebook(nb.id)}
+              onMouseDown={(e) => {
+                if (e.button === 1 && openTabs.length > 1) {
+                  e.preventDefault();
+                }
+              }}
+              onAuxClick={(e) => {
+                if (e.button === 1 && openTabs.length > 1) {
+                  e.preventDefault();
+                  closeTab(nb.id);
+                }
+              }}
               role="tab"
               aria-selected={isActive}
               tabIndex={0}

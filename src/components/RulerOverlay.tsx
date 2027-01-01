@@ -187,18 +187,39 @@ export function RulerOverlay({ zoom, pageWidth, pageHeight }: Props) {
 
       {/* Center controls */}
       <div className="relative z-10 flex h-full w-full items-center justify-between px-3 text-[11px] font-semibold">
-        <button
-          type="button"
-          onPointerDown={(e) => e.stopPropagation()}
-          onClick={(e) => {
-            e.stopPropagation();
-            updateRuler({ angle: 0 });
-          }}
-          title={t('ruler.reset')}
-          className="rounded bg-white/80 px-1.5 py-0.5 text-[10px] font-mono text-blue-700 shadow-xs hover:bg-white dark:bg-slate-800/90 dark:text-sky-300"
-        >
-          {ruler.angle.toFixed(0)}°
-        </button>
+        <div className="flex items-center gap-1" onPointerDown={(e) => e.stopPropagation()}>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              updateRuler({ angle: 0 });
+            }}
+            title={t('ruler.reset')}
+            className="rounded bg-white/80 px-1.5 py-0.5 text-[10px] font-mono text-blue-700 shadow-xs hover:bg-white dark:bg-slate-800/90 dark:text-sky-300"
+          >
+            {ruler.angle.toFixed(0)}°
+          </button>
+          {[0, 30, 45, 90].map((deg) => {
+            const active = Math.abs((((ruler.angle % 180) + 180) % 180) - deg) < 1;
+            return (
+              <button
+                key={deg}
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  updateRuler({ angle: deg });
+                }}
+                className={`hidden sm:inline-flex rounded px-1 py-0.5 text-[9px] font-mono transition-colors ${
+                  active
+                    ? 'bg-blue-600 text-white'
+                    : 'bg-white/65 text-slate-700 hover:bg-white dark:bg-slate-800/70 dark:text-sky-200 dark:hover:bg-slate-800'
+                }`}
+              >
+                {deg}°
+              </button>
+            );
+          })}
+        </div>
 
         <span className="pointer-events-none hidden sm:inline text-[10px] opacity-70">
           {t('ruler.hint')}

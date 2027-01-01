@@ -27,7 +27,7 @@ import type {
   Stroke,
   TextBlock,
 } from '../types/note';
-import { computeUnionBBox } from './storeHelpers';
+import { computeUnionBBox, getImageBlockVisualBBox } from './storeHelpers';
 
 export interface SelectionClipboard {
   strokes: Stroke[];
@@ -606,12 +606,7 @@ export function createSelectionActions(
           strokeIds: [],
           textIds: [],
           imageIds: [img.id],
-          bbox: {
-            minX: img.x,
-            minY: img.y,
-            maxX: img.x + img.width,
-            maxY: img.y + img.height,
-          },
+          bbox: getImageBlockVisualBBox(img),
         },
       });
     },

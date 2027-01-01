@@ -1,5 +1,6 @@
 import type {
   BBox,
+  ImageBlock,
   Notebook,
   Page,
   PenPreset,
@@ -80,6 +81,28 @@ export function clonePages(pages: Page[]): Page[] {
   return structuredClone(pages);
 }
 
+export function getImageBlockVisualBBox(
+  ib: Pick<ImageBlock, 'x' | 'y' | 'width' | 'height' | 'rotation'>
+): BBox {
+  const rotNorm = (((ib.rotation ?? 0) % 360) + 360) % 360;
+  if (rotNorm === 90 || rotNorm === 270) {
+    const cx = ib.x + ib.width / 2;
+    const cy = ib.y + ib.height / 2;
+    return {
+      minX: cx - ib.height / 2,
+      minY: cy - ib.width / 2,
+      maxX: cx + ib.height / 2,
+      maxY: cy + ib.width / 2,
+    };
+  }
+  return {
+    minX: ib.x,
+    minY: ib.y,
+    maxX: ib.x + ib.width,
+    maxY: ib.y + ib.height,
+  };
+}
+
 export function computeUnionBBox(
   page: Page,
   strokeIds: readonly string[] | ReadonlySet<string>,
@@ -113,10 +136,11 @@ export function computeUnionBBox(
   if (imageSet.size > 0) {
     for (const ib of page.imageBlocks) {
       if (!imageSet.has(ib.id)) continue;
-      bbox.minX = Math.min(bbox.minX, ib.x);
-      bbox.minY = Math.min(bbox.minY, ib.y);
-      bbox.maxX = Math.max(bbox.maxX, ib.x + ib.width);
-      bbox.maxY = Math.max(bbox.maxY, ib.y + ib.height);
+      const ibBox = getImageBlockVisualBBox(ib);
+      bbox.minX = Math.min(bbox.minX, ibBox.minX);
+      bbox.minY = Math.min(bbox.minY, ibBox.minY);
+      bbox.maxX = Math.max(bbox.maxX, ibBox.maxX);
+      bbox.maxY = Math.max(bbox.maxY, ibBox.maxY);
     }
   }
   return bbox;

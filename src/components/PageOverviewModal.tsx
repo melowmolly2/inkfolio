@@ -1,4 +1,4 @@
-import { memo, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -194,7 +194,7 @@ export function PageOverviewModal() {
 }
 
 function PageOverviewModalContent() {
-  const { t } = useT();
+  const { t, lang } = useT();
   const {
     setPageOverviewOpen,
     notebooks,
@@ -216,6 +216,22 @@ function PageOverviewModalContent() {
   const [dragOverPageId, setDragOverPageId] = useState<string | null>(null);
   const [editingBookmarkId, setEditingBookmarkId] = useState<string | null>(null);
   const [bookmarkDraft, setBookmarkDraft] = useState('');
+  const [confirmDeletePageId, setConfirmDeletePageId] = useState<string | null>(null);
+  const gridContainerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!confirmDeletePageId) return;
+    const timer = window.setTimeout(() => setConfirmDeletePageId(null), 3500);
+    return () => window.clearTimeout(timer);
+  }, [confirmDeletePageId]);
+
+  useEffect(() => {
+    if (!activePageId) return;
+    const el = gridContainerRef.current?.querySelector(
+      `[data-overview-page-id="${CSS.escape(activePageId)}"]`
+    );
+    el?.scrollIntoView({ block: 'center', behavior: 'auto' });
+  }, [activePageId]);
 
   const activeNb = notebooks.find((n) => n.id === activeNotebookId) ?? null;
   if (!activeNb) return null;
@@ -238,6 +254,9 @@ function PageOverviewModalContent() {
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={t('overview.title', { title: activeNb.title })}
       onClick={() => setPageOverviewOpen(false)}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
     >
@@ -312,7 +331,7 @@ function PageOverviewModalContent() {
         )}
 
         {/* Page Grid */}
-        <div className="flex-1 overflow-y-auto p-5 inkfolio-scroll">
+        <div ref={gridContainerRef} className="flex-1 overflow-y-auto p-5 inkfolio-scroll">
           {pagesToShow.length === 0 ? (
             <div className="py-12 text-center text-sm text-zinc-500">
               {t('overview.emptyBookmarked')}
@@ -325,6 +344,7 @@ function PageOverviewModalContent() {
                 return (
                   <div
                     key={page.id}
+                    data-overview-page-id={page.id}
                     draggable={!onlyBookmarked}
                     onDragStart={(e) => {
                       if (onlyBookmarked) return;
@@ -472,16 +492,45 @@ function PageOverviewModalContent() {
                         >
                           <Copy size={12} />
                         </button>
-                        {activeNb.pages.length > 1 && (
-                          <button
-                            type="button"
-                            onClick={() => deletePage(page.id)}
-                            title={t('overview.deletePage')}
-                            className="rounded p-1 text-zinc-400 hover:text-red-500"
-                          >
-                            <Trash size={12} />
-                          </button>
-                        )}
+                        {activeNb.pages.length > 1 && (() => {
+                          const hasContent =
+                            page.strokes.length > 0 ||
+                            page.textBlocks.length > 0 ||
+                            page.imageBlocks.length > 0 ||
+                            Boolean(page.pdfAssetId);
+                          const confirming = confirmDeletePageId === page.id;
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (hasContent && !confirming) {
+                                  setConfirmDeletePageId(page.id);
+                                  return;
+                                }
+                                setConfirmDeletePageId(null);
+                                deletePage(page.id);
+                              }}
+                              title={
+                                confirming
+                                  ? lang === 'vi'
+                                    ? 'Bấm lần nữa để xác nhận xóa trang'
+                                    : 'Click again to confirm deleting page'
+                                  : t('overview.deletePage')
+                              }
+                              className={`rounded transition-colors ${
+                                confirming
+                                  ? 'bg-red-600 px-1.5 py-0.5 text-[10px] font-semibold text-white hover:bg-red-700'
+                                  : 'p-1 text-zinc-400 hover:text-red-500'
+                              }`}
+                            >
+                              {confirming ? (
+                                <span>{lang === 'vi' ? 'Xóa?' : 'Delete?'}</span>
+                              ) : (
+                                <Trash size={12} />
+                              )}
+                            </button>
+                          );
+                        })()}
                       </div>
                     </div>
                   </div>

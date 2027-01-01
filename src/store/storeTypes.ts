@@ -64,6 +64,7 @@ export interface AppState {
   penPresets: PenPreset[];
   ruler: RulerState;
   eraserMode: EraserMode;
+  eraserSize: number;
   palmRejection: boolean;
   pressureEnabled: boolean;
   scratchOutEnabled: boolean;
@@ -123,9 +124,10 @@ export interface AppState {
   applyPenPreset: (id: string) => void;
   saveCurrentAsPreset: (name?: string) => void;
   deletePenPreset: (id: string) => void;
-  toggleRuler: () => void;
+  toggleRuler: (anchor?: { pageId?: string; x: number; y: number }) => void;
   updateRuler: (patch: Partial<RulerState>) => void;
   setEraserMode: (mode: EraserMode) => void;
+  setEraserSize: (size: number) => void;
   togglePalmRejection: () => void;
   togglePressureEnabled: () => void;
   toggleScratchOut: () => void;
@@ -310,7 +312,13 @@ export interface AppState {
   ) => void;
   deleteTextBlock: (pageId: string, blockId: string) => void;
 
-  addImageFromFile: (pageId: string, file: File, x?: number, y?: number) => Promise<void>;
+  addImageFromFile: (
+    pageId: string,
+    file: File,
+    x?: number,
+    y?: number,
+    options?: { centerAt?: boolean }
+  ) => Promise<void>;
   copySnipBlock: (
     blockDraft: Omit<ImageBlock, 'id' | 'x' | 'y'>,
     x: number,

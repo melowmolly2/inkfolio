@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   Command,
@@ -8,6 +8,7 @@ import {
 } from '@phosphor-icons/react';
 import { useT } from '../i18n';
 import { useAppStore } from '../store/useAppStore';
+import { findViewportCenterPageAnchor } from './canvas/crossPageDrop';
 
 interface SearchResult {
   notebookId: string;
@@ -55,6 +56,7 @@ function SearchModalContent() {
     query: '',
     hits: [],
   });
+  const listboxRef = useRef<HTMLDivElement>(null);
 
   const isCommandMode = query.trimStart().startsWith('>');
   const commandQuery = isCommandMode ? query.trimStart().slice(1).trim().toLowerCase() : '';
@@ -164,7 +166,15 @@ function SearchModalContent() {
         labelEn: 'Toggle Ruler',
         shortcut: 'R',
         keywords: ['ruler', 'thuoc ke'],
-        run: () => st.toggleRuler(),
+        run: () => {
+          const cur = useAppStore.getState();
+          if (!cur.ruler.visible && cur.activePageId) {
+            const anchor = findViewportCenterPageAnchor(cur.activePageId, cur.zoom);
+            cur.toggleRuler(anchor ?? undefined);
+          } else {
+            cur.toggleRuler();
+          }
+        },
       },
       {
         id: 'open-help',
@@ -375,6 +385,11 @@ function SearchModalContent() {
   const safeSelectedIdx =
     activeListLength === 0 ? 0 : Math.min(selectedIdx, activeListLength - 1);
 
+  useEffect(() => {
+    const selectedEl = listboxRef.current?.querySelector('[aria-selected="true"]');
+    selectedEl?.scrollIntoView({ block: 'nearest' });
+  }, [safeSelectedIdx, isCommandMode]);
+
   const openResult = (r: SearchResult) => {
     selectNotebook(r.notebookId, r.pageId);
     setSearchOpen(false);
@@ -476,6 +491,7 @@ function SearchModalContent() {
         </div>
 
         <div
+          ref={listboxRef}
           role="listbox"
           className="max-h-96 overflow-y-auto inkfolio-scroll p-2 space-y-1"
         >

@@ -1,19 +1,30 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowCounterClockwise,
   ArrowsOutCardinal,
   ArrowsOutSimple,
   Check,
+  Graph,
   Lock,
   LockOpen,
   PencilSimple,
   Trash,
 } from '@phosphor-icons/react';
 import { renderMarkdownWithMath } from '../engine/markdownMath';
-import { hasMermaidCodeBlock, renderMermaidBlocksInContainer } from '../engine/mermaidRender';
+import {
+  hasMermaidCodeBlock,
+  renderMermaidBlocksInContainer,
+  resolveMermaidOptions,
+} from '../engine/mermaidRender';
 import { adaptInkColor } from '../engine/smartColor';
 import { useT } from '../i18n';
 import { useAppStore } from '../store/useAppStore';
-import type { TextBlock } from '../types/note';
+import type {
+  MermaidCurveOption,
+  MermaidOptions,
+  MermaidThemeOption,
+  TextBlock,
+} from '../types/note';
 import {
   findCrossPageDropTarget,
   setCrossPageDropHighlight,
@@ -71,10 +82,12 @@ export function TextBlockItem({
   const { t, lang } = useT();
   const { updateTextBlock, moveTextBlockToPage, deleteTextBlock, snapshotHistory } = useAppStore();
   const [draft, setDraft] = useState<string | null>(null);
+  const [mermaidMenuOpen, setMermaidMenuOpen] = useState(false);
   const currentDraft = isEditing ? (draft ?? block.content) : block.content;
   const boxRef = useRef<HTMLDivElement>(null);
   const previewRef = useRef<HTMLDivElement>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
+  const mermaidMenuRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<LiveMarkdownEditorHandle>(null);
   const wasEditingRef = useRef(isEditing);
   const draftRef = useRef(block.content);
@@ -114,16 +127,55 @@ export function TextBlockItem({
   useEffect(() => () => cleanupPointerRef.current?.(), []);
 
   const renderedHtml = useMemo(() => renderMarkdownWithMath(block.content), [block.content]);
+  const hasMermaid = useMemo(() => hasMermaidCodeBlock(renderedHtml), [renderedHtml]);
+  const resolvedMermaid = useMemo(
+    () => resolveMermaidOptions(block.mermaidOptions),
+    [block.mermaidOptions]
+  );
+
   useEffect(() => {
-    if (isEditing || !hasMermaidCodeBlock(renderedHtml)) return;
+    if (!mermaidMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (mermaidMenuRef.current?.contains(e.target as Node)) return;
+      setMermaidMenuOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      setMermaidMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [mermaidMenuOpen]);
+
+  useEffect(() => {
+    if (isEditing || !hasMermaid) return;
     const el = previewRef.current;
     if (!el) return;
     let cancelled = false;
-    void renderMermaidBlocksInContainer(el, darkMode, () => cancelled);
+    void renderMermaidBlocksInContainer(el, darkMode, () => cancelled, block.mermaidOptions);
     return () => {
       cancelled = true;
     };
-  }, [isEditing, renderedHtml, darkMode]);
+  }, [isEditing, renderedHtml, hasMermaid, darkMode, block.mermaidOptions]);
+
+  const updateMermaidOpt = (patch: Partial<MermaidOptions>) => {
+    updateTextBlock(
+      pageId,
+      block.id,
+      { mermaidOptions: { ...(block.mermaidOptions ?? {}), ...patch } },
+      true
+    );
+  };
+
+  const resetMermaidOpts = () => {
+    updateTextBlock(pageId, block.id, { mermaidOptions: undefined }, true);
+  };
   const fontSizeOptions = useMemo(() => {
     if (FONT_SIZE_PRESETS.includes(block.fontSize)) return FONT_SIZE_PRESETS;
     return [...FONT_SIZE_PRESETS, block.fontSize].sort((a, b) => a - b);
@@ -399,7 +451,7 @@ export function TextBlockItem({
         className={`absolute z-30 flex items-center gap-1 rounded-lg border border-zinc-200 bg-white/95 px-1.5 py-1 text-[11px] shadow-sm backdrop-blur-sm dark:border-zinc-700 dark:bg-zinc-800/95 bottom-full mb-1.5 data-[placement=below]:top-full data-[placement=below]:bottom-auto data-[placement=below]:mt-1.5 data-[placement=below]:mb-0 ${
           isEditing ? 'w-max max-w-[440px] flex-wrap' : 'whitespace-nowrap'
         } ${alignToolbarRight ? 'right-0' : 'left-0'} ${
-          isEditing ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+          isEditing || mermaidMenuOpen ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
         } transition-opacity`}
       >
         <button
@@ -616,6 +668,225 @@ export function TextBlockItem({
           </>
         )}
 
+        {hasMermaid && (
+          <div ref={mermaidMenuRef} className="relative">
+            <button
+              type="button"
+              data-testid="text-mermaid-style-btn"
+              onMouseDown={keepTextareaFocus}
+              onClick={() => setMermaidMenuOpen((v) => !v)}
+              title={lang === 'vi' ? 'Tùy chỉnh sơ đồ Mermaid' : 'Customize Mermaid diagram'}
+              className={`flex items-center gap-0.5 rounded px-1 py-0.5 transition-colors ${
+                mermaidMenuOpen || block.mermaidOptions
+                  ? 'bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400'
+                  : 'text-zinc-500 hover:bg-zinc-100 hover:text-blue-600 dark:text-zinc-300 dark:hover:bg-zinc-700'
+              }`}
+            >
+              <Graph size={13} />
+            </button>
+
+            {mermaidMenuOpen && (
+              <div
+                data-testid="text-mermaid-style-popover"
+                onPointerDown={(e) => e.stopPropagation()}
+                className={`absolute top-full mt-1.5 z-50 w-64 rounded-xl border border-zinc-200 bg-white/95 p-2.5 text-[11px] text-zinc-700 shadow-xl backdrop-blur-md dark:border-zinc-700 dark:bg-zinc-900/95 dark:text-zinc-200 space-y-2.5 ${
+                  alignToolbarRight ? 'right-0' : 'left-0'
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-zinc-800 dark:text-zinc-100">
+                    {lang === 'vi' ? 'Tùy chỉnh Mermaid' : 'Mermaid Style'}
+                  </span>
+                  {block.mermaidOptions && (
+                    <button
+                      type="button"
+                      onMouseDown={keepTextareaFocus}
+                      onClick={resetMermaidOpts}
+                      title={lang === 'vi' ? 'Đặt lại mặc định' : 'Reset to defaults'}
+                      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+                    >
+                      <ArrowCounterClockwise size={11} />
+                      <span>{lang === 'vi' ? 'Mặc định' : 'Reset'}</span>
+                    </button>
+                  )}
+                </div>
+
+                {/* Font size */}
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[10px] text-zinc-500 dark:text-zinc-400">
+                    <span>{lang === 'vi' ? 'Cỡ chữ sơ đồ' : 'Font size'}</span>
+                    <span className="font-medium tabular-nums text-zinc-700 dark:text-zinc-200">
+                      {resolvedMermaid.fontSize}px
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={11}
+                    max={24}
+                    step={1}
+                    value={resolvedMermaid.fontSize}
+                    onChange={(e) => updateMermaidOpt({ fontSize: Number(e.target.value) })}
+                    className="w-full accent-blue-600 h-1.5 cursor-pointer"
+                  />
+                </div>
+
+                {/* Box padding */}
+                <div className="space-y-1">
+                  <span className="block text-[10px] text-zinc-500 dark:text-zinc-400">
+                    {lang === 'vi' ? 'Độ thoáng hộp' : 'Box padding'}
+                  </span>
+                  <div className="grid grid-cols-3 gap-1">
+                    {(
+                      [
+                        { v: 12, vi: 'Gọn', en: 'Compact' },
+                        { v: 18, vi: 'Vừa', en: 'Medium' },
+                        { v: 26, vi: 'Thoáng', en: 'Spacious' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.v}
+                        type="button"
+                        onMouseDown={keepTextareaFocus}
+                        onClick={() => updateMermaidOpt({ padding: opt.v })}
+                        className={`rounded-md py-1 text-[10px] font-medium transition-colors ${
+                          resolvedMermaid.padding === opt.v
+                            ? 'bg-blue-600 text-white'
+                            : 'bg-zinc-100 text-zinc-600 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700'
+                        }`}
+                      >
+                        {lang === 'vi' ? opt.vi : opt.en}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Scale */}
+                <div className="space-y-1">
+                  <span className="block text-[10px] text-zinc-500 dark:text-zinc-400">
+                    {lang === 'vi' ? 'Tỷ lệ hiển thị' : 'Scale'}
+                  </span>
+                  <div className="grid grid-cols-4 gap-1">
+                    {([0.75, 1, 1.25, 1.5] as const).map((sc) => (
+                      <button
+                        key={sc}
+                        type="button"
+                        onMouseDown={keepTextareaFocus}
+                        onClick={() => updateMermaidOpt({ scale: sc })}
+                        className={`rounded-md py-1 text-[10px] font-medium tabular-nums transition-colors ${
+                          Math.abs(resolvedMermaid.scale - sc) < 0.01
+                            ? 'bg-blue-600 text-white'
+                            : 'bg-zinc-100 text-zinc-600 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700'
+                        }`}
+                      >
+                        {Math.round(sc * 100)}%
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Wrapping width */}
+                <div className="space-y-1">
+                  <span className="block text-[10px] text-zinc-500 dark:text-zinc-400">
+                    {lang === 'vi' ? 'Độ rộng ngắt dòng' : 'Wrap width'}
+                  </span>
+                  <div className="grid grid-cols-3 gap-1">
+                    {(
+                      [
+                        { v: 200, label: '200px' },
+                        { v: 260, label: '260px' },
+                        { v: 360, label: '360px' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.v}
+                        type="button"
+                        onMouseDown={keepTextareaFocus}
+                        onClick={() => updateMermaidOpt({ wrappingWidth: opt.v })}
+                        className={`rounded-md py-1 text-[10px] font-medium tabular-nums transition-colors ${
+                          resolvedMermaid.wrappingWidth === opt.v
+                            ? 'bg-blue-600 text-white'
+                            : 'bg-zinc-100 text-zinc-600 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Edge curve */}
+                <div className="space-y-1">
+                  <span className="block text-[10px] text-zinc-500 dark:text-zinc-400">
+                    {lang === 'vi' ? 'Kiểu đường nối' : 'Edge style'}
+                  </span>
+                  <div className="grid grid-cols-3 gap-1">
+                    {(
+                      [
+                        { v: 'basis', vi: 'Cong', en: 'Curved' },
+                        { v: 'linear', vi: 'Thẳng', en: 'Straight' },
+                        { v: 'stepAfter', vi: 'Vuông', en: 'Step' },
+                      ] as const satisfies ReadonlyArray<{
+                        v: MermaidCurveOption;
+                        vi: string;
+                        en: string;
+                      }>
+                    ).map((opt) => (
+                      <button
+                        key={opt.v}
+                        type="button"
+                        onMouseDown={keepTextareaFocus}
+                        onClick={() => updateMermaidOpt({ curve: opt.v })}
+                        className={`rounded-md py-1 text-[10px] font-medium transition-colors ${
+                          resolvedMermaid.curve === opt.v
+                            ? 'bg-blue-600 text-white'
+                            : 'bg-zinc-100 text-zinc-600 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700'
+                        }`}
+                      >
+                        {lang === 'vi' ? opt.vi : opt.en}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Theme */}
+                <div className="space-y-1">
+                  <span className="block text-[10px] text-zinc-500 dark:text-zinc-400">
+                    {lang === 'vi' ? 'Giao diện sơ đồ' : 'Diagram theme'}
+                  </span>
+                  <div className="grid grid-cols-5 gap-1">
+                    {(
+                      [
+                        { v: 'auto', label: 'Auto' },
+                        { v: 'dark', label: 'Dark' },
+                        { v: 'default', label: 'Light' },
+                        { v: 'forest', label: 'Forest' },
+                        { v: 'neutral', label: 'Mono' },
+                      ] as const satisfies ReadonlyArray<{
+                        v: MermaidThemeOption;
+                        label: string;
+                      }>
+                    ).map((opt) => (
+                      <button
+                        key={opt.v}
+                        type="button"
+                        onMouseDown={keepTextareaFocus}
+                        onClick={() => updateMermaidOpt({ theme: opt.v })}
+                        className={`rounded-md py-1 text-[10px] font-medium transition-colors ${
+                          resolvedMermaid.theme === opt.v
+                            ? 'bg-blue-600 text-white'
+                            : 'bg-zinc-100 text-zinc-600 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
         <button
           type="button"
           disabled={Boolean(block.locked)}
@@ -686,17 +957,19 @@ export function TextBlockItem({
       )}
 
       {/* Resize corner handle */}
-      <div
-        onMouseDown={keepTextareaFocus}
-        onPointerDown={(e) => {
-          e.preventDefault();
-          handleResizePointerDown(e);
-        }}
-        title={t('text.resize')}
-        className="absolute bottom-0 right-0 h-3.5 w-3.5 cursor-nwse-resize opacity-0 group-hover:opacity-100 flex items-end justify-end p-0.5"
-      >
-        <span className="h-2 w-2 rounded-br border-r-2 border-b-2 border-blue-500" />
-      </div>
+      {!block.locked && (
+        <div
+          onMouseDown={keepTextareaFocus}
+          onPointerDown={(e) => {
+            e.preventDefault();
+            handleResizePointerDown(e);
+          }}
+          title={t('text.resize')}
+          className="absolute bottom-0 right-0 h-3.5 w-3.5 cursor-nwse-resize opacity-0 group-hover:opacity-100 flex items-end justify-end p-0.5"
+        >
+          <span className="h-2 w-2 rounded-br border-r-2 border-b-2 border-blue-500" />
+        </div>
+      )}
     </div>
   );
 }

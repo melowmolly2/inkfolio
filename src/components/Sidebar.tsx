@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowsOutCardinal,
   BookOpen,
@@ -11,6 +11,7 @@ import {
   MagnifyingGlass,
   PencilSimple,
   Plus,
+  SortAscending,
   Star,
   Trash,
   UploadSimple,
@@ -113,13 +114,47 @@ export function Sidebar() {
   const [movingFolderId, setMovingFolderId] = useState<string | null>(null);
   const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>({});
   const [foldersSectionCollapsed, setFoldersSectionCollapsed] = useState(false);
+  const [tagsSectionCollapsed, setTagsSectionCollapsed] = useState(false);
   const [folderSearchQuery, setFolderSearchQuery] = useState('');
+  const [notebookSearchQuery, setNotebookSearchQuery] = useState('');
+  const [notebookSort, setNotebookSort] = useState<'updated' | 'title' | 'pages'>(() => {
+    try {
+      const saved =
+        typeof localStorage !== 'undefined'
+          ? localStorage.getItem('inkfolio-notebook-sort')
+          : null;
+      if (saved === 'title' || saved === 'pages' || saved === 'updated') return saved;
+    } catch {
+      // Ignore storage restrictions
+    }
+    return 'updated';
+  });
+  const [confirmDeleteFolderId, setConfirmDeleteFolderId] = useState<string | null>(null);
   const [draggingItem, setDraggingItem] = useState<
     { type: 'folder'; id: string } | { type: 'notebook'; id: string } | null
   >(null);
   const [dropTargetFolderId, setDropTargetFolderId] = useState<string | null | undefined>(
     undefined
   );
+
+  useEffect(() => {
+    if (!confirmDeleteFolderId) return;
+    const timer = window.setTimeout(() => setConfirmDeleteFolderId(null), 3500);
+    return () => window.clearTimeout(timer);
+  }, [confirmDeleteFolderId]);
+
+  const cycleNotebookSort = () => {
+    const order: Array<'updated' | 'title' | 'pages'> = ['updated', 'title', 'pages'];
+    const next = order[(order.indexOf(notebookSort) + 1) % order.length];
+    setNotebookSort(next);
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem('inkfolio-notebook-sort', next);
+      }
+    } catch {
+      // Ignore storage restrictions
+    }
+  };
 
   const pdfInputRef = useRef<HTMLInputElement>(null);
   const jsonInputRef = useRef<HTMLInputElement>(null);
@@ -182,14 +217,32 @@ export function Sidebar() {
 
   const allTags = Array.from(new Set(notebooks.flatMap((n) => n.tags))).sort();
 
-  const filteredNotebooks = notebooks.filter((nb) => {
-    if (filterMode === 'starred' && !nb.starred) return false;
-    if (activeFolderDescendants) {
-      if (!nb.folderId || !activeFolderDescendants.has(nb.folderId)) return false;
-    }
-    if (tagFilter && !nb.tags.includes(tagFilter)) return false;
-    return true;
-  });
+  const nbQuery = notebookSearchQuery.trim().toLowerCase();
+  const filteredNotebooks = notebooks
+    .filter((nb) => {
+      if (filterMode === 'starred' && !nb.starred) return false;
+      if (activeFolderDescendants) {
+        if (!nb.folderId || !activeFolderDescendants.has(nb.folderId)) return false;
+      }
+      if (tagFilter && !nb.tags.includes(tagFilter)) return false;
+      if (nbQuery) {
+        const tagQuery = nbQuery.startsWith('#') ? nbQuery.slice(1) : nbQuery;
+        const titleMatch = nb.title.toLowerCase().includes(nbQuery);
+        const tagMatch =
+          tagQuery.length > 0 && nb.tags.some((tg) => tg.toLowerCase().includes(tagQuery));
+        if (!titleMatch && !tagMatch) return false;
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      if (notebookSort === 'title') {
+        return a.title.localeCompare(b.title, getLocaleCode(lang), { sensitivity: 'base' });
+      }
+      if (notebookSort === 'pages') {
+        return b.pages.length - a.pages.length || b.updatedAt - a.updatedAt;
+      }
+      return b.updatedAt - a.updatedAt;
+    });
 
   const handleCreateFolder = () => {
     if (folderDraft.trim() && creatingFolderParentId !== undefined) {
@@ -613,15 +666,39 @@ export function Sidebar() {
                           onClick={(e) => {
                             e.stopPropagation();
                             setMovingFolderId(null);
+                            const needsConfirm = count > 0 || hasChildren;
+                            if (needsConfirm && confirmDeleteFolderId !== folder.id) {
+                              setConfirmDeleteFolderId(folder.id);
+                              return;
+                            }
+                            setConfirmDeleteFolderId(null);
                             if (filterMode === folder.id) {
                               setFilterMode(folder.parentId ?? 'all');
                             }
                             deleteFolder(folder.id);
                           }}
-                          title={t('sidebar.deleteFolder')}
-                          className={`${isSelected ? 'inline-flex' : 'hidden group-hover:inline-flex'} rounded p-0.5 text-zinc-400 hover:text-red-500`}
+                          title={
+                            confirmDeleteFolderId === folder.id
+                              ? lang === 'vi'
+                                ? 'Bấm lần nữa để xác nhận xóa thư mục'
+                                : 'Click again to confirm deleting folder'
+                              : t('sidebar.deleteFolder')
+                          }
+                          className={`${
+                            isSelected || confirmDeleteFolderId === folder.id
+                              ? 'inline-flex'
+                              : 'hidden group-hover:inline-flex'
+                          } items-center rounded transition-colors ${
+                            confirmDeleteFolderId === folder.id
+                              ? 'bg-red-600 px-1.5 py-0.5 text-[10px] font-semibold text-white hover:bg-red-700'
+                              : 'p-0.5 text-zinc-400 hover:text-red-500'
+                          }`}
                         >
-                          <Trash size={12} />
+                          {confirmDeleteFolderId === folder.id ? (
+                            <span>{lang === 'vi' ? 'Xóa?' : 'Delete?'}</span>
+                          ) : (
+                            <Trash size={12} />
+                          )}
                         </button>
                       </div>
                     </>
@@ -633,28 +710,24 @@ export function Sidebar() {
                     style={{ paddingLeft: `${indentPx + 14}px` }}
                     className="pr-2 pb-1 flex items-center gap-1"
                   >
-                    <select
-                      autoFocus
-                      value={folder.parentId ?? ''}
-                      onChange={(e) => {
-                        const targetParent = e.target.value || null;
+                    <FolderPickerPopover
+                      value={folder.parentId ?? null}
+                      options={validMoveTargets}
+                      uncategorizedLabel={t('sidebar.moveToRoot')}
+                      initialOpen
+                      testId="sidebar-folder-move-picker"
+                      buttonClassName="inline-flex w-full items-center justify-between gap-1 rounded-md border border-blue-500 bg-white px-2 py-1 text-[11px] text-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
+                      onOpenChange={(isOpen) => {
+                        if (!isOpen) setMovingFolderId(null);
+                      }}
+                      onChange={(targetParent) => {
                         moveFolder(folder.id, targetParent);
                         if (targetParent) {
                           setCollapsedFolders((prev) => ({ ...prev, [targetParent]: false }));
                         }
                         setMovingFolderId(null);
                       }}
-                      onBlur={() => setMovingFolderId(null)}
-                      aria-label={`${t('sidebar.moveFolder')} ${folder.name}`}
-                      className="w-full rounded-md border border-blue-500 bg-white px-2 py-1 text-[11px] text-zinc-700 outline-none dark:bg-zinc-800 dark:text-zinc-200"
-                    >
-                      <option value="">{t('sidebar.moveToRoot')}</option>
-                      {validMoveTargets.map((opt) => (
-                        <option key={opt.folder.id} value={opt.folder.id}>
-                          {`↳ ${'— '.repeat(opt.depth)}${opt.folder.name}`}
-                        </option>
-                      ))}
-                    </select>
+                    />
                   </div>
                 )}
 
@@ -689,25 +762,35 @@ export function Sidebar() {
         {/* Tags */}
         {allTags.length > 0 && (
           <div className="space-y-1.5">
-            <span className="px-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-              {t('sidebar.tags')}
-            </span>
-            <div className="flex flex-wrap gap-1 px-1">
-              {allTags.map((tag) => (
-                <button
-                  key={tag}
-                  type="button"
-                  onClick={() => setTagFilter(tagFilter === tag ? null : tag)}
-                  className={`rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors ${
-                    tagFilter === tag
-                      ? 'bg-blue-600 text-white'
-                      : 'bg-zinc-200/80 text-zinc-600 hover:bg-zinc-300/80 dark:bg-zinc-800 dark:text-zinc-300'
-                  }`}
-                >
-                  #{tag}
-                </button>
-              ))}
-            </div>
+            <button
+              type="button"
+              onClick={() => setTagsSectionCollapsed((v) => !v)}
+              data-testid="sidebar-tags-toggle"
+              className="flex items-center gap-1 px-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+            >
+              {tagsSectionCollapsed ? <CaretRight size={11} /> : <CaretDown size={11} />}
+              <span>
+                {t('sidebar.tags')} ({allTags.length})
+              </span>
+            </button>
+            {!tagsSectionCollapsed && (
+              <div className="max-h-24 overflow-y-auto inkfolio-scroll flex flex-wrap gap-1 px-1 py-0.5">
+                {allTags.map((tag) => (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() => setTagFilter(tagFilter === tag ? null : tag)}
+                    className={`rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                      tagFilter === tag
+                        ? 'bg-blue-600 text-white'
+                        : 'bg-zinc-200/80 text-zinc-600 hover:bg-zinc-300/80 dark:bg-zinc-800 dark:text-zinc-300'
+                    }`}
+                  >
+                    #{tag}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
@@ -732,9 +815,59 @@ export function Sidebar() {
         })()}
 
         <div className="space-y-1.5">
-          <span className="px-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-            {t('sidebar.notebooksCount', { count: filteredNotebooks.length })}
-          </span>
+          <div className="flex items-center justify-between px-1">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+              {t('sidebar.notebooksCount', { count: filteredNotebooks.length })}
+            </span>
+            {notebooks.length > 1 && (
+              <button
+                type="button"
+                onClick={cycleNotebookSort}
+                data-testid="sidebar-notebook-sort"
+                title={
+                  lang === 'vi'
+                    ? 'Đổi thứ tự sắp xếp sổ tay'
+                    : 'Change notebook sort order'
+                }
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-zinc-500 hover:bg-zinc-200/70 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-200 transition-colors"
+              >
+                <SortAscending size={11} />
+                <span>
+                  {notebookSort === 'updated'
+                    ? lang === 'vi'
+                      ? 'Mới sửa'
+                      : 'Recent'
+                    : notebookSort === 'title'
+                      ? 'A–Z'
+                      : lang === 'vi'
+                        ? 'Trang'
+                        : 'Pages'}
+                </span>
+              </button>
+            )}
+          </div>
+
+          {(notebooks.length >= 4 || notebookSearchQuery.length > 0) && (
+            <div className="flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2 py-1 dark:border-zinc-700 dark:bg-zinc-800/80">
+              <MagnifyingGlass size={12} className="shrink-0 text-zinc-400" />
+              <input
+                value={notebookSearchQuery}
+                onChange={(e) => setNotebookSearchQuery(e.target.value)}
+                placeholder={lang === 'vi' ? 'Lọc nhanh sổ tay...' : 'Filter notebooks...'}
+                data-testid="sidebar-notebook-filter"
+                className="w-full bg-transparent text-[11px] text-zinc-800 outline-none placeholder:text-zinc-400 dark:text-zinc-100"
+              />
+              {notebookSearchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setNotebookSearchQuery('')}
+                  className="text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200"
+                >
+                  <X size={11} />
+                </button>
+              )}
+            </div>
+          )}
 
           {filteredNotebooks.length === 0 ? (
             <div className="rounded-xl border border-dashed border-zinc-300 p-4 text-center text-xs text-zinc-500 dark:border-zinc-700">

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
+import { useAppStore } from '../../store/useAppStore';
 import type { EraserMode, Stroke } from '../../types/note';
 
 export interface ErasingGhostState {
@@ -59,7 +60,8 @@ export function useEraserSession({
     const pts = pendingErasePtsRef.current;
     if (pts.length === 0) return;
     pendingErasePtsRef.current = [];
-    const radius = eraserMode === 'partial' ? 10 : 14;
+    const baseSize = useAppStore.getState().eraserSize;
+    const radius = Math.max(4, Math.min(40, baseSize));
     const erased = eraseStrokesAtPoints(
       pageId,
       pts,
