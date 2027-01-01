@@ -30,8 +30,7 @@ export function FolderPickerPopover({
   buttonClassName,
   testId = 'notebook-folder-picker-btn',
 }: FolderPickerPopoverProps) {
-  const { lang } = useT();
-  const isVi = lang === 'vi';
+  const { t } = useT();
   const [open, setOpenState] = useState(false);
   const [query, setQuery] = useState('');
   const [highlightIdx, setHighlightIdx] = useState(0);
@@ -237,7 +236,7 @@ export function FolderPickerPopover({
                   setOpen(false);
                 }
               }}
-              placeholder={isVi ? 'Tìm thư mục...' : 'Search folders...'}
+              placeholder={t('folder.searchPlaceholder')}
               className="w-full bg-transparent text-xs text-zinc-900 outline-none placeholder:text-zinc-400 dark:text-zinc-100"
             />
           </div>
@@ -245,7 +244,7 @@ export function FolderPickerPopover({
           <div className="max-h-56 overflow-y-auto p-1 inkfolio-scroll">
             {filteredItems.length === 0 ? (
               <div className="py-4 text-center text-[11px] text-zinc-400">
-                {isVi ? 'Không tìm thấy thư mục.' : 'No matching folders.'}
+                {t('sidebar.noMatchingFolders')}
               </div>
             ) : (
               filteredItems.map((item, idx) => {

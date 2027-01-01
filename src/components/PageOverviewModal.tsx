@@ -194,7 +194,7 @@ export function PageOverviewModal() {
 }
 
 function PageOverviewModalContent() {
-  const { t, lang } = useT();
+  const { t } = useT();
   const {
     setPageOverviewOpen,
     notebooks,
@@ -512,9 +512,7 @@ function PageOverviewModalContent() {
                               }}
                               title={
                                 confirming
-                                  ? lang === 'vi'
-                                    ? 'Bấm lần nữa để xác nhận xóa trang'
-                                    : 'Click again to confirm deleting page'
+                                  ? t('page.confirmDelete')
                                   : t('overview.deletePage')
                               }
                               className={`rounded transition-colors ${
@@ -524,7 +522,7 @@ function PageOverviewModalContent() {
                               }`}
                             >
                               {confirming ? (
-                                <span>{lang === 'vi' ? 'Xóa?' : 'Delete?'}</span>
+                                <span>{t('sidebar.deleteConfirmShort')}</span>
                               ) : (
                                 <Trash size={12} />
                               )}

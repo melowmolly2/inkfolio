@@ -1,3 +1,4 @@
+import { translate, type Language } from '../i18n/translations';
 import type { Notebook, Page, TapeBlock } from '../types/note';
 
 export type ReviewRating = 'again' | 'hard' | 'good' | 'easy';
@@ -179,24 +180,24 @@ export function formatIntervalLabel(
   progress: RecallCardProgress | null | undefined,
   rating: ReviewRating,
   now = Date.now(),
-  lang: 'vi' | 'en' = 'en'
+  lang: Language = 'en'
 ): string {
   const next = computeNextRecallProgress(progress?.cardKey ?? '', progress, rating, now);
   const diffMs = Math.max(0, next.dueAt - now);
   if (diffMs < 60 * MINUTE_MS) {
     const mins = Math.max(1, Math.round(diffMs / MINUTE_MS));
-    return lang === 'vi' ? `${mins} phút` : `${mins}m`;
+    return translate(lang, 'recall.intervalMin', { n: mins });
   }
   if (diffMs < DAY_MS) {
     const hours = Math.max(1, Math.round(diffMs / (60 * MINUTE_MS)));
-    return lang === 'vi' ? `${hours} giờ` : `${hours}h`;
+    return translate(lang, 'recall.intervalHour', { n: hours });
   }
   const days = Math.max(1, Math.round(diffMs / DAY_MS));
   if (days >= 30) {
     const months = Number((days / 30).toFixed(1));
-    return lang === 'vi' ? `${months} tháng` : `${months}mo`;
+    return translate(lang, 'recall.intervalMonth', { n: months });
   }
-  return lang === 'vi' ? `${days} ngày` : `${days}d`;
+  return translate(lang, 'recall.intervalDay', { n: days });
 }
 
 export function recordCardReview(

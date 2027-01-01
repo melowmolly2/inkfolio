@@ -38,8 +38,7 @@ export function SelectionOverlay({
   duplicateSelection,
   deleteSelection,
 }: SelectionOverlayProps) {
-  const { t, lang } = useT();
-  const isVi = lang === 'vi';
+  const { t } = useT();
 
   const boxLeft = selection.bbox.minX * zoom;
   const boxTop = selection.bbox.minY * zoom;
@@ -128,15 +127,11 @@ export function SelectionOverlay({
                 data-testid="lasso-quick-convert-btn"
                 disabled={quickConvertBusy}
                 onClick={onQuickConvertToText}
-                title={
-                  isVi
-                    ? 'Chuyển nhanh nét viết tay thành Text / Công thức'
-                    : 'Quick convert handwriting to Text / Math'
-                }
+                title={t('ocr.quickConvertTitle')}
                 className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-semibold text-violet-600 hover:bg-violet-50 disabled:opacity-50 dark:text-violet-400 dark:hover:bg-violet-950/60"
               >
                 <TextT size={12} />
-                {quickConvertBusy ? '…' : isVi ? '→ Chữ' : '→ Text'}
+                {quickConvertBusy ? '…' : t('ocr.quickConvertBtn')}
               </button>
             )}
           </>

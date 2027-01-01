@@ -36,8 +36,7 @@ export function SearchModal() {
 }
 
 function SearchModalContent() {
-  const { t, lang } = useT();
-  const isVi = lang === 'vi';
+  const { t } = useT();
   const {
     setSearchOpen,
     searchInitialQuery,
@@ -190,13 +189,31 @@ function SearchModalContent() {
   const filteredCommands = useMemo(() => {
     if (!isCommandMode) return [];
     if (!commandQuery) return commands;
+    const cmdKeyMap: Record<string, Parameters<typeof t>[0]> = {
+      'new-notebook': 'cmd.newNotebook',
+      'add-page': 'cmd.addPage',
+      'toggle-zen': 'cmd.toggleZen',
+      'toggle-dark': 'cmd.toggleDark',
+      'toggle-sidebar': 'cmd.toggleSidebar',
+      'toggle-outline': 'cmd.toggleOutline',
+      'page-overview': 'cmd.pageOverview',
+      'active-recall': 'cmd.activeRecall',
+      'toggle-pomodoro': 'cmd.togglePomodoro',
+      'open-ocr': 'cmd.openOcr',
+      'open-export': 'cmd.openExport',
+      'open-sync': 'cmd.openSync',
+      'open-trash': 'cmd.openTrash',
+      'toggle-ruler': 'cmd.toggleRuler',
+      'open-help': 'cmd.openHelp',
+    };
     return commands.filter(
       (c) =>
+        (cmdKeyMap[c.id] ? t(cmdKeyMap[c.id]).toLowerCase().includes(commandQuery) : false) ||
         c.labelVi.toLowerCase().includes(commandQuery) ||
         c.labelEn.toLowerCase().includes(commandQuery) ||
         c.keywords.some((k) => k.includes(commandQuery))
     );
-  }, [commands, isCommandMode, commandQuery]);
+  }, [commands, isCommandMode, commandQuery, t]);
 
   const syncResults = useMemo<SearchResult[]>(() => {
     if (isCommandMode) return [];
@@ -409,7 +426,7 @@ function SearchModalContent() {
       onClick={() => setSearchOpen(false)}
       role="dialog"
       aria-modal="true"
-      aria-label={isCommandMode ? (isVi ? 'Bảng lệnh' : 'Command Palette') : t('search.placeholder')}
+      aria-label={isCommandMode ? t('cmd.palette') : t('search.placeholder')}
       className="fixed inset-0 z-50 flex items-start justify-center bg-black/40 pt-20 px-4 backdrop-blur-xs"
     >
       <div
@@ -451,12 +468,8 @@ function SearchModalContent() {
             }}
             placeholder={
               isCommandMode
-                ? isVi
-                  ? 'Gõ tên lệnh để chạy nhanh...'
-                  : 'Type a command to run...'
-                : isVi
-                  ? `${t('search.placeholder')} (gõ > để mở Bảng lệnh)`
-                  : `${t('search.placeholder')} (type > for commands)`
+                ? t('cmd.placeholder')
+                : t('cmd.searchHint', { placeholder: t('search.placeholder') })
             }
             className="w-full bg-transparent text-sm text-zinc-900 outline-none placeholder:text-zinc-400 dark:text-zinc-100"
           />
@@ -471,7 +484,7 @@ function SearchModalContent() {
               setQuery((prev) => (prev.trimStart().startsWith('>') ? prev.trimStart().slice(1).trimStart() : `> ${prev}`));
               setSelectedIdx(0);
             }}
-            title={isVi ? 'Chuyển sang Bảng lệnh (Ctrl+Shift+P)' : 'Toggle Command Palette (Ctrl+Shift+P)'}
+            title={t('cmd.toggleTitle')}
             className={`inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium transition-colors ${
               isCommandMode
                 ? 'bg-blue-600 text-white'
@@ -479,7 +492,7 @@ function SearchModalContent() {
             }`}
           >
             <Command size={12} />
-            {isVi ? 'Lệnh' : 'Commands'}
+            {t('cmd.button')}
           </button>
           <button
             type="button"
@@ -498,7 +511,7 @@ function SearchModalContent() {
           {isCommandMode ? (
             filteredCommands.length === 0 ? (
               <div className="py-10 text-center text-xs text-zinc-500">
-                {isVi ? 'Không tìm thấy lệnh phù hợp.' : 'No matching commands.'}
+                {t('cmd.noMatch')}
               </div>
             ) : (
               filteredCommands.map((cmd, idx) => (
@@ -517,7 +530,25 @@ function SearchModalContent() {
                 >
                   <span className="flex items-center gap-2 font-medium">
                     <Terminal size={13} className="shrink-0 opacity-75" />
-                    {isVi ? cmd.labelVi : cmd.labelEn}
+                    {t(
+                      ({
+                        'new-notebook': 'cmd.newNotebook',
+                        'add-page': 'cmd.addPage',
+                        'toggle-zen': 'cmd.toggleZen',
+                        'toggle-dark': 'cmd.toggleDark',
+                        'toggle-sidebar': 'cmd.toggleSidebar',
+                        'toggle-outline': 'cmd.toggleOutline',
+                        'page-overview': 'cmd.pageOverview',
+                        'active-recall': 'cmd.activeRecall',
+                        'toggle-pomodoro': 'cmd.togglePomodoro',
+                        'open-ocr': 'cmd.openOcr',
+                        'open-export': 'cmd.openExport',
+                        'open-sync': 'cmd.openSync',
+                        'open-trash': 'cmd.openTrash',
+                        'toggle-ruler': 'cmd.toggleRuler',
+                        'open-help': 'cmd.openHelp',
+                      }[cmd.id] ?? 'cmd.openHelp') as Parameters<typeof t>[0]
+                    )}
                   </span>
                   {cmd.shortcut && (
                     <kbd className="rounded-md border border-zinc-200 bg-zinc-100 px-1.5 py-0.5 font-mono text-[10px] text-zinc-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">

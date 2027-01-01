@@ -44,8 +44,7 @@ export function formatPomodoroTime(totalSeconds: number): string {
 }
 
 export function PomodoroTimer() {
-  const { lang } = useT();
-  const isVi = lang === 'vi';
+  const { t } = useT();
   const showToast = useAppStore((s) => s.showToast);
 
   const [mode, setMode] = useState<PomodoroMode>('focus');
@@ -65,17 +64,9 @@ export function PomodoroTimer() {
           playSoftChime();
           if (mode === 'focus') {
             setCompletedSessions((c) => c + 1);
-            showToast(
-              isVi
-                ? 'Hết phiên tập trung! Hãy nghỉ ngắn 5 phút.'
-                : 'Focus session complete! Time for a short break.'
-            );
+            showToast(t('pomodoro.focusDone'));
           } else {
-            showToast(
-              isVi
-                ? 'Hết giờ nghỉ! Sẵn sàng cho phiên học tiếp theo.'
-                : 'Break finished! Ready for the next focus session.'
-            );
+            showToast(t('pomodoro.breakDone'));
           }
           return 0;
         }
@@ -83,7 +74,7 @@ export function PomodoroTimer() {
       });
     }, 1000);
     return () => window.clearInterval(id);
-  }, [running, mode, isVi, showToast]);
+  }, [running, mode, t, showToast]);
 
   // Allow Command Palette to toggle Pomodoro via custom event
   useEffect(() => {
@@ -129,7 +120,7 @@ export function PomodoroTimer() {
         type="button"
         onClick={() => setOpen((v) => !v)}
         data-testid="pomodoro-btn"
-        title={isVi ? 'Đồng hồ Pomodoro học tập' : 'Pomodoro study timer'}
+        title={t('pomodoro.title')}
         className={`flex h-8 items-center gap-1.5 rounded-lg px-2 text-xs font-medium tabular-nums transition-colors ${
           running
             ? mode === 'focus'
@@ -149,16 +140,16 @@ export function PomodoroTimer() {
               Pomodoro
             </span>
             <span className="text-[10px] text-zinc-500 dark:text-zinc-400">
-              {isVi ? `${completedSessions} phiên xong` : `${completedSessions} done`}
+              {t('pomodoro.sessionsDone', { count: completedSessions })}
             </span>
           </div>
 
           <div className="mt-2 grid grid-cols-3 gap-1 rounded-lg bg-zinc-100 p-1 text-[11px] dark:bg-zinc-800">
             {(
               [
-                { id: 'focus', label: isVi ? 'Học 25p' : 'Focus 25m' },
-                { id: 'short', label: isVi ? 'Nghỉ 5p' : 'Break 5m' },
-                { id: 'long', label: isVi ? 'Nghỉ 15p' : 'Long 15m' },
+                { id: 'focus', label: t('pomodoro.focus25') },
+                { id: 'short', label: t('pomodoro.break5') },
+                { id: 'long', label: t('pomodoro.long15') },
               ] as const
             ).map((m) => (
               <button
@@ -192,7 +183,7 @@ export function PomodoroTimer() {
               className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
             >
               {running ? <Pause size={13} weight="fill" /> : <Play size={13} weight="fill" />}
-              {running ? (isVi ? 'Tạm dừng' : 'Pause') : isVi ? 'Bắt đầu' : 'Start'}
+              {running ? t('pomodoro.pause') : t('pomodoro.start')}
             </button>
             <button
               type="button"
@@ -200,7 +191,7 @@ export function PomodoroTimer() {
                 setRunning(false);
                 setRemainingSec(MODE_SECONDS[mode]);
               }}
-              title={isVi ? 'Đặt lại' : 'Reset'}
+              title={t('pomodoro.reset')}
               className="flex h-8 w-8 items-center justify-center rounded-xl border border-zinc-200 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
             >
               <ArrowCounterClockwise size={14} />
@@ -219,13 +210,13 @@ export function PomodoroTimer() {
               }}
               className="w-16 rounded-lg border border-zinc-200 bg-zinc-50 px-2 py-1 text-xs tabular-nums text-zinc-900 outline-none focus:border-blue-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
             />
-            <span className="text-[11px] text-zinc-500">{isVi ? 'phút' : 'min'}</span>
+            <span className="text-[11px] text-zinc-500">{t('pomodoro.min')}</span>
             <button
               type="button"
               onClick={applyCustomMinutes}
               className="ml-auto rounded-lg border border-zinc-200 px-2 py-1 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
             >
-              {isVi ? 'Đặt' : 'Set'}
+              {t('pomodoro.set')}
             </button>
           </div>
         </div>

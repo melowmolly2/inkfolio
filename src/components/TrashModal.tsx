@@ -7,8 +7,7 @@ const TRASH_DAYS = 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export function TrashModal() {
-  const { lang } = useT();
-  const isVi = lang === 'vi';
+  const { t } = useT();
   const {
     trashModalOpen,
     setTrashModalOpen,
@@ -41,7 +40,7 @@ export function TrashModal() {
       onClick={() => setTrashModalOpen(false)}
       role="dialog"
       aria-modal="true"
-      aria-label={isVi ? 'Thùng rác' : 'Trash'}
+      aria-label={t('trash.title')}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs"
     >
       <div
@@ -55,12 +54,10 @@ export function TrashModal() {
             </div>
             <div>
               <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                {isVi ? 'Thùng rác' : 'Recently Deleted'}
+                {t('trash.heading')}
               </h2>
               <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                {isVi
-                  ? 'Sổ tay trong thùng rác sẽ tự động xóa vĩnh viễn sau 30 ngày.'
-                  : 'Trashed notebooks are automatically purged after 30 days.'}
+                {t('trash.retentionNote')}
               </p>
             </div>
           </div>
@@ -76,7 +73,7 @@ export function TrashModal() {
         <div className="flex-1 overflow-y-auto p-4 space-y-2 inkfolio-scroll">
           {trashedNotebooks.length === 0 ? (
             <div className="py-12 text-center text-xs text-zinc-500 dark:text-zinc-400">
-              {isVi ? 'Thùng rác đang trống.' : 'Trash is empty.'}
+              {t('trash.empty')}
             </div>
           ) : (
             trashedNotebooks.map((nb) => {
@@ -97,9 +94,7 @@ export function TrashModal() {
                         <span className="truncate">{nb.title}</span>
                       </div>
                       <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                        {isVi
-                          ? `${nb.pages.length} trang · Còn ${left} ngày`
-                          : `${nb.pages.length} page(s) · ${left}d left`}
+                        {t('trash.itemMeta', { pages: nb.pages.length, days: left })}
                       </p>
                     </div>
                   </div>
@@ -111,22 +106,18 @@ export function TrashModal() {
                       className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
                     >
                       <ArrowCounterClockwise size={12} />
-                      {isVi ? 'Khôi phục' : 'Restore'}
+                      {t('trash.restore')}
                     </button>
                     <button
                       type="button"
                       onClick={() => {
                         if (
-                          confirm(
-                            isVi
-                              ? `Xóa vĩnh viễn "${nb.title}"? Không thể hoàn tác.`
-                              : `Permanently delete "${nb.title}"? This cannot be undone.`
-                          )
+                          confirm(t('trash.confirmPermanent', { title: nb.title }))
                         ) {
                           deleteNotebook(nb.id);
                         }
                       }}
-                      title={isVi ? 'Xóa vĩnh viễn' : 'Delete permanently'}
+                      title={t('trash.deletePermanent')}
                       className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/50"
                     >
                       <Trash size={13} />
@@ -141,26 +132,20 @@ export function TrashModal() {
         {trashedNotebooks.length > 0 && (
           <div className="flex items-center justify-between border-t border-zinc-200 px-5 py-3 dark:border-zinc-800">
             <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
-              {isVi
-                ? `${trashedNotebooks.length} sổ tay trong thùng rác`
-                : `${trashedNotebooks.length} notebook(s) in Trash`}
+              {t('trash.countInTrash', { count: trashedNotebooks.length })}
             </span>
             <button
               type="button"
               onClick={() => {
                 if (
-                  confirm(
-                    isVi
-                      ? `Xóa vĩnh viễn toàn bộ ${trashedNotebooks.length} sổ tay trong thùng rác?`
-                      : `Permanently delete all ${trashedNotebooks.length} notebook(s) in Trash?`
-                  )
+                  confirm(t('trash.confirmEmpty', { count: trashedNotebooks.length }))
                 ) {
                   emptyTrash();
                 }
               }}
               className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-rose-700"
             >
-              {isVi ? 'Dọn sạch thùng rác' : 'Empty Trash'}
+              {t('trash.emptyBtn')}
             </button>
           </div>
         )}

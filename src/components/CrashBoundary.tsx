@@ -17,6 +17,7 @@ import {
   recordCrashEntry,
   type CrashLogEntry,
 } from '../engine/crashReporter';
+import { detectInitialLanguage, translate } from '../i18n/translations';
 
 interface Props {
   children: ReactNode;
@@ -25,16 +26,6 @@ interface Props {
 interface State {
   crashEntry: CrashLogEntry | null;
   copied: boolean;
-}
-
-function isVietnameseUi(): boolean {
-  try {
-    const saved = localStorage.getItem('inkfolio:lang');
-    if (saved) return saved === 'vi';
-  } catch {
-    // ignore
-  }
-  return typeof navigator !== 'undefined' && navigator.language.toLowerCase().startsWith('vi');
 }
 
 export class CrashBoundary extends Component<Props, State> {
@@ -80,7 +71,7 @@ export class CrashBoundary extends Component<Props, State> {
     const { crashEntry, copied } = this.state;
     if (!crashEntry) return this.props.children;
 
-    const isVi = isVietnameseUi();
+    const lang = detectInitialLanguage();
     const githubUrl = buildGitHubIssueUrl({ primaryError: crashEntry });
     const mailtoUrl = buildBugReportMailtoUrl({ primaryError: crashEntry });
 
@@ -93,12 +84,10 @@ export class CrashBoundary extends Component<Props, State> {
             </div>
             <div>
               <h1 className="text-base font-semibold">
-                {isVi ? 'InkFolio vừa gặp sự cố ngoài ý muốn' : 'InkFolio encountered an unexpected error'}
+                {translate(lang, 'crash.title')}
               </h1>
               <p className="mt-1 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
-                {isVi
-                  ? 'Dữ liệu sổ tay của bạn vẫn được lưu an toàn cục bộ. Bạn có thể tải lại ứng dụng hoặc gửi nhanh báo cáo lỗi đã ẩn danh cho nhà phát triển.'
-                  : 'Your notebooks remain safely stored locally. You can reload the app or send a sanitized crash report to the developer.'}
+                {translate(lang, 'crash.desc')}
               </p>
             </div>
           </div>
@@ -110,7 +99,7 @@ export class CrashBoundary extends Component<Props, State> {
             {crashEntry.stack && (
               <details className="mt-2">
                 <summary className="cursor-pointer text-[11px] font-medium text-red-700/80 dark:text-red-300/80">
-                  {isVi ? 'Xem chi tiết kỹ thuật (đã ẩn thông tin cá nhân)' : 'Technical details (sanitized)'}
+                  {translate(lang, 'crash.techDetails')}
                 </summary>
                 <pre className="mt-1.5 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-black/5 p-2 font-mono text-[10px] text-zinc-700 dark:bg-black/30 dark:text-zinc-300">
                   {crashEntry.stack}
@@ -126,7 +115,7 @@ export class CrashBoundary extends Component<Props, State> {
               className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700"
             >
               <ArrowClockwise size={14} />
-              <span>{isVi ? 'Tải lại InkFolio' : 'Reload InkFolio'}</span>
+              <span>{translate(lang, 'crash.reload')}</span>
             </button>
 
             <button
@@ -136,13 +125,7 @@ export class CrashBoundary extends Component<Props, State> {
             >
               {copied ? <Check size={14} className="text-emerald-600" /> : <Copy size={14} />}
               <span>
-                {copied
-                  ? isVi
-                    ? 'Đã copy log'
-                    : 'Copied'
-                  : isVi
-                    ? 'Copy log lỗi'
-                    : 'Copy log'}
+                {copied ? translate(lang, 'crash.copiedLog') : translate(lang, 'crash.copyLog')}
               </span>
             </button>
           </div>
@@ -155,7 +138,7 @@ export class CrashBoundary extends Component<Props, State> {
               className="flex items-center justify-center gap-1.5 rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs font-medium text-zinc-800 hover:border-blue-400 hover:bg-blue-50/60 dark:border-zinc-700 dark:bg-zinc-800/70 dark:text-zinc-200 dark:hover:bg-zinc-800"
             >
               <Bug size={14} />
-              <span>{isVi ? 'Báo lỗi qua GitHub' : 'Report on GitHub'}</span>
+              <span>{translate(lang, 'crash.reportGithub')}</span>
             </a>
 
             <a
@@ -163,12 +146,12 @@ export class CrashBoundary extends Component<Props, State> {
               className="flex items-center justify-center gap-1.5 rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs font-medium text-zinc-800 hover:border-blue-400 hover:bg-blue-50/60 dark:border-zinc-700 dark:bg-zinc-800/70 dark:text-zinc-200 dark:hover:bg-zinc-800"
             >
               <EnvelopeSimple size={14} />
-              <span>{isVi ? 'Gửi Email báo lỗi' : 'Email Crash Report'}</span>
+              <span>{translate(lang, 'crash.emailReport')}</span>
             </a>
           </div>
 
           <div className="mt-4 border-t border-zinc-200 pt-3 text-center text-[11px] text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
-            {isVi ? 'Liên hệ nhà phát triển: ' : 'Developer contact: '}
+            {translate(lang, 'crash.devContact')}
             <a href={`mailto:${DEVELOPER_EMAIL}`} className="text-blue-600 hover:underline dark:text-blue-400">
               {DEVELOPER_EMAIL}
             </a>

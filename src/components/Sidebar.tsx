@@ -485,7 +485,7 @@ export function Sidebar() {
                   <input
                     value={folderSearchQuery}
                     onChange={(e) => setFolderSearchQuery(e.target.value)}
-                    placeholder={lang === 'vi' ? 'Lọc nhanh thư mục...' : 'Filter folders...'}
+                    placeholder={t('sidebar.filterFolders')}
                     data-testid="sidebar-folder-filter"
                     className="w-full bg-transparent text-[11px] text-zinc-800 outline-none placeholder:text-zinc-400 dark:text-zinc-100"
                   />
@@ -522,7 +522,7 @@ export function Sidebar() {
               <div className="max-h-52 overflow-y-auto inkfolio-scroll space-y-1 pr-0.5">
                 {visibleFolderTree.length === 0 && folderSearchQuery.trim() ? (
                   <p className="py-2 text-center text-[11px] text-zinc-400">
-                    {lang === 'vi' ? 'Không thấy thư mục phù hợp.' : 'No matching folders.'}
+                    {t('sidebar.noMatchingFolders')}
                   </p>
                 ) : (
                   visibleFolderTree.map(({ folder, depth, pathLabel, hasChildren }) => {
@@ -679,9 +679,7 @@ export function Sidebar() {
                           }}
                           title={
                             confirmDeleteFolderId === folder.id
-                              ? lang === 'vi'
-                                ? 'Bấm lần nữa để xác nhận xóa thư mục'
-                                : 'Click again to confirm deleting folder'
+                              ? t('sidebar.confirmDeleteFolder')
                               : t('sidebar.deleteFolder')
                           }
                           className={`${
@@ -695,7 +693,7 @@ export function Sidebar() {
                           }`}
                         >
                           {confirmDeleteFolderId === folder.id ? (
-                            <span>{lang === 'vi' ? 'Xóa?' : 'Delete?'}</span>
+                            <span>{t('sidebar.deleteConfirmShort')}</span>
                           ) : (
                             <Trash size={12} />
                           )}
@@ -824,24 +822,16 @@ export function Sidebar() {
                 type="button"
                 onClick={cycleNotebookSort}
                 data-testid="sidebar-notebook-sort"
-                title={
-                  lang === 'vi'
-                    ? 'Đổi thứ tự sắp xếp sổ tay'
-                    : 'Change notebook sort order'
-                }
+                title={t('sidebar.sortOrderTitle')}
                 className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-zinc-500 hover:bg-zinc-200/70 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-200 transition-colors"
               >
                 <SortAscending size={11} />
                 <span>
                   {notebookSort === 'updated'
-                    ? lang === 'vi'
-                      ? 'Mới sửa'
-                      : 'Recent'
+                    ? t('sidebar.sortRecent')
                     : notebookSort === 'title'
                       ? 'A–Z'
-                      : lang === 'vi'
-                        ? 'Trang'
-                        : 'Pages'}
+                      : t('sidebar.sortPages')}
                 </span>
               </button>
             )}
@@ -853,7 +843,7 @@ export function Sidebar() {
               <input
                 value={notebookSearchQuery}
                 onChange={(e) => setNotebookSearchQuery(e.target.value)}
-                placeholder={lang === 'vi' ? 'Lọc nhanh sổ tay...' : 'Filter notebooks...'}
+                placeholder={t('sidebar.filterNotebooks')}
                 data-testid="sidebar-notebook-filter"
                 className="w-full bg-transparent text-[11px] text-zinc-800 outline-none placeholder:text-zinc-400 dark:text-zinc-100"
               />
@@ -964,7 +954,7 @@ export function Sidebar() {
                               e.stopPropagation();
                               trashNotebook(nb.id);
                             }}
-                            title={lang === 'vi' ? 'Chuyển vào Thùng rác' : 'Move to Trash'}
+                            title={t('trash.moveToTrash')}
                             className="rounded p-1 text-zinc-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/50"
                           >
                             <Trash size={12} />
@@ -989,7 +979,7 @@ export function Sidebar() {
         >
           <span className="flex items-center gap-2">
             <Trash size={14} />
-            {lang === 'vi' ? 'Thùng rác' : 'Trash'}
+            {t('trash.title')}
           </span>
           {trashedCount > 0 && (
             <span className="rounded-full bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">

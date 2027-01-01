@@ -85,8 +85,7 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorHandle, Props>(
     },
     ref
   ) {
-    const { lang } = useT();
-    const isVi = lang === 'vi';
+    const { t } = useT();
     const hostRef = useRef<HTMLDivElement>(null);
     const viewRef = useRef<EditorView | null>(null);
     const onChangeRef = useRef(onChange);
@@ -382,7 +381,7 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorHandle, Props>(
             className="absolute z-50 w-60 max-h-56 overflow-y-auto rounded-xl border border-zinc-200 bg-white p-1 shadow-xl dark:border-zinc-700 dark:bg-zinc-900 inkfolio-scroll"
           >
             <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
-              {isVi ? 'Lệnh nhanh (/)' : 'Slash Commands'}
+              {t('slash.heading')}
             </div>
             {slashMenu.items.map((item, idx) => (
               <button
@@ -406,7 +405,7 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorHandle, Props>(
                 <span className="truncate font-medium">
                   /{item.trigger}{' '}
                   <span className="font-normal opacity-80">
-                    · {isVi ? item.labelVi : item.labelEn}
+                    · {t(`slash.${item.id}` as Parameters<typeof t>[0])}
                   </span>
                 </span>
               </button>

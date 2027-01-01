@@ -585,7 +585,7 @@ export function TopBar({
                   closeAllMenus();
                   setTagMenuOpen(next);
                 }}
-                title={lang === 'vi' ? 'Quản lý thẻ (#tag)' : 'Manage tags'}
+                title={t('topbar.manageTags')}
                 className={`inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[11px] font-medium transition-colors ${
                   tagMenuOpen || (activeNbTags && activeNbTags.length > 0)
                     ? 'border-blue-300 bg-blue-50 text-blue-700 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-300'
@@ -740,9 +740,7 @@ export function TopBar({
           title={
             hasPdfPages
               ? t('pdf.outlineTitle')
-              : lang === 'vi'
-                ? 'Mục lục tiêu đề & Trang đã ghim'
-                : 'Headings TOC & Bookmarks'
+              : t('outline.buttonTitle')
           }
           className={`flex h-8 items-center gap-1.5 rounded-lg border px-1.5 2xl:px-2.5 text-xs font-medium disabled:opacity-40 transition-colors ${
             pdfOutlineOpen
@@ -752,7 +750,7 @@ export function TopBar({
         >
           <ListBullets size={15} />
           <span className="hidden 2xl:inline">
-            {hasPdfPages ? t('pdf.outlineButton') : lang === 'vi' ? 'Mục lục' : 'Outline'}
+            {hasPdfPages ? t('pdf.outlineButton') : t('outline.button')}
           </span>
         </button>
 
@@ -1423,14 +1421,12 @@ export function TopBar({
           disabled={!activeNbId}
           onClick={() => setActiveRecallOpen(true)}
           title={
-            lang === 'vi'
-              ? `Ôn tập chủ động từ Tape (${activeNbTapeCount} thẻ)`
-              : `Active Recall from Tape (${activeNbTapeCount} cards)`
+            t('recall.buttonTitle', { count: activeNbTapeCount })
           }
           className="relative flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-1.5 2xl:px-2.5 text-xs font-medium text-zinc-700 hover:border-amber-400 hover:bg-amber-50/70 hover:text-amber-800 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-amber-950/40 dark:hover:text-amber-300 transition-all"
         >
           <Cards size={15} />
-          <span className="hidden 2xl:inline">{lang === 'vi' ? 'Ôn tập' : 'Recall'}</span>
+          <span className="hidden 2xl:inline">{t('recall.button')}</span>
           {activeNbTapeCount > 0 && (
             <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-amber-800 dark:bg-amber-900/50 dark:text-amber-200">
               {activeNbTapeCount}

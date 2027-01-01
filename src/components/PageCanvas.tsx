@@ -1,5 +1,6 @@
 import { Suspense, lazy, memo, useCallback, useEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
+import { translate } from '../i18n';
 import { ImageBlockOverlay } from './canvas/ImageBlockOverlay';
 import { PageContextMenu, type PageContextMenuState } from './canvas/PageContextMenu';
 import { PageHeaderBar } from './canvas/PageHeaderBar';
@@ -254,7 +255,7 @@ export const PageCanvas = memo(function PageCanvas({
     const sel = useAppStore.getState().selection;
     const currentSelection = sel && sel.pageId === page.id ? sel : null;
     if (!currentSelection || currentSelection.strokeIds.length === 0 || quickConvertBusy) return;
-    const isVi = useAppStore.getState().language === 'vi';
+    const lang = useAppStore.getState().language;
     const selectedSet = new Set(currentSelection.strokeIds);
     const strokes = page.strokes.filter((s) => selectedSet.has(s.id));
     if (strokes.length === 0) return;
@@ -265,11 +266,7 @@ export const PageCanvas = memo(function PageCanvas({
       const cfg = ocrMod.loadOcrConfig();
       if (!ocrMod.isOcrConfigReady(cfg)) {
         setOcrModalOpen(true);
-        showToast(
-          isVi
-            ? 'Hãy chọn công cụ OCR trong hộp thoại để chuyển nét viết tay.'
-            : 'Configure an OCR provider in the dialog to convert handwriting.'
-        );
+        showToast(translate(lang, 'ocr.configureProviderToast'));
         return;
       }
       const rendered = ocrMod.renderStrokesToPngDataUrl(strokes);
@@ -283,7 +280,7 @@ export const PageCanvas = memo(function PageCanvas({
       );
       const trimmed = rawText.trim();
       if (!trimmed) {
-        showToast(isVi ? 'Không nhận diện được chữ hoặc công thức.' : 'No text or math recognized.');
+        showToast(translate(lang, 'ocr.noTextRecognized'));
         return;
       }
       const content =
@@ -304,18 +301,12 @@ export const PageCanvas = memo(function PageCanvas({
         color: '#111827',
         bgColor: 'rgba(255,255,255,0.92)',
       });
-      showToast(
-        isVi
-          ? 'Đã chuyển nét viết tay thành Text Box!'
-          : 'Converted handwriting into a Text Box!'
-      );
+      showToast(translate(lang, 'ocr.convertedToTextBox'));
     } catch (err) {
       showToast(
         err instanceof Error
           ? err.message
-          : isVi
-            ? 'Không thể nhận diện nét viết tay.'
-            : 'Failed to convert handwriting.'
+          : translate(lang, 'ocr.quickConvertFailed')
       );
     } finally {
       setQuickConvertBusy(false);

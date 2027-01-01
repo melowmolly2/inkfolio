@@ -40,7 +40,7 @@ export function PageHeaderBar({
   duplicatePage,
   deletePage,
 }: PageHeaderBarProps) {
-  const { t, lang } = useT();
+  const { t } = useT();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const hasContent =
     page.strokes.length > 0 ||
@@ -191,9 +191,7 @@ export function PageHeaderBar({
             }}
             title={
               confirmDelete
-                ? lang === 'vi'
-                  ? 'Bấm lần nữa để xác nhận xóa trang'
-                  : 'Click again to confirm deleting page'
+                ? t('page.confirmDelete')
                 : t('page.delete')
             }
             className={`rounded transition-colors ${
@@ -202,7 +200,7 @@ export function PageHeaderBar({
                 : 'p-1 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40'
             }`}
           >
-            {confirmDelete ? <span>{lang === 'vi' ? 'Xóa?' : 'Delete?'}</span> : <Trash size={13} />}
+            {confirmDelete ? <span>{t('sidebar.deleteConfirmShort')}</span> : <Trash size={13} />}
           </button>
         )}
       </div>

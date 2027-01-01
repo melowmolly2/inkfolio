@@ -637,16 +637,11 @@ export function createFolderAndNotebookActions(
 
       scheduleNotebookSave(updatedNb, get, set);
       if (activeId) void setMeta('activeNotebookId', activeId);
-      const isVi = get().language === 'vi';
-      get().showToast(
-        isVi
-          ? `Đã chuyển "${targetNb.title}" vào Thùng rác`
-          : `Moved "${targetNb.title}" to Trash`,
-        {
-          label: isVi ? 'Khôi phục' : 'Undo',
-          onClick: () => get().restoreNotebook(notebookId),
-        }
-      );
+      const lang = get().language;
+      get().showToast(translate(lang, 'trash.movedToast', { title: targetNb.title }), {
+        label: translate(lang, 'trash.restore'),
+        onClick: () => get().restoreNotebook(notebookId),
+      });
     },
 
     restoreNotebook: (notebookId: string) => {
@@ -667,10 +662,7 @@ export function createFolderAndNotebookActions(
       }));
       scheduleNotebookSave(restored, get, set);
       void setMeta('activeNotebookId', notebookId);
-      const isVi = get().language === 'vi';
-      get().showToast(
-        isVi ? `Đã khôi phục "${restored.title}"` : `Restored "${restored.title}"`
-      );
+      get().showToast(translate(get().language, 'trash.restoredToast', { title: restored.title }));
     },
 
     emptyTrash: () => {
@@ -681,12 +673,7 @@ export function createFolderAndNotebookActions(
         get().deleteNotebook(id);
       }
       if (trashedIds.length > 0) {
-        const isVi = get().language === 'vi';
-        get().showToast(
-          isVi
-            ? `Đã dọn sạch ${trashedIds.length} sổ trong Thùng rác`
-            : `Permanently deleted ${trashedIds.length} notebook(s) from Trash`
-        );
+        get().showToast(translate(get().language, 'trash.emptiedToast', { count: trashedIds.length }));
       }
     },
 

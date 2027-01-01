@@ -83,8 +83,7 @@ function OutlineTree({
 }
 
 export function PdfOutlinePanel() {
-  const { t, lang } = useT();
-  const isVi = lang === 'vi';
+  const { t } = useT();
   const { pdfOutlineOpen, setPdfOutlineOpen, activeNb, activePageId, setActivePage } = useAppStore(
     useShallow((s) => ({
       pdfOutlineOpen: s.pdfOutlineOpen,
@@ -204,9 +203,7 @@ export function PdfOutlinePanel() {
           <ListBullets size={15} className="text-blue-600" />
           {primaryPdfAssetId
             ? t('pdf.outlineTitle')
-            : isVi
-              ? 'Mục lục & Trang đã ghim'
-              : 'Outline & Bookmarks'}
+            : t('outline.title')}
         </span>
         <button
           type="button"
@@ -228,7 +225,7 @@ export function PdfOutlinePanel() {
                 : 'text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800'
             }`}
           >
-            {isVi ? 'Ghi chú' : 'Notes'}
+            {t('outline.notesTab')}
           </button>
           <button
             type="button"
@@ -260,13 +257,11 @@ export function PdfOutlinePanel() {
           <div>
             <div className="mb-1.5 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
               <BookmarkSimple size={12} weight="fill" className="text-amber-500" />
-              {isVi ? `Trang đã ghim (${bookmarks.length})` : `Bookmarks (${bookmarks.length})`}
+              {t('outline.bookmarksCount', { count: bookmarks.length })}
             </div>
             {bookmarks.length === 0 ? (
               <p className="text-[11px] text-zinc-400">
-                {isVi
-                  ? 'Chưa có trang nào được ghim.'
-                  : 'No bookmarked pages yet.'}
+                {t('outline.noBookmarks')}
               </p>
             ) : (
               <div className="space-y-0.5">
@@ -296,15 +291,11 @@ export function PdfOutlinePanel() {
           <div>
             <div className="mb-1.5 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
               <Hash size={12} className="text-blue-500" />
-              {isVi
-                ? `Mục lục tiêu đề (${mdHeadings.length})`
-                : `Headings TOC (${mdHeadings.length})`}
+              {t('outline.headingsCount', { count: mdHeadings.length })}
             </div>
             {mdHeadings.length === 0 ? (
               <p className="text-[11px] text-zinc-400">
-                {isVi
-                  ? 'Gõ # hoặc ## trong Text Box để tạo mục lục tự động.'
-                  : 'Use # or ## headings in Text Boxes to build an auto TOC.'}
+                {t('outline.noHeadings')}
               </p>
             ) : (
               <div className="space-y-0.5">

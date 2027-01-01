@@ -12,6 +12,7 @@ import {
 } from '@codemirror/view';
 import DOMPurify from 'dompurify';
 import katex from 'katex';
+import { detectInitialLanguage, translate } from '../i18n/translations';
 import type { MermaidOptions } from '../types/note';
 import {
   addTableColumn,
@@ -552,8 +553,10 @@ class TableWidget extends WidgetType {
       return btn;
     };
 
+    const uiLang = detectInitialLanguage();
+
     toolbar.appendChild(
-      makeBtn('+ Hàng', 'Thêm hàng mới', () => {
+      makeBtn(translate(uiLang, 'table.addRow'), translate(uiLang, 'table.addRowTitle'), () => {
         const insertIdx =
           activeCell && activeCell.row >= 0 ? activeCell.row + 1 : currentTable.rows.length;
         const next = addTableRow(currentTable, insertIdx);
@@ -562,17 +565,21 @@ class TableWidget extends WidgetType {
     );
 
     toolbar.appendChild(
-      makeBtn('+ Cột', 'Thêm cột mới', () => {
+      makeBtn(translate(uiLang, 'table.addCol'), translate(uiLang, 'table.addColTitle'), () => {
         const insertIdx = activeCell ? activeCell.col + 1 : currentTable.headers.length;
-        const next = addTableColumn(currentTable, insertIdx, `Cột ${insertIdx + 1}`);
+        const next = addTableColumn(
+          currentTable,
+          insertIdx,
+          translate(uiLang, 'table.newColName', { n: insertIdx + 1 })
+        );
         commitTable(next, { row: -1, col: insertIdx });
       })
     );
 
     toolbar.appendChild(
       makeBtn(
-        '− Hàng',
-        'Xóa hàng đang chọn (hoặc hàng cuối)',
+        translate(uiLang, 'table.delRow'),
+        translate(uiLang, 'table.delRowTitle'),
         () => {
           const delIdx =
             activeCell && activeCell.row >= 0 ? activeCell.row : currentTable.rows.length - 1;
@@ -586,8 +593,8 @@ class TableWidget extends WidgetType {
 
     toolbar.appendChild(
       makeBtn(
-        '− Cột',
-        'Xóa cột đang chọn (hoặc cột cuối)',
+        translate(uiLang, 'table.delCol'),
+        translate(uiLang, 'table.delColTitle'),
         () => {
           const delIdx = activeCell ? activeCell.col : currentTable.headers.length - 1;
           const next = deleteTableColumn(currentTable, delIdx);
@@ -599,7 +606,7 @@ class TableWidget extends WidgetType {
     );
 
     toolbar.appendChild(
-      makeBtn('</>', 'Sửa Markdown thô của bảng', () => {
+      makeBtn('</>', translate(uiLang, 'table.editRawTitle'), () => {
         pendingTableFocus = null;
         view.dispatch({ selection: { anchor: this.tableFrom } });
         view.focus();

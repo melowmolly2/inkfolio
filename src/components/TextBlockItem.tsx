@@ -80,7 +80,7 @@ export function TextBlockItem({
   onSnapPosition,
   onDragEnd,
 }: Props) {
-  const { t, lang } = useT();
+  const { t } = useT();
   const { updateTextBlock, moveTextBlockToPage, deleteTextBlock, snapshotHistory } = useAppStore();
   const [draft, setDraft] = useState<string | null>(null);
   const [mermaidMenuOpen, setMermaidMenuOpen] = useState(false);
@@ -481,9 +481,7 @@ export function TextBlockItem({
           onPointerDown={handleDragPointerDown}
           title={
             block.locked
-              ? lang === 'vi'
-                ? 'Đã khóa vị trí'
-                : 'Position locked'
+              ? t('text.positionLocked')
               : t('text.drag')
           }
           className="cursor-grab active:cursor-grabbing p-0.5 text-zinc-500 hover:text-zinc-900 disabled:cursor-not-allowed disabled:opacity-40 dark:text-zinc-300"
@@ -498,12 +496,8 @@ export function TextBlockItem({
           onClick={() => updateTextBlock(pageId, block.id, { locked: !block.locked })}
           title={
             block.locked
-              ? lang === 'vi'
-                ? 'Mở khóa Text Box'
-                : 'Unlock Text Box'
-              : lang === 'vi'
-                ? 'Khóa vị trí Text Box'
-                : 'Lock Text Box position'
+              ? t('text.unlockBox')
+              : t('text.lockBox')
           }
           className={`p-0.5 transition-colors ${
             block.locked
@@ -695,7 +689,7 @@ export function TextBlockItem({
               data-testid="text-mermaid-style-btn"
               onMouseDown={keepTextareaFocus}
               onClick={() => setMermaidMenuOpen((v) => !v)}
-              title={lang === 'vi' ? 'Tùy chỉnh sơ đồ Mermaid' : 'Customize Mermaid diagram'}
+              title={t('mermaid.customizeTitle')}
               className={`flex items-center gap-0.5 rounded px-1 py-0.5 transition-colors ${
                 mermaidMenuOpen || block.mermaidOptions
                   ? 'bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400'
@@ -715,18 +709,18 @@ export function TextBlockItem({
               >
                 <div className="flex items-center justify-between">
                   <span className="font-semibold text-zinc-800 dark:text-zinc-100">
-                    {lang === 'vi' ? 'Tùy chỉnh Mermaid' : 'Mermaid Style'}
+                    {t('mermaid.styleHeading')}
                   </span>
                   {block.mermaidOptions && (
                     <button
                       type="button"
                       onMouseDown={keepTextareaFocus}
                       onClick={resetMermaidOpts}
-                      title={lang === 'vi' ? 'Đặt lại mặc định' : 'Reset to defaults'}
+                      title={t('mermaid.resetTitle')}
                       className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
                     >
                       <ArrowCounterClockwise size={11} />
-                      <span>{lang === 'vi' ? 'Mặc định' : 'Reset'}</span>
+                      <span>{t('mermaid.reset')}</span>
                     </button>
                   )}
                 </div>
@@ -734,7 +728,7 @@ export function TextBlockItem({
                 {/* Font size */}
                 <div className="space-y-1">
                   <div className="flex items-center justify-between text-[10px] text-zinc-500 dark:text-zinc-400">
-                    <span>{lang === 'vi' ? 'Cỡ chữ sơ đồ' : 'Font size'}</span>
+                    <span>{t('mermaid.fontSize')}</span>
                     <span className="font-medium tabular-nums text-zinc-700 dark:text-zinc-200">
                       {resolvedMermaid.fontSize}px
                     </span>
@@ -753,14 +747,14 @@ export function TextBlockItem({
                 {/* Box padding */}
                 <div className="space-y-1">
                   <span className="block text-[10px] text-zinc-500 dark:text-zinc-400">
-                    {lang === 'vi' ? 'Độ thoáng hộp' : 'Box padding'}
+                    {t('mermaid.boxPadding')}
                   </span>
                   <div className="grid grid-cols-3 gap-1">
                     {(
                       [
-                        { v: 12, vi: 'Gọn', en: 'Compact' },
-                        { v: 18, vi: 'Vừa', en: 'Medium' },
-                        { v: 26, vi: 'Thoáng', en: 'Spacious' },
+                        { v: 12, labelKey: 'mermaid.compact' as const },
+                        { v: 18, labelKey: 'mermaid.medium' as const },
+                        { v: 26, labelKey: 'mermaid.spacious' as const },
                       ] as const
                     ).map((opt) => (
                       <button
@@ -774,7 +768,7 @@ export function TextBlockItem({
                             : 'bg-zinc-100 text-zinc-600 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700'
                         }`}
                       >
-                        {lang === 'vi' ? opt.vi : opt.en}
+                        {t(opt.labelKey)}
                       </button>
                     ))}
                   </div>
@@ -783,7 +777,7 @@ export function TextBlockItem({
                 {/* Scale */}
                 <div className="space-y-1">
                   <span className="block text-[10px] text-zinc-500 dark:text-zinc-400">
-                    {lang === 'vi' ? 'Tỷ lệ hiển thị' : 'Scale'}
+                    {t('mermaid.scale')}
                   </span>
                   <div className="grid grid-cols-4 gap-1">
                     {([0.75, 1, 1.25, 1.5] as const).map((sc) => (
@@ -807,7 +801,7 @@ export function TextBlockItem({
                 {/* Wrapping width */}
                 <div className="space-y-1">
                   <span className="block text-[10px] text-zinc-500 dark:text-zinc-400">
-                    {lang === 'vi' ? 'Độ rộng ngắt dòng' : 'Wrap width'}
+                    {t('mermaid.wrapWidth')}
                   </span>
                   <div className="grid grid-cols-3 gap-1">
                     {(
@@ -837,18 +831,17 @@ export function TextBlockItem({
                 {/* Edge curve */}
                 <div className="space-y-1">
                   <span className="block text-[10px] text-zinc-500 dark:text-zinc-400">
-                    {lang === 'vi' ? 'Kiểu đường nối' : 'Edge style'}
+                    {t('mermaid.edgeStyle')}
                   </span>
                   <div className="grid grid-cols-3 gap-1">
                     {(
                       [
-                        { v: 'basis', vi: 'Cong', en: 'Curved' },
-                        { v: 'linear', vi: 'Thẳng', en: 'Straight' },
-                        { v: 'stepAfter', vi: 'Vuông', en: 'Step' },
+                        { v: 'basis', labelKey: 'mermaid.curved' as const },
+                        { v: 'linear', labelKey: 'mermaid.straight' as const },
+                        { v: 'stepAfter', labelKey: 'mermaid.step' as const },
                       ] as const satisfies ReadonlyArray<{
                         v: MermaidCurveOption;
-                        vi: string;
-                        en: string;
+                        labelKey: 'mermaid.curved' | 'mermaid.straight' | 'mermaid.step';
                       }>
                     ).map((opt) => (
                       <button
@@ -862,7 +855,7 @@ export function TextBlockItem({
                             : 'bg-zinc-100 text-zinc-600 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700'
                         }`}
                       >
-                        {lang === 'vi' ? opt.vi : opt.en}
+                        {t(opt.labelKey)}
                       </button>
                     ))}
                   </div>
@@ -871,7 +864,7 @@ export function TextBlockItem({
                 {/* Theme */}
                 <div className="space-y-1">
                   <span className="block text-[10px] text-zinc-500 dark:text-zinc-400">
-                    {lang === 'vi' ? 'Giao diện sơ đồ' : 'Diagram theme'}
+                    {t('mermaid.diagramTheme')}
                   </span>
                   <div className="grid grid-cols-5 gap-1">
                     {(

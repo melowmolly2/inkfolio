@@ -21,8 +21,7 @@ export function ExportModal() {
 }
 
 function ExportModalContent() {
-  const { t, lang } = useT();
-  const isVi = lang === 'vi';
+  const { t } = useT();
   const {
     setExportOpen,
     notebooks,
@@ -110,9 +109,7 @@ function ExportModalContent() {
         const { exportNotebookToAnkiApkg } = await import('../engine/formats/ankiApkg');
         const apkgRes = await exportNotebookToAnkiApkg(activeNb, exportTheme);
         res = apkgRes;
-        fallbackToast = isVi
-          ? `Đã xuất ${apkgRes.cardCount} thẻ Anki (.apkg).`
-          : `Exported ${apkgRes.cardCount} Anki cards (.apkg).`;
+        fallbackToast = t('recall.exportedAnki', { count: apkgRes.cardCount });
       }
       if (!res?.saved) return;
       showToast(res.path ? t('export.savedAt', { path: res.path }) : fallbackToast);
@@ -298,12 +295,8 @@ function ExportModalContent() {
               disabled={busy !== null || countNotebookTapes(activeNb) === 0}
               title={
                 countNotebookTapes(activeNb) === 0
-                  ? isVi
-                    ? 'Thêm miếng che Tape để xuất thẻ Anki'
-                    : 'Add Study Tape blocks to export Anki cards'
-                  : isVi
-                    ? `Xuất ${countNotebookTapes(activeNb)} thẻ từ Tape`
-                    : `Export ${countNotebookTapes(activeNb)} Tape flashcards`
+                  ? t('recall.exportAnkiEmpty')
+                  : t('recall.exportAnkiCount', { count: countNotebookTapes(activeNb) })
               }
               onClick={() => void runExport('apkg')}
               className="flex flex-col items-center gap-1 rounded-xl border border-zinc-200 p-2.5 text-center hover:border-blue-500 hover:bg-blue-50/40 disabled:opacity-40 dark:border-zinc-700 dark:hover:bg-zinc-800 transition-colors"

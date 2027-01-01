@@ -70,8 +70,7 @@ function ShortcutRow({ keys, label }: { keys: string[]; label: string }) {
 }
 
 function HelpModalContent() {
-  const { t, lang } = useT();
-  const isVi = lang === 'vi';
+  const { t } = useT();
   const setHelpModalOpen = useAppStore((s) => s.setHelpModalOpen);
   const setOnboardingOpen = useAppStore((s) => s.setOnboardingOpen);
   const createWelcomeNotebook = useAppStore((s) => s.createWelcomeNotebook);
@@ -463,16 +462,12 @@ function HelpModalContent() {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                      {isVi ? 'Chẩn đoán & Báo lỗi' : 'Diagnostics & Bug Report'}
+                      {t('diag.title')}
                     </div>
                     <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
                       {crashCount > 0
-                        ? isVi
-                          ? `Đã ghi nhận ${crashCount} lỗi gần đây (đã ẩn dữ liệu cá nhân)`
-                          : `${crashCount} recent error log(s) captured (sanitized)`
-                        : isVi
-                          ? 'Chưa ghi nhận lỗi nào · Không gửi dữ liệu nền'
-                          : 'No errors recorded · Zero background telemetry'}
+                        ? t('diag.captured', { count: crashCount })
+                        : t('diag.clean')}
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5">
@@ -488,20 +483,14 @@ function HelpModalContent() {
                         <Copy size={13} />
                       )}
                       <span>
-                        {diagCopied
-                          ? isVi
-                            ? 'Đã copy'
-                            : 'Copied'
-                          : isVi
-                            ? 'Copy chẩn đoán'
-                            : 'Copy diagnostics'}
+                        {diagCopied ? t('diag.copied') : t('diag.copy')}
                       </span>
                     </button>
                     {crashCount > 0 && (
                       <button
                         type="button"
                         onClick={handleClearCrashLogs}
-                        title={isVi ? 'Xóa log lỗi' : 'Clear error logs'}
+                        title={t('diag.clear')}
                         className="rounded-lg border border-zinc-300 bg-white p-1.5 text-zinc-500 hover:text-red-600 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400"
                       >
                         <Trash size={13} />

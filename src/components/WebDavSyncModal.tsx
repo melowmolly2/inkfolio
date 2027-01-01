@@ -51,7 +51,7 @@ export function WebDavSyncModal() {
 }
 
 function CloudSyncModalContent() {
-  const { t, lang } = useT();
+  const { t } = useT();
   const { setWebdavModalOpen, notebooks, mergeSyncedNotebooks, showToast } = useAppStore();
   const [tab, setTab] = useState<CloudProviderTab>(() => loadInitialTab());
   const [webdavConfig, setWebdavConfig] = useState<WebDavConfigWithE2ee>(() => loadWebDavConfig());
@@ -336,9 +336,7 @@ function CloudSyncModalContent() {
                 />
                 <span>
                   {osKeychainActive
-                    ? lang === 'vi'
-                      ? 'Ghi nhớ token trong OS Keychain (Credential Manager)'
-                      : 'Remember token in OS Keychain'
+                    ? t('sync.rememberTokenKeychain')
                     : t('github.rememberToken')}
                 </span>
               </label>
@@ -397,7 +395,7 @@ function CloudSyncModalContent() {
                       onClick={() => updateGitHub({ e2eeEnabled: false, e2eePassphrase: '' })}
                       className="rounded px-1.5 py-0.5 text-[10px] font-medium text-amber-700 hover:bg-amber-100 dark:text-amber-300 dark:hover:bg-amber-900/40"
                     >
-                      {lang === 'vi' ? 'Tắt E2EE' : 'Disable E2EE'}
+                      {t('sync.disableE2ee')}
                     </button>
                   )}
                 </div>
@@ -423,9 +421,7 @@ function CloudSyncModalContent() {
                     <div className="flex items-start gap-1.5 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
                       <WarningCircle size={13} className="mt-0.5 shrink-0" />
                       <span>
-                        {lang === 'vi'
-                          ? 'Đồng bộ tự động đang bật cùng E2EE nhưng chưa lưu mật khẩu trên thiết bị — đồng bộ nền sẽ bỏ qua tải lên để tránh ghi đè bản không mã hóa.'
-                          : 'Auto-sync is enabled with E2EE, but the passphrase is not saved on this device — background sync will skip uploads until you remember or re-enter it.'}
+                        {t('sync.e2eeAutoSyncWarning')}
                       </span>
                     </div>
                   )}
@@ -498,9 +494,7 @@ function CloudSyncModalContent() {
                 />
                 <span>
                   {osKeychainActive
-                    ? lang === 'vi'
-                      ? 'Ghi nhớ mật khẩu trong OS Keychain (Credential Manager)'
-                      : 'Remember password in OS Keychain'
+                    ? t('sync.rememberPasswordKeychain')
                     : t('webdav.rememberPassword')}
                 </span>
               </label>
@@ -561,7 +555,7 @@ function CloudSyncModalContent() {
                       onClick={() => updateWebDav({ e2eeEnabled: false, e2eePassphrase: '' })}
                       className="rounded px-1.5 py-0.5 text-[10px] font-medium text-amber-700 hover:bg-amber-100 dark:text-amber-300 dark:hover:bg-amber-900/40"
                     >
-                      {lang === 'vi' ? 'Tắt E2EE' : 'Disable E2EE'}
+                      {t('sync.disableE2ee')}
                     </button>
                   )}
                 </div>
@@ -587,9 +581,7 @@ function CloudSyncModalContent() {
                     <div className="flex items-start gap-1.5 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
                       <WarningCircle size={13} className="mt-0.5 shrink-0" />
                       <span>
-                        {lang === 'vi'
-                          ? 'Đồng bộ tự động đang bật cùng E2EE nhưng chưa lưu mật khẩu trên thiết bị — đồng bộ nền sẽ bỏ qua tải lên để tránh ghi đè bản không mã hóa.'
-                          : 'Auto-sync is enabled with E2EE, but the passphrase is not saved on this device — background sync will skip uploads until you remember or re-enter it.'}
+                        {t('sync.e2eeAutoSyncWarning')}
                       </span>
                     </div>
                   )}

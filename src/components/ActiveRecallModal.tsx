@@ -33,9 +33,7 @@ export function ActiveRecallModal() {
 }
 
 function ActiveRecallModalContent() {
-  const { lang: uiLang } = useT();
-  const isVi = uiLang === 'vi';
-  const lang: 'vi' | 'en' = isVi ? 'vi' : 'en';
+  const { t, lang } = useT();
 
   const {
     setActiveRecallOpen,
@@ -158,21 +156,13 @@ function ActiveRecallModalContent() {
     setProgressMap(loadRecallProgressMap());
     setCursor(0);
     setRevealed(false);
-    showToast(
-      isVi
-        ? 'Đã đặt lại tiến độ ôn tập cho sổ này.'
-        : 'Reset review progress for this notebook.'
-    );
-  }, [activeNb, isVi, showToast]);
+    showToast(t('recall.resetToast'));
+  }, [activeNb, t, showToast]);
 
   const handleExportAnki = useCallback(async () => {
     if (!activeNb || exporting) return;
     if (allCards.length === 0) {
-      showToast(
-        isVi
-          ? 'Chưa có miếng che Tape nào để xuất sang Anki.'
-          : 'No study tape blocks found to export to Anki.'
-      );
+      showToast(t('recall.noTapeExport'));
       return;
     }
     setExporting(true);
@@ -181,20 +171,16 @@ function ActiveRecallModalContent() {
       const res = await exportNotebookToAnkiApkg(activeNb, effectiveTheme);
       if (!res.saved) return;
       showToast(
-        isVi
-          ? `Đã xuất ${res.cardCount} thẻ Anki (.apkg)${res.path ? ` tại ${res.path}` : ''}.`
-          : `Exported ${res.cardCount} Anki cards (.apkg)${res.path ? ` to ${res.path}` : ''}.`
+        res.path
+          ? t('recall.exportedAnkiAt', { count: res.cardCount, path: res.path })
+          : t('recall.exportedAnki', { count: res.cardCount })
       );
     } catch (err) {
-      showToast(
-        isVi
-          ? `Lỗi xuất Anki: ${(err as Error).message}`
-          : `Anki export failed: ${(err as Error).message}`
-      );
+      showToast(t('recall.exportAnkiError', { error: (err as Error).message }));
     } finally {
       if (mountedRef.current) setExporting(false);
     }
-  }, [activeNb, allCards.length, effectiveTheme, exporting, isVi, showToast]);
+  }, [activeNb, allCards.length, effectiveTheme, exporting, t, showToast]);
 
   // Keyboard shortcuts: Escape, Space/Enter to flip, 1-4 to rate
   useEffect(() => {
@@ -242,25 +228,25 @@ function ActiveRecallModalContent() {
     {
       rating: 'again',
       keyNum: '1',
-      label: isVi ? 'Học lại' : 'Again',
+      label: t('recall.rateAgain'),
       cls: 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300 dark:hover:bg-red-950',
     },
     {
       rating: 'hard',
       keyNum: '2',
-      label: isVi ? 'Khó' : 'Hard',
+      label: t('recall.rateHard'),
       cls: 'border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100 dark:border-amber-900/60 dark:bg-amber-950/50 dark:text-amber-300 dark:hover:bg-amber-950',
     },
     {
       rating: 'good',
       keyNum: '3',
-      label: isVi ? 'Tốt' : 'Good',
+      label: t('recall.rateGood'),
       cls: 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-950',
     },
     {
       rating: 'easy',
       keyNum: '4',
-      label: isVi ? 'Dễ' : 'Easy',
+      label: t('recall.rateEasy'),
       cls: 'border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 dark:border-blue-900/60 dark:bg-blue-950/50 dark:text-blue-300 dark:hover:bg-blue-950',
     },
   ];
@@ -269,7 +255,7 @@ function ActiveRecallModalContent() {
     <div
       role="dialog"
       aria-modal="true"
-      aria-label={isVi ? 'Ôn tập chủ động từ Tape' : 'Active Recall from Tape'}
+      aria-label={t('recall.ariaLabel')}
       onClick={() => {
         if (!exporting) setActiveRecallOpen(false);
       }}
@@ -287,7 +273,7 @@ function ActiveRecallModalContent() {
             </div>
             <div className="min-w-0">
               <h2 className="truncate text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                {isVi ? 'Ôn tập chủ động (Tape)' : 'Active Recall (Tape)'}
+                {t('recall.title')}
               </h2>
               <p className="truncate text-[11px] text-zinc-500">{activeNb.title}</p>
             </div>
@@ -302,11 +288,7 @@ function ActiveRecallModalContent() {
             >
               <DownloadSimple size={14} />
               <span>
-                {exporting
-                  ? isVi
-                    ? 'Đang xuất...'
-                    : 'Exporting...'
-                  : 'Anki (.apkg)'}
+                {exporting ? t('recall.exporting') : 'Anki (.apkg)'}
               </span>
             </button>
             <button
@@ -325,16 +307,16 @@ function ActiveRecallModalContent() {
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-100 bg-zinc-50/70 px-5 py-2 text-[11px] dark:border-zinc-800/80 dark:bg-zinc-900/60">
           <div className="flex flex-wrap items-center gap-2">
             <span className="rounded-full bg-amber-100 px-2 py-0.5 font-medium text-amber-800 dark:bg-amber-900/40 dark:text-amber-300">
-              {isVi ? `Cần ôn: ${stats.due}` : `Due: ${stats.due}`}
+              {t('recall.due', { count: stats.due })}
             </span>
             <span className="rounded-full bg-blue-100 px-2 py-0.5 font-medium text-blue-800 dark:bg-blue-900/40 dark:text-blue-300">
-              {isVi ? `Mới: ${stats.newCount}` : `New: ${stats.newCount}`}
+              {t('recall.new', { count: stats.newCount })}
             </span>
             <span className="rounded-full bg-emerald-100 px-2 py-0.5 font-medium text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300">
-              {isVi ? `Thuộc: ${stats.masteredCount}` : `Mastered: ${stats.masteredCount}`}
+              {t('recall.mastered', { count: stats.masteredCount })}
             </span>
             <span className="text-zinc-400">
-              {isVi ? `Tổng ${stats.total} thẻ` : `${stats.total} total`}
+              {t('recall.total', { count: stats.total })}
             </span>
           </div>
 
@@ -348,29 +330,17 @@ function ActiveRecallModalContent() {
               }}
               className="rounded-md border border-zinc-200 bg-white px-2 py-1 font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
             >
-              {dueOnly
-                ? isVi
-                  ? 'Đang lọc: Cần ôn'
-                  : 'Filter: Due only'
-                : isVi
-                  ? 'Đang lọc: Tất cả'
-                  : 'Filter: All cards'}
+              {dueOnly ? t('recall.filterDue') : t('recall.filterAll')}
             </button>
             <button
               type="button"
               onClick={() => setFullPageView((v) => !v)}
-              title={isVi ? 'Chuyển khung cắt / toàn trang' : 'Toggle crop / full page'}
+              title={t('recall.toggleViewTitle')}
               className="flex items-center gap-1 rounded-md border border-zinc-200 bg-white px-2 py-1 font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
             >
               <FrameCorners size={13} />
               <span>
-                {fullPageView
-                  ? isVi
-                    ? 'Toàn trang'
-                    : 'Full page'
-                  : isVi
-                    ? 'Cắt ngữ cảnh'
-                    : 'Context crop'}
+                {fullPageView ? t('recall.fullPage') : t('recall.contextCrop')}
               </span>
             </button>
             <label className="hidden items-center gap-1 text-zinc-500 sm:flex cursor-pointer">
@@ -380,13 +350,13 @@ function ActiveRecallModalContent() {
                 onChange={(e) => setUseLightPaper(e.target.checked)}
                 className="accent-blue-600"
               />
-              <span>{isVi ? 'Giấy sáng' : 'Light paper'}</span>
+              <span>{t('recall.lightPaper')}</span>
             </label>
             {stats.total > 0 && (
               <button
                 type="button"
                 onClick={handleReset}
-                title={isVi ? 'Đặt lại tiến độ' : 'Reset progress'}
+                title={t('recall.resetProgress')}
                 className="rounded-md p-1 text-zinc-400 hover:bg-zinc-200/70 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
               >
                 <ArrowCounterClockwise size={14} />
@@ -401,28 +371,20 @@ function ActiveRecallModalContent() {
             <div className="flex flex-col items-center justify-center gap-3 py-14 text-center">
               <Cards size={44} className="text-zinc-300 dark:text-zinc-600" />
               <div className="text-sm font-medium text-zinc-700 dark:text-zinc-200">
-                {isVi
-                  ? 'Sổ tay này chưa có miếng che Tape nào'
-                  : 'No study tape blocks in this notebook yet'}
+                {t('recall.emptyTitle')}
               </div>
               <p className="max-w-sm text-xs text-zinc-500">
-                {isVi
-                  ? 'Chọn công cụ Tape trên thanh vẽ để che định nghĩa, đáp án hoặc công thức. Mỗi miếng che sẽ tự động trở thành một thẻ ôn tập và xuất được sang Anki (.apkg).'
-                  : 'Select the Tape tool to cover definitions, answers, or formulas. Each tape block automatically becomes a spaced-repetition flashcard and can be exported to Anki (.apkg).'}
+                {t('recall.emptyDesc')}
               </p>
             </div>
           ) : !currentCard ? (
             <div className="flex flex-col items-center justify-center gap-3 py-14 text-center">
               <CheckCircle size={48} weight="duotone" className="text-emerald-500" />
               <div className="text-base font-semibold text-zinc-800 dark:text-zinc-100">
-                {isVi
-                  ? 'Bạn đã hoàn thành các thẻ cần ôn hôm nay!'
-                  : "You're all caught up for today!"}
+                {t('recall.caughtUpTitle')}
               </div>
               <p className="max-w-sm text-xs text-zinc-500">
-                {isVi
-                  ? `Tổng cộng ${stats.total} thẻ trong sổ này đã được lên lịch lặp lại ngắt quãng.`
-                  : `All ${stats.total} cards in this notebook are scheduled for later review.`}
+                {t('recall.caughtUpDesc', { count: stats.total })}
               </p>
               <div className="mt-2 flex items-center gap-2">
                 <button
@@ -434,7 +396,7 @@ function ActiveRecallModalContent() {
                   }}
                   className="rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
                 >
-                  {isVi ? 'Ôn lại tất cả thẻ' : 'Review all cards'}
+                  {t('recall.reviewAll')}
                 </button>
                 <button
                   type="button"
@@ -443,7 +405,7 @@ function ActiveRecallModalContent() {
                   className="flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
                 >
                   <DownloadSimple size={14} />
-                  <span>{isVi ? 'Xuất Anki (.apkg)' : 'Export Anki (.apkg)'}</span>
+                  <span>{t('recall.exportAnkiBtn')}</span>
                 </button>
               </div>
             </div>
@@ -452,9 +414,11 @@ function ActiveRecallModalContent() {
               {/* Card metadata */}
               <div className="flex items-center justify-between text-xs text-zinc-500">
                 <span>
-                  {isVi
-                    ? `Trang ${currentCard.pageIndex + 1} · Thẻ ${cursor + 1}/${queue.length}`
-                    : `Page ${currentCard.pageIndex + 1} · Card ${cursor + 1}/${queue.length}`}
+                  {t('recall.cardProgress', {
+                    page: currentCard.pageIndex + 1,
+                    current: cursor + 1,
+                    total: queue.length,
+                  })}
                 </span>
                 <button
                   type="button"
@@ -465,7 +429,7 @@ function ActiveRecallModalContent() {
                   className="flex items-center gap-1 text-blue-600 hover:underline dark:text-blue-400"
                 >
                   <ArrowSquareOut size={13} />
-                  <span>{isVi ? 'Mở trang này' : 'Jump to page'}</span>
+                  <span>{t('recall.jumpToPage')}</span>
                 </button>
               </div>
 
@@ -477,7 +441,7 @@ function ActiveRecallModalContent() {
               >
                 {renderLoading || !cardImageUrl ? (
                   <div className="text-xs text-zinc-400">
-                    {isVi ? 'Đang dựng thẻ...' : 'Rendering card...'}
+                    {t('recall.renderingCard')}
                   </div>
                 ) : (
                   <img
@@ -489,13 +453,7 @@ function ActiveRecallModalContent() {
                 <span className="absolute right-3 bottom-3 flex items-center gap-1 rounded-full bg-zinc-900/75 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-xs">
                   {revealed ? <EyeSlash size={12} /> : <Eye size={12} />}
                   <span>
-                    {revealed
-                      ? isVi
-                        ? 'Che lại (Space)'
-                        : 'Hide (Space)'
-                      : isVi
-                        ? 'Hiện đáp án (Space)'
-                        : 'Reveal (Space)'}
+                    {revealed ? t('recall.hideAnswer') : t('recall.revealAnswer')}
                   </span>
                 </span>
               </button>
@@ -507,7 +465,7 @@ function ActiveRecallModalContent() {
                   onClick={() => setRevealed(true)}
                   className="w-full rounded-xl bg-blue-600 py-2.5 text-sm font-medium text-white shadow-sm hover:bg-blue-700 active:scale-[0.99] transition-all"
                 >
-                  {isVi ? 'Hiện đáp án (Space)' : 'Show Answer (Space)'}
+                  {t('recall.showAnswer')}
                 </button>
               ) : (
                 <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
