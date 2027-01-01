@@ -14,6 +14,7 @@ import {
   type SlashTriggerMatch,
 } from '../engine/slashCommands';
 import { useT } from '../i18n';
+import type { MermaidOptions } from '../types/note';
 
 export interface LiveMarkdownEditorHandle {
   focus: () => void;
@@ -31,6 +32,7 @@ interface Props {
   fontFamily?: 'sans' | 'mono' | 'serif';
   placeholder?: string;
   livePreview?: boolean;
+  mermaidOptions?: MermaidOptions;
   minHeightPx?: number;
   maxHeightPx?: number;
   autoFocus?: boolean;
@@ -72,6 +74,7 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorHandle, Props>(
       fontFamily = 'sans',
       placeholder = '',
       livePreview = true,
+      mermaidOptions,
       minHeightPx = 72,
       maxHeightPx,
       autoFocus = false,
@@ -202,7 +205,7 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorHandle, Props>(
           markdown(),
           EditorView.lineWrapping,
           cmPlaceholder(placeholder),
-          createLiveMarkdownExtension({ enabled: livePreview, darkMode }),
+          createLiveMarkdownExtension({ enabled: livePreview, darkMode, mermaidOptions }),
           Prec.high(
             keymap.of([
               {
@@ -342,14 +345,14 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorHandle, Props>(
       }
     }, [value]);
 
-    // Sync Live Preview toggle & darkMode dynamically
+    // Sync Live Preview toggle, darkMode & mermaidOptions dynamically
     useEffect(() => {
       const view = viewRef.current;
       if (!view) return;
       view.dispatch({
-        effects: setLivePreviewConfig.of({ enabled: livePreview, darkMode }),
+        effects: setLivePreviewConfig.of({ enabled: livePreview, darkMode, mermaidOptions }),
       });
-    }, [livePreview, darkMode]);
+    }, [livePreview, darkMode, mermaidOptions]);
 
     const fontClass =
       fontFamily === 'mono'

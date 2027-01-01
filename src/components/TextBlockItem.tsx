@@ -948,6 +948,7 @@ export function TextBlockItem({
             fontFamily={block.fontFamily ?? 'sans'}
             placeholder={t('text.placeholder')}
             livePreview={true}
+            mermaidOptions={block.mermaidOptions}
             autoFocus={true}
             minHeightPx={Math.max(72, Math.round(block.height * zoom))}
             maxHeightPx={Math.max(260, Math.round(window.innerHeight * 0.6))}

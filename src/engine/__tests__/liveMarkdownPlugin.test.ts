@@ -43,4 +43,81 @@ describe('Obsidian-style Live Preview parser', () => {
     const html = renderMarkdownWithMath('Note: ==important==');
     expect(html).toContain('<mark class="inkfolio-mark">important</mark>');
   });
+
+  it('hides bold delimiters wrapping inline code and nested italic (e.g. **`OPEN`:**)', () => {
+    const doc = '- **`OPEN`:** Thiết lập kết nối TCP và **chữ *nghiêng* lồng nhau**';
+    const atStart = inspectLivePreviewRanges(doc, 0, 0);
+    const boldDelims = atStart.hiddenInlineDelimiters.filter((d) => d.kind === 'bold');
+    const codeDelims = atStart.hiddenInlineDelimiters.filter((d) => d.kind === 'code');
+    const italicDelims = atStart.hiddenInlineDelimiters.filter((d) => d.kind === 'italic');
+    expect(boldDelims).toHaveLength(4); // 2 bold spans => 4 delimiters
+    expect(codeDelims).toHaveLength(2); // `OPEN` => 2 backticks
+    expect(italicDelims).toHaveLength(2); // *nghiêng* => 2 asterisks
+
+    // Asterisks inside inline code must NOT be parsed as italic
+    const codeWithStars = 'Code `a * b * c` end';
+    const res = inspectLivePreviewRanges(codeWithStars, 0, 0);
+    expect(res.hiddenInlineDelimiters.filter((d) => d.kind === 'italic')).toHaveLength(0);
+    expect(res.hiddenInlineDelimiters.filter((d) => d.kind === 'code')).toHaveLength(2);
+  });
+
+  it('detects GFM tables for Live Preview rendering when cursor is outside and reveals raw Markdown when cursor enters', () => {
+    const doc = [
+      'Intro text',
+      '',
+      '| Loại Router | Vai trò |',
+      '| :--- | :--- |',
+      '| **Internal Router** | Nằm trong Local Area |',
+      '| **ABR** | Nằm ở biên Area 0 |',
+      '',
+      'Outro',
+    ].join('\n');
+
+    const atStart = inspectLivePreviewRanges(doc, 0, 0);
+    expect(atStart.tableBlocks).toHaveLength(1);
+    const tbl = atStart.tableBlocks[0];
+    expect(doc.slice(tbl.from, tbl.to)).toContain('| Loại Router | Vai trò |');
+    expect(doc.slice(tbl.from, tbl.to)).toContain('| **ABR** | Nằm ở biên Area 0 |');
+
+    // Cursor inside table -> raw Markdown shown for editing
+    const insideTablePos = doc.indexOf('Internal Router');
+    const inTable = inspectLivePreviewRanges(doc, insideTablePos, insideTablePos);
+    expect(inTable.tableBlocks).toHaveLength(0);
+  });
+
+  it('supports underscore __bold__ and _italic_ without mangling snake_case identifiers', () => {
+    const doc = '__bold__ and _italic_ and ___both___ but keep snake_case_var intact';
+    const atEnd = inspectLivePreviewRanges(doc, doc.length, doc.length);
+    const bold = atEnd.hiddenInlineDelimiters.filter((d) => d.kind === 'bold');
+    const italic = atEnd.hiddenInlineDelimiters.filter((d) => d.kind === 'italic');
+    const both = atEnd.hiddenInlineDelimiters.filter((d) => d.kind === 'bold-italic');
+    expect(bold).toHaveLength(2);
+    expect(italic).toHaveLength(2);
+    expect(both).toHaveLength(2);
+  });
+
+  it('hides non-mermaid code block fences when cursor is outside and supports double-backtick inline code', () => {
+    const doc = 'Inline ``a `b` c`` here\n\n```python\nprint("hi")\n```\n\nEnd';
+    const atEnd = inspectLivePreviewRanges(doc, doc.length, doc.length);
+    expect(atEnd.hiddenCodeFences).toHaveLength(1);
+    expect(atEnd.hiddenCodeFences[0].lang).toBe('python');
+    const codeDelims = atEnd.hiddenInlineDelimiters.filter((d) => d.kind === 'code');
+    expect(codeDelims).toHaveLength(2);
+    expect(codeDelims[0].to - codeDelims[0].from).toBe(2);
+  });
+
+  it('detects Obsidian callouts in Live Preview & View Mode and keeps ![alt](url) separate from links', () => {
+    const doc = '> [!WARNING] Lưu ý BGP\n> Cần mở cổng 179\n\n![Sơ đồ](https://example.com/bgp.png) và [Tài liệu](https://example.com)';
+    const atStart = inspectLivePreviewRanges(doc, 0, 0);
+    expect(atStart.calloutBlocks).toHaveLength(1);
+    expect(atStart.calloutBlocks[0].type).toBe('warning');
+    expect(atStart.imageWidgets).toHaveLength(1);
+    expect(atStart.imageWidgets[0].alt).toBe('Sơ đồ');
+    // Only the real link [Tài liệu](...) should have link delimiters, not ![Sơ đồ](...)
+    expect(atStart.hiddenInlineDelimiters.filter((d) => d.kind === 'link')).toHaveLength(2);
+
+    const viewHtml = renderMarkdownWithMath('> [!TIP] Mẹo nhanh\n> Dùng `show ip bgp`');
+    expect(viewHtml).toContain('inkfolio-callout-tip');
+    expect(viewHtml).toContain('Mẹo nhanh');
+  });
 });

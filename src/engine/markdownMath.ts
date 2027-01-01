@@ -78,6 +78,28 @@ export function renderMarkdownWithMath(
     gfm: true,
   }) as string;
 
+  // 2c. Convert Obsidian-style callout blockquotes (<blockquote><p>[!TYPE] Title<br>...) into styled callout divs
+  html = html.replace(
+    /<blockquote>\s*<p>\[!([a-zA-Z]+)\][+-]?(?:[ \t]*([^\n<]*?))?(?:<br\s*\/?>|\n)?([\s\S]*?)<\/blockquote>/g,
+    (_full, rawType: string, customTitle: string | undefined, rest: string) => {
+      const lower = rawType.toLowerCase();
+      const tone =
+        lower === 'tip' || lower === 'hint' || lower === 'success' || lower === 'check' || lower === 'done'
+          ? 'tip'
+          : lower === 'warning' || lower === 'caution' || lower === 'attention'
+            ? 'warning'
+            : lower === 'danger' || lower === 'error' || lower === 'bug' || lower === 'failure' || lower === 'fail'
+              ? 'danger'
+              : lower === 'important' || lower === 'example' || lower === 'question' || lower === 'faq' || lower === 'quote'
+                ? 'purple'
+                : 'info';
+      const defaultLabel = rawType.charAt(0).toUpperCase() + rawType.slice(1).toLowerCase();
+      const titleText = customTitle?.trim() ? customTitle.trim() : defaultLabel;
+      const cleanedRest = rest.trim().startsWith('</p>') ? rest.trim().slice(4) : `<p>${rest}`;
+      return `<div class="inkfolio-callout inkfolio-callout-${tone}"><div class="inkfolio-callout-title">${escapeHtml(titleText)}</div><div class="inkfolio-callout-body">${cleanedRest}</div></div>`;
+    }
+  );
+
   // 3. Substitute KaTeX only in text nodes (never inside HTML tag attributes)
   //    and ALWAYS before DOMPurify.sanitize so broken-out markup can never bypass sanitization.
   if (mathTokens.length > 0) {

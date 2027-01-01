@@ -509,6 +509,7 @@ export function TextBlockEditorModal({ pageId, block, darkMode, onClose }: Props
                   fontFamily={fontFamily}
                   placeholder={t('text.placeholder')}
                   livePreview={livePreview}
+                  mermaidOptions={block.mermaidOptions}
                   autoFocus={true}
                   minHeightPx={260}
                   className="flex-1"
