@@ -1205,4 +1205,692 @@ test.describe('InkFolio E2E Suite', () => {
     expect(alertTriggered).toBe(false);
     expect(errors).toEqual([]);
   });
+
+  test('Pomodoro timer controls and Active Recall flashcard review work end-to-end', async ({
+    page,
+  }) => {
+    const errors = trackConsoleErrors(page);
+    await seedEnglishLocale(page);
+    await page.addInitScript(() => {
+      try {
+        localStorage.setItem('inkfolio:onboarding_done', '1');
+      } catch {
+        // Ignore storage failures
+      }
+    });
+
+    await page.goto('/app/');
+    await page.waitForSelector('header');
+    await page.waitForSelector('canvas');
+
+    // 1. Open grouped Study Hub -> PomodoroTimer: open popover, switch preset, set custom duration, start countdown, reset
+    const studyBtn = page.getByTestId('topbar-study-btn');
+    await studyBtn.click();
+    const pomodoroBtn = page.getByTestId('pomodoro-btn');
+    await pomodoroBtn.click();
+    await expect(page.getByText('25:00')).toBeVisible();
+
+    await page.getByRole('button', { name: 'Break 5m' }).click();
+    await expect(page.getByText('05:00')).toBeVisible();
+
+    const customInput = page.locator('input[type="number"][max="180"]');
+    await customInput.fill('1');
+    await page.getByRole('button', { name: 'Set', exact: true }).click();
+    await expect(page.getByText('01:00')).toBeVisible();
+
+    await page.getByRole('button', { name: 'Start', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
+    await expect(pomodoroBtn).toContainText('00:59', { timeout: 3_000 });
+
+    await page.getByTitle('Reset', { exact: true }).click();
+    await expect(page.getByText('05:00')).toBeVisible();
+    await pomodoroBtn.click();
+
+    // 2. ActiveRecallModal: verify empty state when no study tapes exist
+    const recallBtn = page.getByTestId('topbar-active-recall-btn');
+    await recallBtn.click();
+    const recallDialog = page.getByRole('dialog');
+    await expect(recallDialog).toBeVisible();
+    await expect(recallDialog.getByRole('button', { name: 'Anki (.apkg)' })).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await expect(recallDialog).toHaveCount(0);
+
+    // 3. Draw a Study Tape stroke on the canvas -> badge count appears -> review card in Active Recall
+    const firstPage = page.locator('[id^="page-"]').first();
+    const box = await firstPage.boundingBox();
+    expect(box).not.toBeNull();
+
+    await page.getByTestId('tool-tape-btn').click();
+    await page.mouse.move(box!.x + 140, box!.y + 220);
+    await page.mouse.down();
+    await page.mouse.move(box!.x + 320, box!.y + 260, { steps: 6 });
+    await page.mouse.up();
+
+    await expect(studyBtn).toContainText('1');
+    await studyBtn.click();
+    await expect(recallBtn).toContainText('1');
+    await recallBtn.click();
+    await expect(recallDialog).toBeVisible();
+    await expect(recallDialog.getByRole('button', { name: 'Anki (.apkg)' })).toBeEnabled();
+
+    // Card image renders, then reveal and rate Good -> deck transitions to caught-up state
+    await expect(recallDialog.locator('img[alt="Question"]')).toBeVisible({ timeout: 10_000 });
+    await recallDialog.getByRole('button', { name: /Show answer/i }).click();
+    await expect(recallDialog.locator('img[alt="Answer"]')).toBeVisible();
+    await recallDialog.getByRole('button', { name: /\[3\]/ }).click();
+    await expect(recallDialog.getByRole('button', { name: /Show answer/i })).toHaveCount(0);
+
+    await page.keyboard.press('Escape');
+    await expect(recallDialog).toHaveCount(0);
+
+    expect(errors).toEqual([]);
+  });
+
+  test('Time-Synced Ink & Audio Replay scrubber, speed, ink toggle, and Alt+Click stroke seek work end-to-end', async ({
+    page,
+  }) => {
+    const errors = trackConsoleErrors(page);
+    await seedEnglishLocale(page);
+    await page.addInitScript(() => {
+      try {
+        localStorage.setItem('inkfolio:onboarding_done', '1');
+      } catch {
+        // Ignore storage failures
+      }
+    });
+
+    await page.goto('/app/');
+    await page.waitForSelector('header');
+    await page.waitForSelector('canvas');
+
+    // Seed a valid 1-second silent PCM WAV asset + 30s AudioRecording + two time-synced strokes into IndexedDB
+    await page.evaluate(async () => {
+      // Build minimal 8-bit mono 8kHz 30-second silent WAV (44-byte header + 240,000 bytes silence)
+      const sampleRate = 8000;
+      const durationSec = 30;
+      const dataSize = sampleRate * durationSec;
+      const buf = new ArrayBuffer(44 + dataSize);
+      const view = new DataView(buf);
+      const writeStr = (off: number, s: string) => {
+        for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i));
+      };
+      writeStr(0, 'RIFF');
+      view.setUint32(4, 36 + dataSize, true);
+      writeStr(8, 'WAVE');
+      writeStr(12, 'fmt ');
+      view.setUint32(16, 16, true);
+      view.setUint16(20, 1, true);
+      view.setUint16(22, 1, true);
+      view.setUint32(24, sampleRate, true);
+      view.setUint32(28, sampleRate, true);
+      view.setUint16(32, 1, true);
+      view.setUint16(34, 8, true);
+      writeStr(36, 'data');
+      view.setUint32(40, dataSize, true);
+      new Uint8Array(buf, 44).fill(128);
+      const wavBlob = new Blob([buf], { type: 'audio/wav' });
+
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const req = indexedDB.open('inkfolio-db');
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+      try {
+        const startedAt = Date.now() - 60_000;
+        const recId = 'rec-e2e-sync';
+        const assetId = 'audio-e2e-sync';
+
+        await new Promise<void>((resolve, reject) => {
+          const tx = db.transaction('assets', 'readwrite');
+          tx.objectStore('assets').put({
+            id: assetId,
+            mimeType: 'audio/wav',
+            name: 'Lecture Sync Test',
+            blob: wavBlob,
+            createdAt: startedAt,
+          });
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+        });
+
+        const notebooks = await new Promise<Array<Record<string, unknown>>>((resolve, reject) => {
+          const tx = db.transaction('notebooks', 'readonly');
+          const req = tx.objectStore('notebooks').getAll();
+          req.onsuccess = () => resolve(req.result as Array<Record<string, unknown>>);
+          req.onerror = () => reject(req.error);
+        });
+        const nb = notebooks[0];
+        const pages = (nb.pages as Array<Record<string, unknown>>) ?? [];
+        const p0 = pages[0];
+        const existingStrokes = (p0.strokes as Array<Record<string, unknown>>) ?? [];
+        p0.audioRecordings = [
+          {
+            id: recId,
+            assetId,
+            name: 'Lecture Sync Test',
+            startedAt,
+            durationMs: 30_000,
+          },
+        ];
+        p0.strokes = [
+          ...existingStrokes,
+          {
+            id: 'stroke-sync-1',
+            tool: 'ballpoint',
+            color: '#18181b',
+            size: 4,
+            opacity: 1,
+            audioRecordingId: recId,
+            audioOffsetMs: 2_000,
+            points: [
+              { x: 120, y: 180, pressure: 0.5, tiltX: 0, tiltY: 0, t: startedAt + 2_000 },
+              { x: 240, y: 180, pressure: 0.5, tiltX: 0, tiltY: 0, t: startedAt + 2_400 },
+            ],
+            bbox: { minX: 116, minY: 176, maxX: 244, maxY: 184 },
+          },
+          {
+            id: 'stroke-sync-2',
+            tool: 'ballpoint',
+            color: '#2563eb',
+            size: 4,
+            opacity: 1,
+            audioRecordingId: recId,
+            audioOffsetMs: 15_000,
+            points: [
+              { x: 120, y: 260, pressure: 0.5, tiltX: 0, tiltY: 0, t: startedAt + 15_000 },
+              { x: 280, y: 260, pressure: 0.5, tiltX: 0, tiltY: 0, t: startedAt + 15_500 },
+            ],
+            bbox: { minX: 116, minY: 256, maxX: 284, maxY: 264 },
+          },
+        ];
+
+        await new Promise<void>((resolve, reject) => {
+          const tx = db.transaction('notebooks', 'readwrite');
+          tx.objectStore('notebooks').put(nb);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+        });
+      } finally {
+        db.close();
+      }
+    });
+
+    await page.reload();
+    await page.waitForSelector('header');
+    await page.waitForSelector('canvas');
+
+    // Open grouped Study Hub -> play seeded recording -> floating AudioReplayBar opens
+    const studyBtn = page.getByTestId('topbar-study-btn');
+    await studyBtn.click();
+    await page.getByRole('button', { name: /Lecture Sync Test/i }).click();
+
+    const replayBar = page.getByTestId('audio-replay-bar');
+    await expect(replayBar).toBeVisible();
+    await expect(page.getByTestId('audio-replay-time')).toContainText('/ 00:30');
+
+    // Cycle playback speed 1x -> 1.25x
+    const speedBtn = page.getByTestId('audio-replay-speed');
+    await expect(speedBtn).toHaveText('1x');
+    await speedBtn.click();
+    await expect(speedBtn).toHaveText('1.25x');
+
+    // Toggle Ink Replay dimming mode
+    const inkToggle = page.getByTestId('audio-replay-ink-toggle');
+    await expect(inkToggle).toHaveAttribute('aria-pressed', 'true');
+    await inkToggle.click();
+    await expect(inkToggle).toHaveAttribute('aria-pressed', 'false');
+    await inkToggle.click();
+    await expect(inkToggle).toHaveAttribute('aria-pressed', 'true');
+
+    // Forward 10s button advances time
+    await page.getByTestId('audio-replay-fwd10').click();
+    await expect(page.getByTestId('audio-replay-time')).toContainText('00:10 / 00:30');
+
+    // Alt+Click directly on the second synced stroke (x=200, y=260, offset=15s) -> jumps to 00:15
+    const firstPage = page.locator('[id^="page-"]').first();
+    const box = await firstPage.boundingBox();
+    expect(box).not.toBeNull();
+    await page.keyboard.down('Alt');
+    await page.mouse.click(box!.x + 200, box!.y + 260);
+    await page.keyboard.up('Alt');
+    await expect(page.getByTestId('audio-replay-time')).toContainText('00:15 / 00:30');
+
+    // Close replay bar cleanly
+    await page.getByTestId('audio-replay-close').click();
+    await expect(replayBar).toHaveCount(0);
+
+    expect(errors).toEqual([]);
+  });
+
+  test('Zoom Box magnified writing panel draws ink, auto-advances on right zone, and carriage-returns on newline', async ({
+    page,
+  }) => {
+    const errors = trackConsoleErrors(page);
+    await seedEnglishLocale(page);
+    await page.addInitScript(() => {
+      try {
+        localStorage.setItem('inkfolio:onboarding_done', '1');
+      } catch {
+        // Ignore storage failures
+      }
+    });
+
+    await page.goto('/app/');
+    await page.waitForSelector('header');
+    await page.waitForSelector('canvas');
+
+    // Open Zoom Box from floating toolbar
+    await page.getByTestId('toolbar-zoombox-btn').click();
+    const panel = page.getByTestId('zoom-box-panel');
+    const frame = page.getByTestId('zoom-box-frame');
+    await expect(panel).toBeVisible();
+    await expect(frame).toBeVisible();
+
+    // Move Zoom Box to left side first so there is plenty of room to auto-advance right
+    await page.getByTestId('zoom-box-left').click();
+    await page.getByTestId('zoom-box-left').click();
+
+    const frameBefore = await frame.boundingBox();
+    expect(frameBefore).not.toBeNull();
+
+    // Draw a stroke inside Zoom Box canvas entering the right-hand blue Auto-Advance zone (>72%)
+    const zbCanvas = page.getByTestId('zoom-box-canvas');
+    const zbBox = await zbCanvas.boundingBox();
+    expect(zbBox).not.toBeNull();
+    await page.mouse.move(zbBox!.x + zbBox!.width * 0.4, zbBox!.y + zbBox!.height * 0.5);
+    await page.mouse.down();
+    await page.mouse.move(zbBox!.x + zbBox!.width * 0.85, zbBox!.y + zbBox!.height * 0.5, {
+      steps: 8,
+    });
+    await page.mouse.up();
+
+    // Target frame must auto-advance right
+    await expect
+      .poll(async () => (await frame.boundingBox())?.x ?? 0, { timeout: 3_000 })
+      .toBeGreaterThan(frameBefore!.x + 20);
+
+    const frameAfterAdvance = await frame.boundingBox();
+    expect(frameAfterAdvance).not.toBeNull();
+
+    // Click Return (New Line) -> frame must move down to the next line
+    await page.getByTestId('zoom-box-newline').click();
+    await expect
+      .poll(async () => (await frame.boundingBox())?.y ?? 0, { timeout: 3_000 })
+      .toBeGreaterThan(frameAfterAdvance!.y + 10);
+
+    // Close Zoom Box cleanly
+    await page.getByTestId('zoom-box-close').click();
+    await expect(panel).toHaveCount(0);
+    await expect(frame).toHaveCount(0);
+
+    expect(errors).toEqual([]);
+  });
+
+  test('Custom Stamps from Lasso saves, persists across reload, inserts, and deletes cleanly', async ({
+    page,
+  }) => {
+    const errors = trackConsoleErrors(page);
+    await seedEnglishLocale(page);
+    await page.addInitScript(() => {
+      try {
+        localStorage.setItem('inkfolio:onboarding_done', '1');
+      } catch {
+        // Ignore storage failures
+      }
+    });
+    await page.goto('/app/');
+    await page.waitForSelector('header');
+    await page.waitForSelector('canvas');
+
+    // Open Stamps popover and insert a built-in stamp (which auto-selects its strokes in Lasso SelectionOverlay)
+    await page.getByTestId('toolbar-stamps-btn').click();
+    const popover = page.getByTestId('stamps-popover');
+    await expect(popover).toBeVisible();
+    await popover.locator('button').last().click();
+
+    // Lasso SelectionOverlay must appear with the Save as Custom Stamp button
+    const saveStampBtn = page.getByTestId('lasso-save-stamp-btn');
+    await expect(saveStampBtn).toBeVisible();
+    await saveStampBtn.click();
+
+    const nameInput = page.getByTestId('lasso-stamp-name-input');
+    await expect(nameInput).toBeVisible();
+    await nameInput.fill('Mạch RC');
+    await page.getByTestId('lasso-stamp-confirm-btn').click();
+
+    // Open Stamps popover -> "Mạch RC" custom stamp must appear with SVG preview
+    await page.getByTestId('toolbar-stamps-btn').click();
+    const customItem = page.getByTestId('custom-stamp-item').filter({ hasText: 'Mạch RC' });
+    await expect(customItem).toBeVisible();
+    await expect(customItem.locator('svg path').first()).toBeVisible();
+
+    // Click custom stamp to insert a copy onto the page
+    await customItem.locator('button').first().click();
+    await expect(popover).toHaveCount(0);
+    await expect(page.getByTestId('lasso-save-stamp-btn')).toBeVisible();
+
+    // Reload page -> custom stamp must persist in IndexedDB
+    await page.reload();
+    await page.waitForSelector('header');
+    await page.waitForSelector('canvas');
+    await page.getByTestId('toolbar-stamps-btn').click();
+    const persistedItem = page.getByTestId('custom-stamp-item').filter({ hasText: 'Mạch RC' });
+    await expect(persistedItem).toBeVisible();
+
+    // Delete custom stamp cleanly
+    await persistedItem.hover();
+    await persistedItem.getByTestId('custom-stamp-delete-btn').click();
+    await expect(persistedItem).toHaveCount(0);
+
+    expect(errors).toEqual([]);
+  });
+
+  test('mobile touch UX enforces 44px touch targets, long-press context menu, and virtual keyboard inset', async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({
+      viewport: { width: 768, height: 1024 },
+      hasTouch: true,
+      isMobile: true,
+      deviceScaleFactor: 2,
+    });
+    const page = await context.newPage();
+    try {
+      const errors = trackConsoleErrors(page);
+      await seedEnglishLocale(page);
+      await page.addInitScript(() => {
+        try {
+          localStorage.setItem('inkfolio:onboarding_done', '1');
+        } catch {
+          // Ignore storage failures
+        }
+      });
+
+      await page.goto('/app/');
+      await page.waitForSelector('header');
+      await page.waitForSelector('canvas');
+
+      // Coarse pointer media query must be active in mobile/tablet emulation
+      const isCoarsePointer = await page.evaluate(
+        () => window.matchMedia('(pointer: coarse)').matches
+      );
+      expect(isCoarsePointer).toBe(true);
+
+      // Visible buttons in header and floating toolbar must meet >= 44px touch target
+      const undersizedButtons = await page.evaluate(() => {
+        const selectors = "header button, [role='toolbar'] button";
+        const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>(selectors));
+        return buttons
+          .filter((btn) => {
+            const rect = btn.getBoundingClientRect();
+            const style = window.getComputedStyle(btn);
+            return (
+              rect.width > 0 &&
+              rect.height > 0 &&
+              style.visibility !== 'hidden' &&
+              style.display !== 'none'
+            );
+          })
+          .filter((btn) => {
+            const rect = btn.getBoundingClientRect();
+            return rect.width < 43.5 || rect.height < 43.5;
+          })
+          .map((btn) => ({
+            title: btn.title || btn.getAttribute('aria-label') || btn.textContent?.trim() || 'btn',
+            w: Math.round(btn.getBoundingClientRect().width),
+            h: Math.round(btn.getBoundingClientRect().height),
+          }));
+      });
+      expect(undersizedButtons).toEqual([]);
+
+      // Canvas must suppress text selection on coarse-pointer devices
+      const canvasUserSelect = await page.evaluate(() => {
+        const canvas = document.querySelector('canvas');
+        return canvas ? window.getComputedStyle(canvas).userSelect : '';
+      });
+      expect(canvasUserSelect).toBe('none');
+
+      // Switch to Pan tool so single-finger touch interactions are handled by the pan/long-press path
+      await page.getByTestId('tool-pan-btn').click();
+
+      const activeCanvas = page.locator('[id^="page-"]').first().locator('canvas').last();
+      const box = await activeCanvas.boundingBox();
+      expect(box).not.toBeNull();
+      const touchX = Math.round(box!.x + box!.width * 0.45);
+      const touchY = Math.round(box!.y + box!.height * 0.35);
+
+      // 1) Dragging > 10px during hold must cancel the long-press context menu
+      await activeCanvas.evaluate(
+        (el, coords) => {
+          el.dispatchEvent(
+            new PointerEvent('pointerdown', {
+              bubbles: true,
+              cancelable: true,
+              pointerId: 101,
+              pointerType: 'touch',
+              isPrimary: true,
+              button: 0,
+              buttons: 1,
+              clientX: coords.x,
+              clientY: coords.y,
+            })
+          );
+        },
+        { x: touchX, y: touchY }
+      );
+      await page.waitForTimeout(150);
+      await activeCanvas.evaluate(
+        (el, coords) => {
+          el.dispatchEvent(
+            new PointerEvent('pointermove', {
+              bubbles: true,
+              cancelable: true,
+              pointerId: 101,
+              pointerType: 'touch',
+              isPrimary: true,
+              button: 0,
+              buttons: 1,
+              clientX: coords.x + 36,
+              clientY: coords.y + 24,
+            })
+          );
+        },
+        { x: touchX, y: touchY }
+      );
+      await page.waitForTimeout(500);
+      await activeCanvas.evaluate(
+        (el, coords) => {
+          el.dispatchEvent(
+            new PointerEvent('pointerup', {
+              bubbles: true,
+              cancelable: true,
+              pointerId: 101,
+              pointerType: 'touch',
+              isPrimary: true,
+              button: 0,
+              buttons: 0,
+              clientX: coords.x + 36,
+              clientY: coords.y + 24,
+            })
+          );
+        },
+        { x: touchX, y: touchY }
+      );
+      await expect(page.getByTestId('page-context-menu')).toHaveCount(0);
+
+      // 2) Holding stationary for >= 520ms must open PageContextMenu with 44px touch targets
+      await activeCanvas.evaluate(
+        (el, coords) => {
+          el.dispatchEvent(
+            new PointerEvent('pointerdown', {
+              bubbles: true,
+              cancelable: true,
+              pointerId: 102,
+              pointerType: 'touch',
+              isPrimary: true,
+              button: 0,
+              buttons: 1,
+              clientX: coords.x,
+              clientY: coords.y,
+            })
+          );
+        },
+        { x: touchX, y: touchY }
+      );
+
+      const contextMenu = page.getByTestId('page-context-menu');
+      await expect(contextMenu).toBeVisible({ timeout: 2_000 });
+
+      await activeCanvas.evaluate(
+        (el, coords) => {
+          el.dispatchEvent(
+            new PointerEvent('pointerup', {
+              bubbles: true,
+              cancelable: true,
+              pointerId: 102,
+              pointerType: 'touch',
+              isPrimary: true,
+              button: 0,
+              buttons: 0,
+              clientX: coords.x,
+              clientY: coords.y,
+            })
+          );
+        },
+        { x: touchX, y: touchY }
+      );
+
+      const undersizedMenuButtons = await contextMenu.evaluate((menuEl) => {
+        const buttons = Array.from(menuEl.querySelectorAll<HTMLButtonElement>('button'));
+        return buttons
+          .filter((btn) => {
+            const rect = btn.getBoundingClientRect();
+            return rect.width > 0 && rect.height > 0 && rect.height < 43.5;
+          })
+          .map((btn) => ({
+            text: btn.textContent?.trim() || 'btn',
+            h: Math.round(btn.getBoundingClientRect().height),
+          }));
+      });
+      expect(undersizedMenuButtons).toEqual([]);
+
+      // 3) Virtual keyboard inset CSS variable dynamically expands canvas bottom padding
+      const paddingDelta = await page.evaluate(() => {
+        const main = document.querySelector('main');
+        const scrollHost = main?.querySelector<HTMLElement>('div[style*="inkfolio-kb-inset"]');
+        if (!scrollHost) return -1;
+        const before = Number.parseFloat(window.getComputedStyle(scrollHost).paddingBottom) || 0;
+        document.documentElement.style.setProperty('--inkfolio-kb-inset', '300px');
+        const after = Number.parseFloat(window.getComputedStyle(scrollHost).paddingBottom) || 0;
+        document.documentElement.style.setProperty('--inkfolio-kb-inset', '0px');
+        return Math.round(after - before);
+      });
+      expect(paddingDelta).toBe(300);
+
+      expect(errors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('Wikilinks [[Notebook#Page]] render, navigate to target page, and appear in Backlinks panel', async ({
+    page,
+  }) => {
+    const errors = trackConsoleErrors(page);
+    await seedEnglishLocale(page);
+    await page.addInitScript(() => {
+      try {
+        localStorage.setItem('inkfolio:onboarding_done', '1');
+      } catch {
+        // Ignore storage failures
+      }
+    });
+
+    await page.goto('/app/');
+    await page.waitForSelector('header');
+    await page.waitForSelector('canvas');
+
+    // Create a text block on page 1 linking to page 2 via [[Welcome Notebook — InkFolio#2]]
+    const pageEl1 = page.locator('[id^="page-"]').first();
+    const box1 = await pageEl1.boundingBox();
+    expect(box1).not.toBeNull();
+
+    await page.getByTestId('tool-text-btn').click();
+    await page.mouse.click(box1!.x + 120, box1!.y + 260);
+    const editor = pageEl1.locator('[data-testid="live-markdown-editor"] .cm-content').first();
+    await expect(editor).toBeVisible();
+    await editor.fill('See [[Welcome Notebook — InkFolio#2]] for details.');
+    await page.mouse.click(box1!.x + 30, box1!.y + 30);
+
+    // Wikilink pill must render and clicking it must switch active page to page 2
+    const wikilink = pageEl1.locator('a.inkfolio-wikilink').first();
+    await expect(wikilink).toBeVisible();
+    await wikilink.click();
+
+    // Open Outline / Backlinks panel and verify incoming backlink shows up on page 2
+    await page.locator('header button[title*="Outline" i], header button[title*="TOC" i]').first().click();
+    await page.getByTestId('outline-backlinks-tab').click();
+    const backlinksPanel = page.getByTestId('backlinks-panel');
+    await expect(backlinksPanel).toBeVisible();
+    await expect(backlinksPanel).toContainText('Welcome Notebook — InkFolio');
+    await expect(backlinksPanel).toContainText('p.1');
+
+    expect(errors).toEqual([]);
+  });
+
+  test('Realtime Collab read-only link enforces view-only mode and Presenter mode broadcasts', async ({
+    browser,
+  }) => {
+    const context = await browser.newContext();
+    const hostPage = await context.newPage();
+    const viewerPage = await context.newPage();
+    try {
+      const hostErrors = trackConsoleErrors(hostPage);
+      const viewerErrors = trackConsoleErrors(viewerPage);
+      await seedEnglishLocale(hostPage);
+      await seedEnglishLocale(viewerPage);
+
+      await hostPage.goto('/app/');
+      await hostPage.waitForSelector('header');
+      await hostPage.waitForSelector('canvas');
+
+      // Start collab session on host, copy read-only URL, and enable Presenter mode
+      await hostPage.getByTestId('topbar-collab-btn').click();
+      await hostPage.getByTestId('collab-start-btn').click();
+      const roInput = hostPage.getByTestId('collab-readonly-url');
+      await expect(roInput).toBeVisible();
+      const roUrl = await roInput.inputValue();
+      expect(roUrl).toContain('#collab=');
+      expect(roUrl).toContain('role=view');
+
+      await hostPage.getByTestId('collab-present-btn').click();
+      await hostPage.keyboard.press('Escape');
+
+      // Open read-only link in viewer tab
+      await viewerPage.goto(roUrl);
+      await viewerPage.waitForSelector('header');
+      await viewerPage.waitForSelector('canvas');
+
+      // Viewer must see read-only notice inside Collab modal and must not have Presenter button
+      await viewerPage.getByTestId('topbar-collab-btn').click();
+      await expect(viewerPage.getByTestId('collab-readonly-notice')).toBeVisible();
+      await expect(viewerPage.getByTestId('collab-present-btn')).toHaveCount(0);
+      await viewerPage.keyboard.press('Escape');
+
+      // Attempt to draw on viewer canvas -> Undo must remain disabled (read-only blocks strokes)
+      const viewerPageEl = viewerPage.locator('[id^="page-"]').first();
+      const vBox = await viewerPageEl.boundingBox();
+      expect(vBox).not.toBeNull();
+      await viewerPage.mouse.move(vBox!.x + 120, vBox!.y + 200);
+      await viewerPage.mouse.down();
+      await viewerPage.mouse.move(vBox!.x + 240, vBox!.y + 240, { steps: 5 });
+      await viewerPage.mouse.up();
+      await expect(viewerPage.getByRole('button', { name: 'Undo' })).toBeDisabled();
+
+      expect(hostErrors).toEqual([]);
+      expect(viewerErrors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
 });

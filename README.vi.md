@@ -51,10 +51,10 @@ Lấy cảm hứng từ **Microsoft Journal**, kết hợp sức mạnh của **
 
 | Trải nghiệm cốt lõi | InkFolio mang lại |
 | :--- | :--- |
-| **Cảm giác viết tự nhiên** | `getCoalescedEvents()`, lực nhấn & độ nghiêng stylus, bật/tắt lực nhấn tức thì, nút tẩy đuôi bút |
-| **Cử chỉ không chạm nút** | **Gạch xóa (Scratch-out)**, **Giữ tay nắn hình (Hold-to-Shape)**, **Chống tỳ tay (Palm Rejection)** |
-| **Học tập & Giảng dạy** | **Thước kẻ thẳng (`R`)**, **Bút Laser (`K`)**, **Tem trục `Oxy` / `Oxyz` / Lượng giác**, **Khung Toán KaTeX & Code Monospace** |
-| **Dữ liệu là của bạn** | 100% Offline-first qua IndexedDB + tự động đồng bộ thư mục local (OneDrive, Obsidian vault) |
+| **Cảm giác viết tự nhiên** | `getCoalescedEvents()`, lực nhấn, **tô bóng nghiêng bút chì**, ngòi thư pháp, nút tẩy đuôi bút và **Zoom Box** |
+| **Cử chỉ &amp; Cảm ứng** | **Gạch xóa (Scratch-out)**, **Giữ tay nắn hình**, **Chống tỳ tay**, tối ưu **Tablet/Mobile** (nút `>= 44px`, giữ lâu mở menu, tự cuộn tránh bàn phím ảo) |
+| **Học tập &amp; Giảng dạy** | **Ghi âm đồng bộ từng nét vẽ**, **Thước kẻ (`R`)**, **Bút Laser (`K`)**, **Tem tùy chỉnh**, **Active Recall** (Study Tape + tự trích xuất thẻ từ ghi chú), **Study Hub** |
+| **Dữ liệu là của bạn** | 100% Offline-first qua IndexedDB, **Wikilinks `[[Tên sổ#Trang]]` &amp; Backlinks**, **đồng bộ Obsidian `.md` 2 chiều**, **Cộng tác E2EE** (Chỉ đọc/Sửa, Theo dõi người trình chiếu, lưu phòng DO Storage) |
 
 ---
 
@@ -78,40 +78,40 @@ Lấy cảm hứng từ **Microsoft Journal**, kết hợp sức mạnh của **
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h3>1. Viết tay Stylus &amp; Cử chỉ thông minh</h3>
+      <h3>1. Viết tay Stylus, Zoom Box &amp; Cảm ứng</h3>
       <ul>
-        <li><b>4 loại ngòi bút:</b> Bút bi, Bút máy, Bút chì, Dạ quang với đường nét mượt qua <code>perfect-freehand</code>.</li>
-        <li><b>Gạch xóa (Scratch-out):</b> Quệt qua lại &ge; 3 nhịp trên nét cũ để xóa ngay không cần đổi công cụ.</li>
-        <li><b>Giữ tay nắn hình:</b> Vẽ đường thẳng, mũi tên, tròn, elip, tam giác, chữ nhật rồi giữ nhẹ ~0.42s để tự nắn chuẩn hình học.</li>
-        <li><b>Chống tỳ tay thông minh:</b> Bút tự động vẽ, ngón tay chỉ cuộn và chụm 2 ngón phóng to/thu nhỏ; tùy chọn bật/tắt lực nhấn bút.</li>
+        <li><b>4 loại ngòi bút:</b> Bút bi, Bút máy thư pháp (độ nghiêng/xoay ngòi), Bút chì tô bóng nghiêng, Dạ quang với <code>perfect-freehand</code> và nút tẩy đuôi bút cảm ứng.</li>
+        <li><b>Zoom Box (kiểu GoodNotes):</b> Khung phóng to viết tay tự trượt sang phải và tự xuống dòng giúp viết gọn đẹp trên tablet/màn hình cảm ứng.</li>
+        <li><b>Gạch xóa &amp; Giữ tay nắn hình:</b> Quệt qua lại &ge; 3 nhịp để xóa tức thì, hoặc giữ nhẹ ~0.42s để tự nắn thẳng đường, mũi tên, tròn, elip, tam giác, chữ nhật.</li>
+        <li><b>Tối ưu Tablet/Mobile &amp; Chống tỳ tay:</b> Nút chạm tối thiểu <code>&ge; 44px</code> trên màn cảm ứng, nhấn giữ <code>520ms</code> mở menu ngữ cảnh, tự cuộn tránh bàn phím ảo và chống tỳ tay thông minh.</li>
       </ul>
     </td>
     <td width="50%" valign="top">
-      <h3>2. Công cụ Học thuật &amp; Trình chiếu</h3>
+      <h3>2. Học tập, Ghi âm đồng bộ &amp; Study Hub</h3>
       <ul>
-        <li><b>Thước kẻ thẳng tương tác (<code>R</code>):</b> Kéo, cuộn chuột xoay góc (snap <code>0°</code>, <code>±30°</code>, <code>±45°</code>, <code>±60°</code>, <code>±90°</code>), đưa bút sát mép để kẻ thẳng tắp.</li>
-        <li><b>Bút Laser trình chiếu (<code>K</code>):</b> Vệt sáng đỏ tự mờ dần sau ~0.9s, lý tưởng khi giảng bài hoặc chia sẻ màn hình.</li>
-        <li><b>Tem hình học 1 chạm:</b> Chèn tức thì <b>Hệ trục Oxy</b>, <b>Trục số</b>, <b>Không gian Oxyz</b>, <b>Đường tròn lượng giác</b>.</li>
-        <li><b>Dải Pen Presets &amp; Tẩy dạ quang:</b> Chuyển nhanh cấu hình bút yêu thích chỉ 1 chạm; tẩy chế độ <b>Chỉ dạ quang</b> giữ nguyên chữ bên dưới.</li>
+        <li><b>Ghi âm đồng bộ nét vẽ:</b> Gắn dấu thời gian từng nét, phát lại 60fps với thanh tua và <code>Alt+Click</code> lên nét mực để nhảy thẳng tới đúng giây bài giảng.</li>
+        <li><b>Active Recall &amp; Study Hub:</b> Gom gọn Pomodoro, Ghi âm và Thẻ ôn tập SM-2 (hỗ trợ cả <b>Study Tape</b> xuất Anki <code>.apkg</code> lẫn <b>tự trích xuất thẻ từ ghi chú Markdown</b>).</li>
+        <li><b>Tem tùy chỉnh &amp; Thước kẻ (<code>R</code>):</b> Tự lưu vùng chọn Lasso thành Tem tái sử dụng bên cạnh bộ tem hình học, thước kẻ bắt góc và bút Laser (<code>K</code>).</li>
+        <li><b>Cắt ảnh trực tiếp &amp; Pen Presets:</b> Cắt ảnh không phá hủy 8 tay cầm ngay trên canvas kèm khôi phục ảnh gốc, dải Pen Presets 1 chạm và chế độ chỉ tẩy dạ quang.</li>
       </ul>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>3. Giấy · PDF · Markdown, KaTeX &amp; Code</h3>
+      <h3>3. Giấy tùy chỉnh · Mục lục PDF · Wikilinks</h3>
       <ul>
-        <li><b>11 mẫu giấy tùy chỉnh:</b> Trắng trơn, Kẻ ngang, Ô vuông, Chấm bi, Cornell Notes, 2 cột (Two-Column), Isometric, Khuông nhạc (Music Staff), Lịch tuần (Weekly Planner), Ô chữ Hán (Hanzi Tianzige) và Giấy kỹ thuật (Engineering) với 3 cỡ dòng <b>Nhỏ / Vừa / To</b> (hoặc tùy chỉnh) và tự thêm trang khi viết xuống cuối.</li>
-        <li><b>Ghi chú PDF &amp; Cắt vùng (Snip):</b> Nhập PDF nhiều trang để viết tay, tô sáng, cắt vùng ảnh tự copy vào clipboard hoặc dán xuống trang dưới, và xuất ngược thành PDF mới.</li>
-        <li><b>Văn bản đa năng &amp; Hình khối:</b> Công cụ vẽ hình chuyên biệt (đường thẳng, mũi tên, mũi tên 2 đầu, chữ nhật, thoi, tròn, elip, tam giác, đa giác), Markdown, công thức Toán <b>KaTeX</b> (<code>$...$</code>, <code>$$...$$</code>), khối code và chuyển nhanh phông <b>Sans / Mono / Serif</b>.</li>
+        <li><b>11 mẫu giấy + Mẫu giấy tự nhập &amp; Planner:</b> Tải ảnh hoặc trang 1 PDF làm mẫu giấy riêng, cùng tính năng tạo nhanh <b>Sổ kế hoạch liên kết 13 trang</b> (Tổng quan năm + 12 tháng).</li>
+        <li><b>Ghi chú PDF, Snip &amp; Mục lục PDF:</b> Chú thích PDF nhiều trang, cắt vùng ảnh dán xuống trang dưới, và xuất PDF kèm <b>Mục lục (PDF Outlines/Bookmarks)</b> từ trang đánh dấu &amp; tiêu đề Markdown.</li>
+        <li><b>Wikilinks, Backlinks &amp; Obsidian 2 chiều:</b> Gõ <code>[[Tên sổ#Trang]]</code> tự gợi ý, xem liên kết đến/đi trong bảng <b>Backlinks</b> và đồng bộ file <code>.md</code> 2 chiều với vault Obsidian.</li>
       </ul>
     </td>
     <td width="50%" valign="top">
-      <h3>4. Quản lý trang, Theme &amp; Tương thích chéo</h3>
+      <h3>4. Quản lý trang, Theme &amp; Cộng tác E2EE</h3>
       <ul>
         <li><b>Tổng quan trang (<code>Ctrl+G</code>):</b> Xem lưới thu nhỏ vector toàn bộ trang, đánh dấu sao (Bookmark), sắp xếp thứ tự, nhân đôi hoặc nhảy trang nhanh.</li>
         <li><b>Zoom mượt theo con trỏ:</b> Giữ <code>Ctrl + Scroll</code> hoặc chụm 2 ngón trên trackpad, hỗ trợ toàn màn hình (<code>F11</code>).</li>
-        <li><b>Đồng bộ đám mây &amp; Cộng tác E2EE:</b> Tùy chọn đồng bộ GitHub/WebDAV và phòng cộng tác thời gian thực với mã hóa AES-256-GCM phía thiết bị cho cả nội dung sổ và tệp nhị phân.</li>
-        <li><b>Giao diện thông minh:</b> <b>Light</b>, <b>Sepia</b>, <b>Dark</b>, <b>Dracula</b>, <b>Monokai</b>, <b>Nord</b> với mực tự thích ứng độ tương phản.</li>
+        <li><b>Đồng bộ đám mây &amp; Cộng tác thời gian thực:</b> GitHub/WebDAV E2EE và phòng cộng tác Yjs + AES-256-GCM có quyền <b>Chỉ đọc / Sửa</b>, <b>Theo dõi người trình chiếu</b> và lưu bền vững qua Cloudflare Durable Object Storage.</li>
+        <li><b>Giao diện thông minh &amp; 16 ngôn ngữ:</b> <b>Light</b>, <b>Sepia</b>, <b>Dark</b>, <b>AMOLED</b>, <b>Dracula</b>, <b>Monokai</b>, <b>Nord</b> với màu mực tự thích ứng.</li>
       </ul>
     </td>
   </tr>
@@ -132,9 +132,9 @@ Lấy cảm hứng từ **Microsoft Journal**, kết hợp sức mạnh của **
 | **Xournal++** | `.xopp` / `.xoj` | ✅ | ✅ | Đọc/ghi XML nén GZip gồm nét mực, chữ và nền trang |
 | **Excalidraw** | `.excalidraw` | ✅ | ✅ | Chuyển đổi nét tự do &amp; hình học cơ bản hai chiều |
 | **W3C InkML** | `.inkml` | ✅ | ✅ | Chuẩn mực số XML đa nền tảng (`pressure`, tọa độ chuẩn hóa) |
-| **PDF tài liệu** | `.pdf` | ✅ | ✅ | Nhập để chú thích hoặc xuất toàn bộ sổ thành PDF nhiều trang |
-| **Hình ảnh &amp; Vector** | `.png` / `.svg` | Ảnh chèn vào trang | ✅ | Hỗ trợ SVG giữ nguyên font `Sans` / `Mono` / `Serif` và mũi tên |
-| **Markdown Sync** | `.md` | — | Tự động | Xuất song song sang thư mục local (Obsidian / OneDrive) |
+| **PDF tài liệu** | `.pdf` | ✅ | ✅ | Nhập để chú thích hoặc xuất toàn bộ sổ thành PDF nhiều trang kèm **Mục lục PDF** |
+| **Hình ảnh &amp; Vector** | `.png` / `.svg` | Chèn &amp; cắt ảnh | ✅ | Hỗ trợ SVG giữ nguyên font `Sans` / `Mono` / `Serif` và mũi tên |
+| **Markdown Sync** | `.md` | Đồng bộ Obsidian 2 chiều | Tự động | Đồng bộ `.md` hai chiều qua frontmatter `inkfolio_id` &amp; Wikilinks |
 
 ---
 

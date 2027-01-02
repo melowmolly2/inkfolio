@@ -51,10 +51,10 @@ Inspired by **Microsoft Journal**, enriched with modern workflows from **GoodNot
 
 | Core Experience | What InkFolio Delivers |
 | :--- | :--- |
-| **Natural Pen Physics** | Coalesced 240Hz pointer input (`getCoalescedEvents`), stylus pressure &amp; tilt, instant pressure toggle, tail-eraser button support |
-| **Zero-Friction Gestures** | **Scratch-out** to erase, **Hold-to-Shape** geometry snapping, and **Smart Palm Rejection** (pen draws, touch scrolls &amp; pinches) |
-| **Study &amp; Presentation** | **Interactive Ruler (`R`)** with edge-locking, **Laser Pointer (`K`)**, **1-click Math/Geometry Stamps**, **KaTeX Math &amp; Monospace Code blocks** |
-| **Local-First Ownership** | Offline IndexedDB persistence + automatic dual sync (`.inkfolio.json` + `.md`) to any local folder (OneDrive, Obsidian vault) |
+| **Natural Pen Physics** | Coalesced 240Hz pointer input (`getCoalescedEvents`), stylus pressure, **tilt shading**, calligraphy fountain nib, tail-eraser button, and **Zoom Box** |
+| **Zero-Friction Gestures** | **Scratch-out** to erase, **Hold-to-Shape** geometry snapping, **Smart Palm Rejection**, and **Tablet/Mobile Touch UX** (`>= 44px` targets, long-press menu, keyboard avoidance) |
+| **Study &amp; Presentation** | **Time-Synced Audio &amp; Ink Replay**, **Interactive Ruler (`R`)**, **Laser Pointer (`K`)**, **Custom Stamps**, **Active Recall** (Study Tape + auto-extracted Markdown cards), **Pomodoro Study Hub** |
+| **Local-First Ownership** | Offline IndexedDB persistence, **Wikilinks `[[Notebook#Page]]` &amp; Backlinks**, **2-way Obsidian `.md` sync**, and **E2EE Collab** (Read-only/Edit, Follow Presenter, Durable Object Storage) |
 
 ---
 
@@ -78,40 +78,40 @@ Inspired by **Microsoft Journal**, enriched with modern workflows from **GoodNot
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h3>1. Stylus Ink &amp; Smart Gestures</h3>
+      <h3>1. Stylus Ink, Zoom Box &amp; Smart Gestures</h3>
       <ul>
-        <li><b>4 Expressive Pen Tools:</b> Ballpoint, Fountain, Pencil, and Highlighter powered by <code>perfect-freehand</code> outlines and <code>Path2D</code> caching.</li>
-        <li><b>Scratch-out Gesture:</b> Scribble back and forth (&ge; 3 passes) over existing ink to erase it without switching tools.</li>
-        <li><b>Hold-to-Shape:</b> Draw a line, arrow, circle, ellipse, triangle, or rectangle and pause ~0.42s to snap it into clean geometry.</li>
-        <li><b>Smart Palm Rejection:</b> Stylus draws immediately with <code>touch-action: none</code> while fingers smoothly pan or pinch-zoom; pressure sensitivity can be toggled anytime.</li>
+        <li><b>4 Expressive Pen Tools:</b> Ballpoint, Calligraphy Fountain (tilt/twist nib), Tilt-Shading Pencil, and Highlighter powered by <code>perfect-freehand</code> outlines and <code>Path2D</code> caching, plus stylus tail-eraser support.</li>
+        <li><b>Zoom Box (GoodNotes-style):</b> Magnified writing box with auto-advance and carriage-return for neat handwriting on tablets and touchscreens.</li>
+        <li><b>Scratch-out &amp; Hold-to-Shape:</b> Scribble back and forth (&ge; 3 passes) to erase without switching tools, or pause ~0.42s to snap clean lines, arrows, circles, ellipses, triangles, and rectangles.</li>
+        <li><b>Tablet/Mobile Touch UX &amp; Palm Rejection:</b> Stylus draws with <code>touch-action: none</code> while touch pans/pinches, <code>&ge; 44px</code> coarse-pointer touch targets, <code>520ms</code> long-press context menu, and automatic virtual keyboard avoidance.</li>
       </ul>
     </td>
     <td width="50%" valign="top">
-      <h3>2. Academic &amp; Teaching Toolkit</h3>
+      <h3>2. Academic, Audio &amp; Study Hub</h3>
       <ul>
-        <li><b>Interactive Ruler (<code>R</code>):</b> Drag anywhere, scroll to rotate cleanly with angle snapping (<code>0°</code>, <code>±30°</code>, <code>±45°</code>, <code>±60°</code>, <code>±90°</code>), and snap pen strokes straight along either edge.</li>
-        <li><b>Laser Pointer (<code>K</code>):</b> Glowing presentation trail that fades away smoothly after ~0.9s without cluttering your notes.</li>
-        <li><b>1-Click Geometry Stamps:</b> Drop instant <b>Oxy axes</b>, <b>Number Line</b>, <b>3D Oxyz</b> axes, or a <b>Unit Circle</b> onto any page.</li>
-        <li><b>1-Tap Pen Presets &amp; Highlighter Eraser:</b> Save custom pen/color/size favorites above the dock, plus a dedicated <b>Highlighter-only</b> eraser mode.</li>
+        <li><b>Time-Synced Ink &amp; Audio Replay:</b> Record lectures with per-stroke timestamps, scrub at 60fps, or <code>Alt+Click</code> any stroke to jump straight to that audio moment.</li>
+        <li><b>Active Recall &amp; Study Hub:</b> Grouped TopBar Study Hub combining Pomodoro Timer, Audio Recording, and SM-2 Flashcards from both <b>Study Tape</b> occlusions (exportable to Anki <code>.apkg</code>) and <b>auto-extracted Markdown notes</b> (<code>Q:/A:</code>, <code>::</code>, callouts, headings).</li>
+        <li><b>Custom Stamps &amp; Interactive Ruler (<code>R</code>):</b> Save any Lasso selection as a reusable vector stamp alongside built-in math/geometry stamps, angle-snapping Ruler, and fading Laser Pointer (<code>K</code>).</li>
+        <li><b>Non-Destructive Image Crop &amp; Pen Presets:</b> Crop images directly on canvas with 8 handles &amp; instant Reset, plus 1-tap Pen Presets and Highlighter-only eraser mode.</li>
       </ul>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>3. Paper · PDF · Markdown, KaTeX &amp; Code</h3>
+      <h3>3. Paper · PDF Outlines · Wikilinks &amp; Planner</h3>
       <ul>
-        <li><b>11 Custom Paper Templates:</b> Blank, Ruled, Grid, Dot Grid, Cornell Notes, Two-Column, Isometric, Music Staff, Weekly Planner, Hanzi Tianzige, and Engineering Graph with <b>Small / Medium / Large</b> (or custom) line spacing and auto-append at page bottom.</li>
-        <li><b>PDF Annotation &amp; Snip:</b> Import multi-page PDFs, handwrite or highlight directly on pages, snip regions directly to clipboard or the page below, and export back to PDF.</li>
-        <li><b>Rich Text Blocks &amp; Shapes:</b> Dedicated Shape tool (line, arrow, double arrow, rectangle, diamond, circle, ellipse, triangle, polygon), Markdown, <b>KaTeX</b> formulas (<code>$...$</code>, <code>$$...$$</code>), fenced code snippets, and <b>Sans / Mono / Serif</b> fonts.</li>
+        <li><b>11 Built-in + Custom Paper Templates:</b> Blank, Ruled, Grid, Dot, Cornell, Two-Column, Isometric, Music Staff, Weekly, Hanzi, Engineering, plus <b>custom image / PDF page 1 templates</b> and a 1-click <b>13-page Hyperlinked Annual Planner</b>.</li>
+        <li><b>PDF Annotation, Snip &amp; Outlines:</b> Annotate multi-page PDFs, snip regions to clipboard or page below, and export multi-page PDFs with hierarchical <b>PDF Outlines / Bookmarks</b> from bookmarked pages and Markdown headings.</li>
+        <li><b>Wikilinks, Backlinks &amp; 2-Way Obsidian Sync:</b> Type <code>[[Notebook#Page]]</code> with live autocomplete, browse incoming/outgoing links in the <b>Backlinks</b> panel, and sync Markdown bidirectionally with Obsidian vaults.</li>
       </ul>
     </td>
     <td width="50%" valign="top">
-      <h3>4. Page Overview, Themes &amp; Fluid Zoom</h3>
+      <h3>4. Page Overview, Themes &amp; Live Collab</h3>
       <ul>
         <li><b>Page Overview (<code>Ctrl+G</code>):</b> Miniature vector thumbnail grid to jump between pages, filter bookmarked pages, reorder, duplicate, or delete.</li>
         <li><b>Cursor-Centered Smooth Zoom:</b> <code>Ctrl + Scroll</code> or two-finger trackpad pinch zooms smoothly around the pointer; distraction-free fullscreen via <code>F11</code>.</li>
-        <li><b>E2EE Cloud Sync &amp; Live Collab:</b> Optional GitHub/WebDAV sync and real-time collaborative rooms using client-side AES-256-GCM encryption for notes and binary assets.</li>
-        <li><b>Smart Themes:</b> <b>Light</b>, <b>Sepia</b>, <b>Dark</b>, <b>Dracula</b>, <b>Monokai</b>, and <b>Nord</b> with automatic ink contrast adaptation.</li>
+        <li><b>E2EE Cloud Sync &amp; Persistent Live Collab:</b> GitHub/WebDAV sync and real-time Yjs + AES-256-GCM rooms with <b>Read-only / Edit</b> links, <b>Follow Presenter</b> viewport sync, and Cloudflare Durable Object Storage persistence.</li>
+        <li><b>Smart Themes &amp; 16 Languages:</b> <b>Light</b>, <b>Sepia</b>, <b>Dark</b>, <b>AMOLED</b>, <b>Dracula</b>, <b>Monokai</b>, and <b>Nord</b> with automatic ink contrast adaptation across 16 localized interfaces.</li>
       </ul>
     </td>
   </tr>
@@ -132,9 +132,9 @@ Inspired by **Microsoft Journal**, enriched with modern workflows from **GoodNot
 | **Xournal++** | `.xopp` / `.xoj` | ✅ | ✅ | Reads and writes GZip-compressed XML strokes, text, and paper templates |
 | **Excalidraw** | `.excalidraw` | ✅ | ✅ | Bidirectional freehand strokes and basic geometric primitives |
 | **W3C InkML** | `.inkml` | ✅ | ✅ | Cross-platform XML digital ink interchange (`X`, `Y`, `F` pressure channels) |
-| **PDF Documents** | `.pdf` | ✅ | ✅ | Import as annotatable pages or export notebooks as multi-page PDFs |
-| **Raster &amp; Vector** | `.png` / `.svg` | Image insert | ✅ | High-DPI PNG &amp; clean SVG preserving `Sans` / `Mono` / `Serif` fonts and arrowheads |
-| **Markdown Folder Sync** | `.md` | — | Auto-sync | Continuous export to a chosen local folder (Obsidian / OneDrive) |
+| **PDF Documents** | `.pdf` | ✅ | ✅ | Import as annotatable pages or export multi-page PDFs with **PDF Outlines/Bookmarks** |
+| **Raster &amp; Vector** | `.png` / `.svg` | Image insert &amp; crop | ✅ | High-DPI PNG &amp; clean SVG preserving `Sans` / `Mono` / `Serif` fonts and arrowheads |
+| **Markdown Folder Sync** | `.md` | 2-way Obsidian sync | Auto-sync | Continuous bidirectional `.md` sync with `inkfolio_id` frontmatter &amp; Wikilinks |
 
 ---
 
