@@ -21,6 +21,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run lint
+      - run: npx tsc -p collab-worker/tsconfig.json --noEmit
       - run: npm run build
       - run: npx vitest run
 

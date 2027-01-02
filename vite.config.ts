@@ -175,6 +175,14 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           if (!id.includes('node_modules')) return undefined;
+          if (
+            id.includes('/@codemirror/') ||
+            id.includes('\\@codemirror\\') ||
+            id.includes('/@lezer/') ||
+            id.includes('\\@lezer\\')
+          ) {
+            return 'vendor-codemirror';
+          }
           if (id.includes('/katex/') || id.includes('\\katex\\')) return 'vendor-katex';
           if (id.includes('/@pdf-lib/fontkit/') || id.includes('\\@pdf-lib\\fontkit\\')) {
             return 'vendor-fontkit';
