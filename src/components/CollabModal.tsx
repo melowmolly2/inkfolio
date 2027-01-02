@@ -1,9 +1,12 @@
 import { useState } from 'react';
 import {
+  Broadcast,
   Check,
   Copy,
+  Eye,
   Link as LinkIcon,
   LockKey,
+  NavigationArrow,
   SignOut,
   UsersThree,
   X,
@@ -11,9 +14,11 @@ import {
 import { useT } from '../i18n';
 import { parseCollabInviteLink } from '../storage/collabCrypto';
 import {
+  getActiveCollabSession,
   leaveCollabSession,
   startCollabSession,
 } from '../storage/collabSession';
+import type { CollabRole } from '../storage/collabTypes';
 import { useAppStore } from '../store/useAppStore';
 
 const COLLAB_NAME_KEY = 'inkfolio:collab:name';
@@ -55,9 +60,15 @@ function CollabModalContent() {
   const [relayUrl, setRelayUrl] = useState(() => readStorage(COLLAB_RELAY_KEY));
   const [joinInput, setJoinInput] = useState('');
   const [joinError, setJoinError] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [copiedEdit, setCopiedEdit] = useState(false);
+  const [copiedView, setCopiedView] = useState(false);
 
-  const launchSession = (opts: { roomId?: string; key?: string; relayUrl?: string }) => {
+  const launchSession = (opts: {
+    roomId?: string;
+    key?: string;
+    relayUrl?: string;
+    role?: CollabRole;
+  }) => {
     const state = useAppStore.getState();
     let targetNb = opts.roomId
       ? state.notebooks.find((n) => n.id === `collab-${opts.roomId}`)
@@ -116,6 +127,7 @@ function CollabModalContent() {
     const session = startCollabSession({
       roomId: opts.roomId,
       key: opts.key,
+      role: opts.role,
       notebookId: boundId,
       relayUrl: cleanRelay || undefined,
       localName: cleanName || undefined,
@@ -135,8 +147,8 @@ function CollabModalContent() {
       },
     });
 
-    // Only seed when hosting a brand-new room; joiners request existing state first
-    if (!opts.roomId) {
+    // Only seed when hosting a brand-new room as editor; joiners request existing state first
+    if (!opts.roomId && opts.role !== 'view') {
       session.seedFromNotebook(targetNb);
     }
     setCollabInfo(session.getInfo());
@@ -154,6 +166,7 @@ function CollabModalContent() {
       roomId: parsed.roomId,
       key: parsed.key,
       relayUrl: parsed.relayUrl ?? relayUrl,
+      role: parsed.role,
     });
     setJoinInput('');
   };
@@ -164,16 +177,46 @@ function CollabModalContent() {
     setRemotePeers([]);
   };
 
-  const handleCopyInvite = async () => {
+  const handleCopyInvite = async (kind: 'edit' | 'view') => {
     if (!collabInfo) return;
+    const url = kind === 'view' ? collabInfo.readOnlyShareUrl : collabInfo.shareUrl;
     try {
-      await navigator.clipboard.writeText(collabInfo.shareUrl);
-      setCopied(true);
+      await navigator.clipboard.writeText(url);
+      if (kind === 'view') {
+        setCopiedView(true);
+        setTimeout(() => setCopiedView(false), 1800);
+      } else {
+        setCopiedEdit(true);
+        setTimeout(() => setCopiedEdit(false), 1800);
+      }
       showToast(t('collab.copiedToast'));
-      setTimeout(() => setCopied(false), 1800);
     } catch {
       // Clipboard fallback ignored
     }
+  };
+
+  const handleTogglePresent = () => {
+    if (!collabInfo || collabInfo.role === 'view') return;
+    const next = !collabInfo.isPresenter;
+    getActiveCollabSession()?.setPresenterMode(next);
+    setCollabInfo({
+      ...collabInfo,
+      isPresenter: next,
+      followingPresenterId: next ? null : collabInfo.followingPresenterId,
+    });
+  };
+
+  const handleToggleFollow = (presenterId: number) => {
+    if (!collabInfo) return;
+    const next = collabInfo.followingPresenterId === presenterId ? null : presenterId;
+    if (next !== null && collabInfo.isPresenter) {
+      getActiveCollabSession()?.setPresenterMode(false);
+    }
+    setCollabInfo({
+      ...collabInfo,
+      isPresenter: next !== null ? false : collabInfo.isPresenter,
+      followingPresenterId: next,
+    });
   };
 
   return (
@@ -295,28 +338,82 @@ function CollabModalContent() {
             </>
           ) : (
             <div className="space-y-3">
+              {collabInfo.role === 'view' && (
+                <div
+                  data-testid="collab-readonly-notice"
+                  className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50/80 px-3 py-2 text-[11px] font-medium text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200"
+                >
+                  <Eye size={14} className="shrink-0" />
+                  <span>{t('collab.readOnlyNotice')}</span>
+                </div>
+              )}
+
+              {collabInfo.role === 'edit' && (
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
+                    {t('collab.inviteEditLink')}
+                  </label>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      readOnly
+                      data-testid="collab-invite-url"
+                      value={collabInfo.shareUrl}
+                      className="min-w-0 flex-1 rounded-lg border border-zinc-300 bg-zinc-50 px-2.5 py-1.5 font-mono text-[11px] text-zinc-800 outline-none dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyInvite('edit')}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
+                    >
+                      {copiedEdit ? <Check size={13} /> : <Copy size={13} />}
+                      <span>{t('collab.copyLink')}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div>
-                <label className="mb-1 block text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
-                  {t('collab.inviteLink')}
+                <label className="mb-1 flex items-center gap-1 text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
+                  <Eye size={12} />
+                  <span>{t('collab.inviteViewLink')}</span>
                 </label>
                 <div className="flex gap-1.5">
                   <input
                     type="text"
                     readOnly
-                    data-testid="collab-invite-url"
-                    value={collabInfo.shareUrl}
+                    data-testid="collab-readonly-url"
+                    value={collabInfo.readOnlyShareUrl}
                     className="min-w-0 flex-1 rounded-lg border border-zinc-300 bg-zinc-50 px-2.5 py-1.5 font-mono text-[11px] text-zinc-800 outline-none dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
                   />
                   <button
                     type="button"
-                    onClick={() => void handleCopyInvite()}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
+                    onClick={() => void handleCopyInvite('view')}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
                   >
-                    {copied ? <Check size={13} /> : <Copy size={13} />}
+                    {copiedView ? <Check size={13} /> : <Copy size={13} />}
                     <span>{t('collab.copyLink')}</span>
                   </button>
                 </div>
               </div>
+
+              {collabInfo.role === 'edit' && (
+                <button
+                  type="button"
+                  data-testid="collab-present-btn"
+                  onClick={handleTogglePresent}
+                  className={`flex w-full items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors ${
+                    collabInfo.isPresenter
+                      ? 'border-indigo-500 bg-indigo-600 text-white hover:bg-indigo-700'
+                      : 'border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700'
+                  }`}
+                >
+                  <Broadcast size={15} weight={collabInfo.isPresenter ? 'fill' : 'regular'} />
+                  <span>
+                    {collabInfo.isPresenter ? t('collab.presentStop') : t('collab.presentStart')}
+                  </span>
+                </button>
+              )}
 
               <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-2.5 dark:border-zinc-800 dark:bg-zinc-800/40">
                 <div className="mb-2 text-[11px] font-semibold text-zinc-700 dark:text-zinc-200">
@@ -324,20 +421,50 @@ function CollabModalContent() {
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   <span
-                    className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium text-white"
+                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium text-white"
                     style={{ backgroundColor: collabInfo.localColor }}
                   >
-                    {collabInfo.localName} (you)
+                    <span>{collabInfo.localName} (you)</span>
+                    {collabInfo.role === 'view' && (
+                      <span className="rounded bg-black/25 px-1 text-[9px] uppercase">
+                        {t('collab.readOnlyShort')}
+                      </span>
+                    )}
+                    {collabInfo.isPresenter && (
+                      <span className="rounded bg-black/25 px-1 text-[9px] uppercase">
+                        {t('collab.presenterBadge')}
+                      </span>
+                    )}
                   </span>
-                  {remotePeers.map((peer) => (
-                    <span
-                      key={peer.clientId}
-                      className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium text-white"
-                      style={{ backgroundColor: peer.color }}
-                    >
-                      {peer.name}
-                    </span>
-                  ))}
+                  {remotePeers.map((peer) => {
+                    const isFollowing = collabInfo.followingPresenterId === peer.clientId;
+                    return (
+                      <span
+                        key={peer.clientId}
+                        className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium text-white"
+                        style={{ backgroundColor: peer.color }}
+                      >
+                        <span>{peer.name}</span>
+                        {peer.role === 'view' && (
+                          <span className="rounded bg-black/25 px-1 text-[9px] uppercase">
+                            {t('collab.readOnlyShort')}
+                          </span>
+                        )}
+                        {peer.isPresenter && (
+                          <button
+                            type="button"
+                            onClick={() => handleToggleFollow(peer.clientId)}
+                            className="ml-0.5 inline-flex items-center gap-0.5 rounded-full bg-white/25 px-1.5 py-0.5 text-[10px] font-semibold text-white hover:bg-white/35"
+                          >
+                            <NavigationArrow size={10} weight="fill" />
+                            <span>
+                              {isFollowing ? t('collab.stopFollowing') : t('collab.followPresenter')}
+                            </span>
+                          </button>
+                        )}
+                      </span>
+                    );
+                  })}
                 </div>
               </div>
 

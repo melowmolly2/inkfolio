@@ -1,3 +1,5 @@
+import type { CollabRole } from './collabTypes';
+
 const IV_BYTES = 12;
 const KEY_BYTES = 32;
 
@@ -110,7 +112,8 @@ export function buildCollabInviteUrl(
   baseHref: string,
   roomId: string,
   keyB64Url: string,
-  relayUrl?: string
+  relayUrl?: string,
+  role?: CollabRole
 ): string {
   const url = new URL(baseHref);
   const params = new URLSearchParams();
@@ -120,6 +123,9 @@ export function buildCollabInviteUrl(
   if (cleanRelay) {
     params.set('relay', cleanRelay);
   }
+  if (role === 'view') {
+    params.set('role', 'view');
+  }
   url.hash = `collab=${params.toString()}`;
   return url.toString();
 }
@@ -128,6 +134,7 @@ export interface ParsedCollabInvite {
   roomId: string;
   key: string;
   relayUrl?: string;
+  role?: CollabRole;
 }
 
 const ROOM_ID_RE = /^[A-Za-z0-9_-]{6,64}$/;
@@ -157,6 +164,7 @@ export function parseCollabInviteLink(input: string): ParsedCollabInvite | null 
   const roomId = params.get('room')?.trim() ?? '';
   const key = params.get('key')?.trim() ?? '';
   const relay = params.get('relay')?.trim() ?? '';
+  const roleParam = params.get('role')?.trim().toLowerCase();
 
   if (!ROOM_ID_RE.test(roomId) || !KEY_B64_RE.test(key)) {
     return null;
@@ -174,5 +182,11 @@ export function parseCollabInviteLink(input: string): ParsedCollabInvite | null 
     }
   }
 
-  return { roomId, key, ...(safeRelay ? { relayUrl: safeRelay } : {}) };
+  const role: CollabRole | undefined = roleParam === 'view' ? 'view' : undefined;
+  return {
+    roomId,
+    key,
+    ...(safeRelay ? { relayUrl: safeRelay } : {}),
+    ...(role ? { role } : {}),
+  };
 }

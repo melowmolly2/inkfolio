@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { generateCollabRoomId, generateCollabRoomKey } from '../collabCrypto';
+import {
+  buildCollabInviteUrl,
+  generateCollabRoomId,
+  generateCollabRoomKey,
+  parseCollabInviteLink,
+} from '../collabCrypto';
 import {
   CollabRoomSession,
   type CollabAssetStore,
@@ -932,5 +937,155 @@ describe('CollabRoomSession', () => {
       vi.useRealTimers();
       vi.unstubAllGlobals();
     }
+  });
+
+  it('enforces read-only role on invite links and blocks outbound CRDT mutations from view-only peers', async () => {
+    const roomId = generateCollabRoomId();
+    const key = generateCollabRoomKey();
+
+    const editUrl = buildCollabInviteUrl('https://inkfolio.app/', roomId, key);
+    const viewUrl = buildCollabInviteUrl('https://inkfolio.app/', roomId, key, undefined, 'view');
+    expect(parseCollabInviteLink(editUrl)?.role).toBeUndefined();
+    expect(parseCollabInviteLink(viewUrl)?.role).toBe('view');
+
+    const bus = createWireBus();
+    const basePage: Page = {
+      id: 'p-ro',
+      width: 794,
+      height: 1123,
+      template: 'ruled',
+      lineSpacing: 32,
+      strokes: [],
+      textBlocks: [],
+      imageBlocks: [],
+    };
+
+    let hostPages: Page[] = [basePage];
+    let viewerPages: Page[] = [];
+
+    const host = new CollabRoomSession({
+      roomId,
+      key,
+      role: 'edit',
+      notebookId: 'nb-ro',
+      localName: 'Teacher',
+      customTransport: bus.attach(),
+      callbacks: {
+        onRemoteUpdate: (pages) => {
+          hostPages = pages;
+        },
+        onPeersChange: () => {},
+        onStatusChange: () => {},
+      },
+    });
+    host.seedFromNotebook(makeNotebook([basePage]));
+
+    const viewer = new CollabRoomSession({
+      roomId,
+      key,
+      role: 'view',
+      notebookId: 'nb-ro',
+      localName: 'Student',
+      customTransport: bus.attach(),
+      callbacks: {
+        onRemoteUpdate: (pages) => {
+          viewerPages = pages;
+        },
+        onPeersChange: () => {},
+        onStatusChange: () => {},
+      },
+    });
+
+    expect(viewer.getInfo().role).toBe('view');
+    expect(viewer.getInfo().shareUrl).toContain('role=view');
+
+    await vi.waitFor(() => expect(viewerPages[0]?.id).toBe('p-ro'), { timeout: 3000 });
+
+    // Viewer attempts a local mutation -> must be blocked and never reach Host
+    viewer.syncFromLocalNotebook(
+      makeNotebook([
+        {
+          ...viewerPages[0],
+          strokes: [
+            {
+              id: 'illegal-viewer-stroke',
+              tool: 'ballpoint',
+              color: '#dc2626',
+              size: 4,
+              opacity: 1,
+              points: [{ x: 10, y: 10, pressure: 0.5, tiltX: 0, tiltY: 0, t: 10 }],
+              bbox: { minX: 10, minY: 10, maxX: 10, maxY: 10 },
+            },
+          ],
+        },
+      ])
+    );
+
+    await new Promise((r) => setTimeout(r, 120));
+    expect(hostPages[0]?.strokes).toHaveLength(0);
+
+    host.disconnect();
+    viewer.disconnect();
+  });
+
+  it('broadcasts presenter mode and viewport state over E2EE presence frames for Follow Presenter', async () => {
+    const roomId = generateCollabRoomId();
+    const key = generateCollabRoomKey();
+    const bus = createWireBus();
+
+    let viewerPeers: RemotePeerState[] = [];
+
+    const presenter = new CollabRoomSession({
+      roomId,
+      key,
+      role: 'edit',
+      notebookId: 'nb-pres',
+      localName: 'Professor',
+      customTransport: bus.attach(),
+      callbacks: {
+        onRemoteUpdate: () => {},
+        onPeersChange: () => {},
+        onStatusChange: () => {},
+      },
+    });
+
+    const viewer = new CollabRoomSession({
+      roomId,
+      key,
+      role: 'view',
+      notebookId: 'nb-pres',
+      localName: 'Student',
+      customTransport: bus.attach(),
+      callbacks: {
+        onRemoteUpdate: () => {},
+        onPeersChange: (peers) => {
+          viewerPeers = peers;
+        },
+        onStatusChange: () => {},
+      },
+    });
+
+    presenter.setPresenterMode(true, { pageId: 'p2', scrollRatioY: 0.42, zoom: 1.5 });
+
+    await vi.waitFor(
+      () => {
+        const p = viewerPeers.find((peer) => peer.name === 'Professor');
+        expect(p?.isPresenter).toBe(true);
+        expect(p?.viewport).toEqual({ pageId: 'p2', scrollRatioY: 0.42, zoom: 1.5 });
+      },
+      { timeout: 3000 }
+    );
+
+    presenter.setPresenterMode(false);
+    await vi.waitFor(
+      () => {
+        const p = viewerPeers.find((peer) => peer.name === 'Professor');
+        expect(p?.isPresenter).toBeUndefined();
+      },
+      { timeout: 3000 }
+    );
+
+    presenter.disconnect();
+    viewer.disconnect();
   });
 });

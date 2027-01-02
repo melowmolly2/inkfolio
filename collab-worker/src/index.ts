@@ -12,6 +12,50 @@ export const MAX_BYTES_PER_SEC = 4 * 1024 * 1024;
 export const CLOSE_CODE_MESSAGE_TOO_BIG = 1009;
 export const CLOSE_CODE_RATE_LIMITED = 4008;
 
+// Optional 4-byte outer envelope ("IKF" + persistence flag) so the blind relay can
+// persist encrypted CRDT state updates without storing high-frequency ephemeral cursors.
+export const WIRE_MAGIC_0 = 0x49; // 'I'
+export const WIRE_MAGIC_1 = 0x4b; // 'K'
+export const WIRE_MAGIC_2 = 0x46; // 'F'
+export const WIRE_FLAG_EPHEMERAL = 0x00;
+export const WIRE_FLAG_PERSISTENT = 0x01;
+
+export const STORAGE_CHUNK_BYTES = 96 * 1024; // 96 KiB (safely under 128 KiB DO value cap)
+export const MAX_PERSISTED_FRAMES = 128;
+export const MAX_PERSISTED_BYTES = 4 * 1024 * 1024; // 4 MB persisted opaque ciphertext cap per room
+export const ROOM_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days idle expiry
+
+const ROOM_META_KEY = 'room:meta';
+
+interface PersistedFrameEntry {
+  seq: number;
+  chunks: number;
+  bytes: number;
+}
+
+interface PersistedRoomMeta {
+  nextSeq: number;
+  frames: PersistedFrameEntry[];
+}
+
+function shouldPersistFrame(buf: ArrayBuffer): boolean {
+  const bytes = new Uint8Array(buf);
+  if (
+    bytes.byteLength >= 4 &&
+    bytes[0] === WIRE_MAGIC_0 &&
+    bytes[1] === WIRE_MAGIC_1 &&
+    bytes[2] === WIRE_MAGIC_2
+  ) {
+    return bytes[3] === WIRE_FLAG_PERSISTENT;
+  }
+  // Legacy / unprefixed opaque frames are persisted by default
+  return true;
+}
+
+function chunkKey(seq: number, idx: number): string {
+  return `f:${seq}:${idx}`;
+}
+
 interface RateWindow {
   windowStart: number;
   count: number;
@@ -71,7 +115,99 @@ export class CollabRoom implements DurableObject {
     if (clientIp) {
       this.peerIps.set(server, clientIp);
     }
+    await this.replayPersistedFrames(server);
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  private async replayPersistedFrames(ws: WebSocket): Promise<void> {
+    const storage = this.state.storage;
+    if (!storage) return;
+    try {
+      const meta = await storage.get<PersistedRoomMeta>(ROOM_META_KEY);
+      if (!meta || !Array.isArray(meta.frames) || meta.frames.length === 0) return;
+
+      for (const entry of meta.frames) {
+        if (entry.chunks <= 0 || entry.bytes <= 0 || entry.bytes > MAX_FRAME_BYTES) continue;
+        const assembled = new Uint8Array(entry.bytes);
+        let offset = 0;
+        let complete = true;
+        for (let i = 0; i < entry.chunks; i++) {
+          const rawChunk = await storage.get<ArrayBuffer | Uint8Array>(chunkKey(entry.seq, i));
+          if (!rawChunk) {
+            complete = false;
+            break;
+          }
+          const view =
+            rawChunk instanceof Uint8Array ? rawChunk : new Uint8Array(rawChunk);
+          if (offset + view.byteLength > entry.bytes) {
+            complete = false;
+            break;
+          }
+          assembled.set(view, offset);
+          offset += view.byteLength;
+        }
+        if (!complete || offset !== entry.bytes) continue;
+        try {
+          ws.send(assembled.buffer);
+        } catch {
+          return;
+        }
+      }
+    } catch {
+      // Storage unavailable or corrupted -> continue live relay without failing handshake
+    }
+  }
+
+  private async persistFrame(message: ArrayBuffer): Promise<void> {
+    const storage = this.state.storage;
+    if (!storage || !shouldPersistFrame(message)) return;
+    try {
+      const bytes = new Uint8Array(message);
+      const totalLen = bytes.byteLength;
+      if (totalLen === 0 || totalLen > MAX_FRAME_BYTES) return;
+
+      const existing = await storage.get<PersistedRoomMeta>(ROOM_META_KEY);
+      const meta: PersistedRoomMeta =
+        existing && Array.isArray(existing.frames)
+          ? { nextSeq: existing.nextSeq, frames: [...existing.frames] }
+          : { nextSeq: 1, frames: [] };
+
+      const seq = meta.nextSeq;
+      meta.nextSeq += 1;
+      const numChunks = Math.max(1, Math.ceil(totalLen / STORAGE_CHUNK_BYTES));
+      for (let i = 0; i < numChunks; i++) {
+        const start = i * STORAGE_CHUNK_BYTES;
+        const end = Math.min(totalLen, start + STORAGE_CHUNK_BYTES);
+        const copy = new Uint8Array(end - start);
+        copy.set(bytes.subarray(start, end));
+        await storage.put(chunkKey(seq, i), copy.buffer);
+      }
+
+      meta.frames.push({ seq, chunks: numChunks, bytes: totalLen });
+
+      let totalPersistedBytes = meta.frames.reduce((acc, f) => acc + f.bytes, 0);
+      const keysToDelete: string[] = [];
+      while (
+        meta.frames.length > 1 &&
+        (meta.frames.length > MAX_PERSISTED_FRAMES || totalPersistedBytes > MAX_PERSISTED_BYTES)
+      ) {
+        const evicted = meta.frames.shift()!;
+        totalPersistedBytes -= evicted.bytes;
+        for (let i = 0; i < evicted.chunks; i++) {
+          keysToDelete.push(chunkKey(evicted.seq, i));
+        }
+      }
+
+      await storage.put(ROOM_META_KEY, meta);
+      if (keysToDelete.length > 0) {
+        await storage.delete(keysToDelete);
+      }
+      if (storage.setAlarm) {
+        await storage.setAlarm(Date.now() + ROOM_TTL_MS);
+      }
+    } catch {
+      // Never break live relay if DO storage write fails
+    }
   }
 
   private safeClose(ws: WebSocket, code: number, reason: string): void {
@@ -122,12 +258,24 @@ export class CollabRoom implements DurableObject {
       return;
     }
 
+    await this.persistFrame(message);
+
     for (const peer of this.state.getWebSockets()) {
       if (peer === ws) continue;
       try {
         peer.send(message);
       } catch {
         // Ignore dead sockets; WebSocket close handler cleans them up
+      }
+    }
+  }
+
+  async alarm(): Promise<void> {
+    if (this.state.storage) {
+      try {
+        await this.state.storage.deleteAll();
+      } catch {
+        // Ignore cleanup errors
       }
     }
   }

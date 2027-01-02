@@ -8,6 +8,13 @@ import worker, {
   MAX_MESSAGES_PER_SEC,
   MAX_PEERS_PER_IP,
   MAX_PEERS_PER_ROOM,
+  ROOM_TTL_MS,
+  STORAGE_CHUNK_BYTES,
+  WIRE_FLAG_EPHEMERAL,
+  WIRE_FLAG_PERSISTENT,
+  WIRE_MAGIC_0,
+  WIRE_MAGIC_1,
+  WIRE_MAGIC_2,
   type Env,
 } from '../index';
 
@@ -23,12 +30,45 @@ function createFakeWs(): { ws: WebSocket; sent: ArrayBuffer[]; close: ReturnType
   return { ws, sent, close };
 }
 
-function createFakeState(sockets: WebSocket[] = []) {
+function createFakeStorage() {
+  const map = new Map<string, unknown>();
+  let alarmAt: number | null = null;
+  const storage: DurableObjectStorage = {
+    get: async <T = unknown>(key: string) => map.get(key) as T | undefined,
+    put: async (key: string, value: unknown) => {
+      map.set(key, value);
+    },
+    delete: async (keys: string | string[]) => {
+      const list = Array.isArray(keys) ? keys : [keys];
+      let count = 0;
+      for (const k of list) {
+        if (map.delete(k)) count += 1;
+      }
+      return count;
+    },
+    deleteAll: async () => {
+      map.clear();
+    },
+    setAlarm: async (ts: number | Date) => {
+      alarmAt = typeof ts === 'number' ? ts : ts.getTime();
+    },
+  };
+  return {
+    map,
+    getAlarm: () => alarmAt,
+    storage,
+  };
+}
+
+function createFakeState(sockets: WebSocket[] = [], withStorage = false) {
+  const fakeStorage = withStorage ? createFakeStorage() : null;
   return {
     acceptWebSocket: vi.fn((ws: WebSocket) => {
       sockets.push(ws);
     }),
     getWebSockets: vi.fn(() => sockets),
+    ...(fakeStorage ? { storage: fakeStorage.storage } : {}),
+    _storage: fakeStorage,
   };
 }
 
@@ -244,5 +284,84 @@ describe('collab-worker relay', () => {
     expect(ws2.close).toHaveBeenCalledWith(1000, 'abnormal');
     await room.webSocketError(ws3.ws);
     expect(ws3.close).toHaveBeenCalledWith(1011, 'Socket error');
+  });
+
+  it('persists encrypted persistent frames across reconnects, skips ephemeral frames, chunks >96KB frames, and purges on alarm', async () => {
+    const sockets: WebSocket[] = [];
+    const state = createFakeState(sockets, true);
+    const room = new CollabRoom(state);
+
+    const originalResponse = globalThis.Response;
+    const serverSockets: Array<ReturnType<typeof createFakeWs>> = [];
+    class FakeWsPair {
+      0 = createFakeWs().ws;
+      1: WebSocket;
+      constructor() {
+        const srv = createFakeWs();
+        serverSockets.push(srv);
+        this[1] = srv.ws;
+      }
+    }
+    vi.stubGlobal('WebSocketPair', FakeWsPair);
+    vi.stubGlobal(
+      'Response',
+      class extends originalResponse {
+        constructor(body?: BodyInit | null, init?: ResponseInit & { webSocket?: WebSocket }) {
+          super(body, { ...init, status: init?.status === 101 ? 200 : init?.status });
+        }
+      }
+    );
+
+    // Peer 1 connects and sends 1 ephemeral frame + 1 large persistent frame (> STORAGE_CHUNK_BYTES)
+    await room.fetch(
+      new Request('https://relay.example/valid_room_1', {
+        headers: { Upgrade: 'websocket' },
+      })
+    );
+    const peer1 = serverSockets[0];
+
+    const ephemeral = new Uint8Array([WIRE_MAGIC_0, WIRE_MAGIC_1, WIRE_MAGIC_2, WIRE_FLAG_EPHEMERAL, 1, 2, 3]);
+    await room.webSocketMessage(peer1.ws, ephemeral.buffer);
+
+    const largeSize = STORAGE_CHUNK_BYTES + 2048;
+    const persistent = new Uint8Array(largeSize);
+    persistent[0] = WIRE_MAGIC_0;
+    persistent[1] = WIRE_MAGIC_1;
+    persistent[2] = WIRE_MAGIC_2;
+    persistent[3] = WIRE_FLAG_PERSISTENT;
+    for (let i = 4; i < largeSize; i++) persistent[i] = (i * 13) & 0xff;
+    await room.webSocketMessage(peer1.ws, persistent.buffer);
+
+    // Alarm should be scheduled ~7 days ahead
+    const alarmAt = state._storage!.getAlarm();
+    expect(alarmAt).not.toBeNull();
+    expect(alarmAt!).toBeGreaterThan(Date.now() + ROOM_TTL_MS - 10_000);
+
+    // Peer 1 leaves (empty room)
+    sockets.length = 0;
+
+    // Peer 2 connects later (after hibernation/empty room) -> must receive ONLY the persisted frame reassembled intact
+    await room.fetch(
+      new Request('https://relay.example/valid_room_1', {
+        headers: { Upgrade: 'websocket' },
+      })
+    );
+    const peer2 = serverSockets[1];
+    expect(peer2.sent).toHaveLength(1);
+    const replayed = new Uint8Array(peer2.sent[0]);
+    expect(replayed.byteLength).toBe(largeSize);
+    expect(replayed.every((b, idx) => b === persistent[idx])).toBe(true);
+
+    // Alarm fires -> wipes all persisted room frames
+    await room.alarm();
+    expect(state._storage!.map.size).toBe(0);
+
+    // Peer 3 connects after TTL expiry -> receives nothing
+    await room.fetch(
+      new Request('https://relay.example/valid_room_1', {
+        headers: { Upgrade: 'websocket' },
+      })
+    );
+    expect(serverSockets[2].sent).toHaveLength(0);
   });
 });

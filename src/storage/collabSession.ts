@@ -47,6 +47,15 @@ const FRAME_LEAVE = 0x04;
 const FRAME_ASSET_REQUEST = 0x05;
 const FRAME_ASSET_CHUNK = 0x06;
 
+const WIRE_MAGIC_0 = 0x49; // 'I'
+const WIRE_MAGIC_1 = 0x4b; // 'K'
+const WIRE_MAGIC_2 = 0x46; // 'F'
+const WIRE_FLAG_EPHEMERAL = 0x00;
+const WIRE_FLAG_PERSISTENT = 0x01;
+
+const VIEWPORT_THROTTLE_MS = 120;
+const PRESENTER_HEARTBEAT_MS = 3500;
+
 export const MAX_COLLAB_ASSET_BYTES = 8 * 1024 * 1024; // 8 MB max inline collab asset
 export const COLLAB_ASSET_CHUNK_BYTES = 240 * 1024; // 240 KB raw chunk (<< 1 MB relay frame cap)
 const MAX_INFLIGHT_ASSET_ASSEMBLIES = 16;
@@ -129,11 +138,20 @@ const PEER_COLORS = [
 
 
 
-export type { CollabStatus, CollabSessionInfo, RemotePeerState } from './collabTypes';
+export type {
+  CollabRole,
+  CollabSessionInfo,
+  CollabStatus,
+  CollabViewport,
+  RemotePeerState,
+} from './collabTypes';
 import {
   registerCollabCursorSender,
+  registerCollabViewportSender,
+  type CollabRole,
   type CollabSessionInfo,
   type CollabStatus,
+  type CollabViewport,
   type RemotePeerState,
 } from './collabTypes';
 
@@ -156,6 +174,7 @@ export interface CollabSessionCallbacks {
 export interface CollabRoomOptions {
   roomId?: string;
   key?: string;
+  role?: CollabRole;
   notebookId: string;
   relayUrl?: string;
   localName?: string;
@@ -170,6 +189,29 @@ function packFrame(type: number, payload: Uint8Array): Uint8Array {
   out[0] = type;
   out.set(payload, 1);
   return out;
+}
+
+function wrapWireEnvelope(encrypted: Uint8Array, persistent: boolean): Uint8Array {
+  const out = new Uint8Array(4 + encrypted.byteLength);
+  out[0] = WIRE_MAGIC_0;
+  out[1] = WIRE_MAGIC_1;
+  out[2] = WIRE_MAGIC_2;
+  out[3] = persistent ? WIRE_FLAG_PERSISTENT : WIRE_FLAG_EPHEMERAL;
+  out.set(encrypted, 4);
+  return out;
+}
+
+function unwrapWireEnvelope(frame: Uint8Array): Uint8Array {
+  if (
+    frame.byteLength > 4 &&
+    frame[0] === WIRE_MAGIC_0 &&
+    frame[1] === WIRE_MAGIC_1 &&
+    frame[2] === WIRE_MAGIC_2 &&
+    (frame[3] === WIRE_FLAG_EPHEMERAL || frame[3] === WIRE_FLAG_PERSISTENT)
+  ) {
+    return frame.subarray(4);
+  }
+  return frame;
 }
 
 function toExactArrayBuffer(bytes: Uint8Array): ArrayBuffer {
@@ -284,7 +326,9 @@ const COLLAB_ENTITY_FIELDS: CollabEntityField[] = [
 export class CollabRoomSession {
   readonly roomId: string;
   readonly key: string;
+  readonly role: CollabRole;
   readonly shareUrl: string;
+  readonly readOnlyShareUrl: string;
   readonly notebookId: string;
   readonly relayUrl: string;
   readonly localClientId: number;
@@ -305,6 +349,11 @@ export class CollabRoomSession {
   private readonly incomingAssets = new Map<string, IncomingAssetAssembly>();
 
   private status: CollabStatus = 'connecting';
+  private isPresenter = false;
+  private lastViewport: CollabViewport | null = null;
+  private lastViewportSentAt = 0;
+  private viewportTimer: ReturnType<typeof setTimeout> | null = null;
+  private presenterHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private destroyed = false;
   private bc: BroadcastChannel | null = null;
   private ws: WebSocket | null = null;
@@ -330,6 +379,7 @@ export class CollabRoomSession {
     this.localClientId = this.ydoc.clientID;
     this.roomId = opts.roomId ?? generateCollabRoomId();
     this.key = opts.key ?? generateCollabRoomKey();
+    this.role = opts.role === 'view' ? 'view' : 'edit';
     this.notebookId = opts.notebookId;
     this.relayUrl = opts.relayUrl?.trim() ?? '';
     this.localName = opts.localName?.trim() || `User ${this.localClientId % 1000}`;
@@ -340,7 +390,17 @@ export class CollabRoomSession {
     const baseHref =
       opts.baseHref ??
       (typeof window !== 'undefined' ? window.location.href : 'https://inkfolio.local/app/');
-    this.shareUrl = buildCollabInviteUrl(baseHref, this.roomId, this.key, this.relayUrl);
+    this.readOnlyShareUrl = buildCollabInviteUrl(
+      baseHref,
+      this.roomId,
+      this.key,
+      this.relayUrl,
+      'view'
+    );
+    this.shareUrl =
+      this.role === 'view'
+        ? this.readOnlyShareUrl
+        : buildCollabInviteUrl(baseHref, this.roomId, this.key, this.relayUrl);
 
     this.metaMap = this.ydoc.getMap('meta');
     this.pageMetaMap = this.ydoc.getMap<string>('pageMeta');
@@ -373,6 +433,7 @@ export class CollabRoomSession {
         void this.ensureReferencedAssets(nextPages);
         return;
       }
+      if (this.role === 'view') return;
       void this.broadcastPlain(packFrame(FRAME_YJS_UPDATE, update));
     });
 
@@ -420,6 +481,10 @@ export class CollabRoomSession {
       roomId: this.roomId,
       key: this.key,
       shareUrl: this.shareUrl,
+      readOnlyShareUrl: this.readOnlyShareUrl,
+      role: this.role,
+      isPresenter: this.isPresenter,
+      followingPresenterId: null,
       notebookId: this.notebookId,
       relayUrl: this.relayUrl,
       status: this.status,
@@ -431,6 +496,7 @@ export class CollabRoomSession {
   }
 
   seedFromNotebook(nb: Notebook): void {
+    if (this.role === 'view') return;
     this.syncFromLocalNotebook(nb);
   }
 
@@ -446,7 +512,7 @@ export class CollabRoomSession {
   }
 
   syncFromLocalNotebook(nb: Notebook): void {
-    if (this.destroyed) return;
+    if (this.destroyed || this.role === 'view') return;
     this.lastFallbackPages = nb.pages;
     this.updateReferencedAssets(nb.pages);
     for (const assetId of this.referencedAssets) {
@@ -689,6 +755,44 @@ export class CollabRoomSession {
     }
   }
 
+  setPresenterMode(enabled: boolean, viewport?: CollabViewport): void {
+    if (this.destroyed) return;
+    this.isPresenter = enabled;
+    if (viewport) {
+      this.lastViewport = viewport;
+    }
+    if (this.presenterHeartbeatTimer !== null) {
+      clearInterval(this.presenterHeartbeatTimer);
+      this.presenterHeartbeatTimer = null;
+    }
+    if (enabled) {
+      this.presenterHeartbeatTimer = setInterval(() => {
+        if (this.destroyed || !this.isPresenter) return;
+        this.sendPresence(this.lastViewport?.pageId ?? '', -1, -1);
+      }, PRESENTER_HEARTBEAT_MS);
+    }
+    this.sendPresence(this.lastViewport?.pageId ?? '', -1, -1);
+  }
+
+  broadcastViewport(viewport: CollabViewport): void {
+    this.lastViewport = viewport;
+    if (this.destroyed || !this.isPresenter) return;
+    const now = Date.now();
+    if (now - this.lastViewportSentAt >= VIEWPORT_THROTTLE_MS) {
+      this.lastViewportSentAt = now;
+      this.sendPresence(viewport.pageId, -1, -1);
+      return;
+    }
+    if (this.viewportTimer === null) {
+      this.viewportTimer = setTimeout(() => {
+        this.viewportTimer = null;
+        if (this.destroyed || !this.isPresenter || !this.lastViewport) return;
+        this.lastViewportSentAt = Date.now();
+        this.sendPresence(this.lastViewport.pageId, -1, -1);
+      }, VIEWPORT_THROTTLE_MS);
+    }
+  }
+
   private sendPresence(
     pageId: string,
     x: number,
@@ -702,6 +806,9 @@ export class CollabRoomSession {
       pageId,
       x,
       y,
+      role: this.role,
+      ...(this.isPresenter ? { isPresenter: true } : {}),
+      ...(this.isPresenter && this.lastViewport ? { viewport: this.lastViewport } : {}),
       ...(activePoints && activePoints.length >= 2 ? { activePoints } : {}),
       updatedAt: Date.now(),
     };
@@ -731,6 +838,15 @@ export class CollabRoomSession {
       clearTimeout(this.cursorTimer);
       this.cursorTimer = null;
     }
+    if (this.viewportTimer !== null) {
+      clearTimeout(this.viewportTimer);
+      this.viewportTimer = null;
+    }
+    if (this.presenterHeartbeatTimer !== null) {
+      clearInterval(this.presenterHeartbeatTimer);
+      this.presenterHeartbeatTimer = null;
+    }
+    this.isPresenter = false;
     if (this.wsReconnectTimer !== null) {
       clearTimeout(this.wsReconnectTimer);
       this.wsReconnectTimer = null;
@@ -758,9 +874,9 @@ export class CollabRoomSession {
     if (transport || bc || ws) {
       void (async () => {
         try {
-          const encrypted = await encryptCollabFrame(
-            this.key,
-            packFrame(FRAME_LEAVE, leavePayload)
+          const encrypted = wrapWireEnvelope(
+            await encryptCollabFrame(this.key, packFrame(FRAME_LEAVE, leavePayload)),
+            false
           );
           if (transport) {
             try {
@@ -902,19 +1018,20 @@ export class CollabRoomSession {
     } catch {
       return;
     }
+    const wireFrame = wrapWireEnvelope(encrypted, plainFrame[0] === FRAME_YJS_UPDATE);
     if (this.customTransport) {
-      this.customTransport.send(encrypted);
+      this.customTransport.send(wireFrame);
     }
     if (this.bc) {
       try {
-        this.bc.postMessage(toExactArrayBuffer(encrypted));
+        this.bc.postMessage(toExactArrayBuffer(wireFrame));
       } catch {
         // Ignore closed channel
       }
     }
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       try {
-        this.ws.send(toExactArrayBuffer(encrypted));
+        this.ws.send(toExactArrayBuffer(wireFrame));
       } catch {
         // Ignore transient socket error
       }
@@ -925,7 +1042,7 @@ export class CollabRoomSession {
     if (this.destroyed) return;
     let plain: Uint8Array;
     try {
-      plain = await decryptCollabFrame(this.key, encryptedFrame);
+      plain = await decryptCollabFrame(this.key, unwrapWireEnvelope(encryptedFrame));
     } catch {
       // Wrong key or tampered frame -> silently drop
       return;
@@ -1220,11 +1337,17 @@ export function startCollabSession(opts: CollabRoomOptions): CollabRoomSession {
       activeSession.broadcastCursor(pageId, x, y, activePoints);
     }
   });
+  registerCollabViewportSender((nbId, viewport) => {
+    if (activeSession && activeSession.notebookId === nbId) {
+      activeSession.broadcastViewport(viewport);
+    }
+  });
   return session;
 }
 
 export function leaveCollabSession(): void {
   registerCollabCursorSender(null);
+  registerCollabViewportSender(null);
   if (activeSession) {
     activeSession.disconnect();
     activeSession = null;
