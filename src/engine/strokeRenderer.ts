@@ -2,6 +2,13 @@ import getStroke from 'perfect-freehand';
 import type { BBox, PenTool, ShapeData, Stroke, StrokePoint } from '../types/note';
 import { isClosedShapeKind } from './shapeBuilder';
 import { adaptInkColor, getHighlighterComposite } from './smartColor';
+import {
+  PENCIL_SHADING_TILT_START_DEG,
+  computeCalligraphyNibFactor,
+  computePencilTiltShading,
+  computeTiltMagnitude,
+  hasStylusTiltOrTwist,
+} from './stylusDynamics';
 
 export function computeBBox(points: { x: number; y: number }[], padding = 8): BBox {
   if (points.length === 0) {
@@ -73,19 +80,38 @@ function getStrokeOutlinePoints(
 
   const hasRealPressure =
     usePressure && points.some((p) => p.pressure > 0 && Math.abs(p.pressure - 0.5) > 0.02);
+  const hasRealTilt = hasStylusTiltOrTwist(points);
 
-  let avgTilt = 0;
-  if (tool === 'pencil') {
-    let sum = 0;
+  let maxPencilWidthFactor = 1;
+  let pencilHasTiltShading = false;
+  if (tool === 'pencil' && hasRealTilt) {
     for (const p of points) {
-      sum += Math.hypot(p.tiltX, p.tiltY);
+      const m = computePencilTiltShading(p, size);
+      if (m.widthFactor > maxPencilWidthFactor) maxPencilWidthFactor = m.widthFactor;
+      if (m.shadeRatio > 0.02) pencilHasTiltShading = true;
     }
-    avgTilt = Math.min(45, sum / points.length);
   }
 
-  const input = points.map((p) => [p.x, p.y, usePressure ? p.pressure : 0.5]);
+  const input = points.map((p, idx) => {
+    const basePressure = usePressure ? p.pressure : 0.5;
+    if (tool === 'pencil' && pencilHasTiltShading) {
+      // Modulate per-point radius dynamically with tilt shading while preserving pressure feel
+      const m = computePencilTiltShading(p, size);
+      const normWidth = m.widthFactor / maxPencilWidthFactor;
+      const modulated = Math.max(0.12, Math.min(1, (0.35 + 0.65 * basePressure) * normWidth));
+      return [p.x + m.shadeOffsetX, p.y + m.shadeOffsetY, modulated];
+    }
+    if (tool === 'fountain' && usePressure) {
+      const nib = computeCalligraphyNibFactor(points[idx - 1], p, points[idx + 1]);
+      // Combine real/default pressure with calligraphic chisel-nib cross-section
+      const pWeight = hasRealPressure ? 0.45 + 0.55 * basePressure : 0.85;
+      const modulated = Math.max(0.14, Math.min(1, pWeight * nib.widthFactor));
+      return [p.x, p.y, modulated];
+    }
+    return [p.x, p.y, basePressure];
+  });
 
-  if (!usePressure) {
+  if (!usePressure && !pencilHasTiltShading) {
     return getStroke(input, {
       size: tool === 'highlighter' ? size * 3.1 : tool === 'fountain' ? size * 1.05 : size,
       thinning: 0,
@@ -101,23 +127,24 @@ function getStrokeOutlinePoints(
   switch (tool) {
     case 'fountain':
       return getStroke(input, {
-        size: size * 1.15,
-        thinning: 0.72,
-        smoothing: 0.65,
-        streamline: 0.38,
+        size: size * 1.25,
+        thinning: 0.78,
+        smoothing: 0.62,
+        streamline: 0.36,
         easing: (t) => t,
-        simulatePressure: !hasRealPressure,
+        // Disable velocity pressure simulation because input already carries nib-angle dynamics
+        simulatePressure: false,
         last: true,
-        start: { taper: 12, cap: true },
-        end: { taper: 16, cap: true },
+        start: { taper: 10, cap: true },
+        end: { taper: 14, cap: true },
       });
     case 'pencil':
       return getStroke(input, {
-        size: size * (1 + avgTilt / 42),
-        thinning: 0.25,
+        size: size * maxPencilWidthFactor,
+        thinning: pencilHasTiltShading ? 0.68 : 0.25,
         smoothing: 0.45,
         streamline: 0.22,
-        simulatePressure: !hasRealPressure,
+        simulatePressure: !hasRealPressure && !pencilHasTiltShading,
         last: true,
         start: { taper: 4, cap: true },
         end: { taper: 4, cap: true },
@@ -267,7 +294,7 @@ function getCachedStrokeRender(stroke: Stroke): CachedStrokeRender {
   let avgTilt = 0;
   if (stroke.tool === 'pencil' && stroke.points.length > 0) {
     for (const p of stroke.points) {
-      avgTilt += Math.hypot(p.tiltX, p.tiltY);
+      avgTilt += computeTiltMagnitude(p.tiltX, p.tiltY);
     }
     avgTilt = avgTilt / stroke.points.length;
   }
@@ -315,8 +342,8 @@ export function renderStroke(
     ctx.globalCompositeOperation = getHighlighterComposite(darkMode);
     ctx.globalAlpha = darkMode ? 0.34 : 0.42;
   } else if (stroke.tool === 'pencil') {
-    const tiltFade = Math.max(0.48, 0.85 - cached.avgTilt / 90);
-    ctx.globalAlpha = stroke.opacity * tiltFade;
+    const shade = computePencilTiltShading({ tiltX: cached.avgTilt, tiltY: 0 }, stroke.size);
+    ctx.globalAlpha = stroke.opacity * shade.opacityFactor;
   } else {
     ctx.globalAlpha = stroke.opacity;
   }
@@ -337,13 +364,27 @@ export function renderStroke(
     ctx.fill();
   }
 
-  // Subtle graphite grain overlay for pencil strokes
+  // Deterministic paper-tooth graphite grain overlay for pencil strokes (wider & richer when tilted)
   if (stroke.tool === 'pencil' && stroke.points.length > 3) {
-    ctx.globalAlpha = ctx.globalAlpha * 0.32;
+    const isShading = cached.avgTilt >= PENCIL_SHADING_TILT_START_DEG;
+    ctx.globalAlpha = ctx.globalAlpha * (isShading ? 0.42 : 0.32);
     ctx.fillStyle = darkMode ? '#1a1c21' : '#ffffff';
-    for (let i = 1; i < stroke.points.length; i += 3) {
+    const step = isShading ? 2 : 3;
+    for (let i = 1; i < stroke.points.length; i += step) {
       const pt = stroke.points[i];
-      ctx.fillRect(pt.x - 0.6, pt.y - 0.6, 1.1, 1.1);
+      if (!isShading) {
+        ctx.fillRect(pt.x - 0.6, pt.y - 0.6, 1.1, 1.1);
+      } else {
+        const m = computePencilTiltShading(pt, stroke.size);
+        const spread = Math.max(1.2, stroke.size * m.widthFactor * 0.42);
+        // Deterministic pseudo-random offsets from point index so shading grain never flickers
+        const h1 = Math.sin(i * 12.9898 + pt.x * 0.13) * 43758.5453;
+        const h2 = Math.sin(i * 78.233 + pt.y * 0.17) * 43758.5453;
+        const ox = ((h1 - Math.floor(h1)) - 0.5) * 2 * spread;
+        const oy = ((h2 - Math.floor(h2)) - 0.5) * 2 * spread;
+        ctx.fillRect(pt.x + m.shadeOffsetX + ox, pt.y + m.shadeOffsetY + oy, 1.3, 1.3);
+        ctx.fillRect(pt.x + m.shadeOffsetX - ox * 0.6, pt.y + m.shadeOffsetY - oy * 0.6, 1.1, 1.1);
+      }
     }
   }
 

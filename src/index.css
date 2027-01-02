@@ -372,6 +372,35 @@
   background: rgba(250, 204, 21, 0.28);
 }
 
+.markdown-body a.inkfolio-wikilink {
+  display: inline;
+  padding: 0.05em 0.32em;
+  border-radius: 4px;
+  background: rgba(99, 102, 241, 0.12);
+  color: #4f46e5;
+  font-weight: 500;
+  text-decoration: none;
+  border-bottom: 1px dashed rgba(79, 70, 229, 0.45);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.markdown-body a.inkfolio-wikilink:hover {
+  background: rgba(99, 102, 241, 0.22);
+  color: #3730a3;
+}
+
+.dark .markdown-body a.inkfolio-wikilink {
+  background: rgba(129, 140, 248, 0.18);
+  color: #a5b4fc;
+  border-bottom-color: rgba(165, 180, 252, 0.45);
+}
+
+.dark .markdown-body a.inkfolio-wikilink:hover {
+  background: rgba(129, 140, 248, 0.3);
+  color: #c7d2fe;
+}
+
 .inkfolio-live-md .cm-lp-quote {
   border-left: 3px solid #2563eb;
   padding-left: 0.65em !important;
@@ -822,6 +851,24 @@
   padding: 0.05em 0.45em;
   font-size: 0.88em;
   font-weight: 500;
+}
+
+/* Tablet & Mobile touch optimizations (coarse pointer: iPadOS, Android, touchscreens) */
+@media (pointer: coarse) {
+  header button,
+  nav button,
+  [role='toolbar'] button,
+  [role='menu'] button,
+  [role='dialog'] button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+
+  canvas {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
 }
 
 [data-theme='dark'] .inkfolio-live-md .cm-lp-tag,

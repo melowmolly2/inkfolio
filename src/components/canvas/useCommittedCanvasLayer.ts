@@ -1,5 +1,9 @@
 import { useEffect, useRef, type RefObject } from 'react';
 import {
+  classifyStrokeForReplay,
+  type ReplayRecordingRef,
+} from '../../engine/audioInkSync';
+import {
   computePdfClipRenderScale,
   drawImageBlockOnContext,
   drawMissingImagePlaceholder,
@@ -20,8 +24,15 @@ export interface CommittedCanvasState {
   tileW: number;
   tileH: number;
   darkMode: boolean;
+  audioReplaySignature?: string;
   imageBlocks: ImageBlock[];
   strokes: Stroke[];
+}
+
+export interface AudioReplayCanvasFilter {
+  recording: ReplayRecordingRef;
+  currentOffsetMs: number;
+  signature: string;
 }
 
 export interface UseCommittedCanvasLayerParams {
@@ -37,6 +48,7 @@ export interface UseCommittedCanvasLayerParams {
   darkMode: boolean;
   effectiveTile: CanvasTileRect;
   getPixelScale: (maxDimOverride?: number) => number;
+  audioReplayFilter?: AudioReplayCanvasFilter | null;
 }
 
 const IMAGE_RETRY_DELAYS_MS = [350, 1200, 2800] as const;
@@ -59,8 +71,10 @@ export function useCommittedCanvasLayer({
   darkMode,
   effectiveTile,
   getPixelScale,
+  audioReplayFilter,
 }: UseCommittedCanvasLayerParams): void {
   const committedRafRef = useRef<number | null>(null);
+  const replaySignature = audioReplayFilter?.signature ?? '';
 
   useEffect(() => {
     if (!isVisible) return;
@@ -99,6 +113,7 @@ export function useCommittedCanvasLayer({
       prev.tileW === tile.w &&
       prev.tileH === tile.h &&
       prev.darkMode === darkMode &&
+      (prev.audioReplaySignature ?? '') === replaySignature &&
       prev.imageBlocks === pageImageBlocks &&
       pageStrokes.length > prev.strokes.length &&
       prev.strokes.every((s, i) => pageStrokes[i] === s);
@@ -135,6 +150,7 @@ export function useCommittedCanvasLayer({
         tileW: tile.w,
         tileH: tile.h,
         darkMode,
+        audioReplaySignature: replaySignature,
         imageBlocks: pageImageBlocks,
         strokes: pageStrokes,
       };
@@ -214,9 +230,29 @@ export function useCommittedCanvasLayer({
           tileW: tile.w,
           tileH: tile.h,
           darkMode,
+          audioReplaySignature: replaySignature,
           imageBlocks: pageImageBlocks,
           strokes: pageStrokes,
         };
+      };
+
+      const activeReplay = audioReplayFilter ?? null;
+      const drawCommittedStroke = (s: Stroke) => {
+        if (activeReplay) {
+          const phase = classifyStrokeForReplay(
+            s,
+            activeReplay.recording,
+            activeReplay.currentOffsetMs
+          );
+          if (phase === 'future') {
+            ctx.save();
+            ctx.globalAlpha = 0.16;
+            renderStroke(ctx, s, darkMode);
+            ctx.restore();
+            return;
+          }
+        }
+        renderStroke(ctx, s, darkMode);
       };
 
       if (strokesToDraw.length <= 150) {
@@ -227,7 +263,7 @@ export function useCommittedCanvasLayer({
         }
         for (const stroke of strokesToDraw) {
           if (shouldDrawStroke(stroke)) {
-            renderStroke(ctx, stroke, darkMode);
+            drawCommittedStroke(stroke);
           }
         }
         ctx.restore();
@@ -246,7 +282,7 @@ export function useCommittedCanvasLayer({
         while (idx < strokesToDraw.length) {
           const s = strokesToDraw[idx++];
           if (shouldDrawStroke(s)) {
-            renderStroke(ctx, s, darkMode);
+            drawCommittedStroke(s);
           }
           if (idx % 24 === 0 && performance.now() - t0 > budgetMs) {
             break;
@@ -363,5 +399,7 @@ export function useCommittedCanvasLayer({
     effectiveTile.y,
     effectiveTile.w,
     effectiveTile.h,
+    audioReplayFilter,
+    replaySignature,
   ]);
 }

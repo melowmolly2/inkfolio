@@ -23,7 +23,7 @@ export function toLogicalPoint(
         ? Math.round(performance.timeOrigin + e.timeStamp)
         : e.timeStamp
       : Date.now();
-  return {
+  const pt: StrokePoint = {
     x: (e.clientX - rect.left) / zoom,
     y: (e.clientY - rect.top) / zoom,
     pressure: !pressureEnabled ? 0.5 : e.pressure > 0 ? e.pressure : 0.5,
@@ -31,6 +31,10 @@ export function toLogicalPoint(
     tiltY: e.tiltY || 0,
     t: epochMs,
   };
+  if (typeof e.twist === 'number' && e.twist !== 0) {
+    pt.twist = e.twist;
+  }
+  return pt;
 }
 
 /**

@@ -1,6 +1,13 @@
 import { create } from 'zustand';
 import { getTheme, resolveSystemTheme, type ThemeId } from '../engine/themes';
 import { clampZoom } from '../engine/zoom';
+import { MAX_CUSTOM_PAPER_TEMPLATES } from '../engine/customPaperTemplate';
+import { createCustomStampFromStrokes, MAX_CUSTOM_STAMPS } from '../engine/stamps';
+import {
+  ZOOM_BOX_DEFAULT_HEIGHT,
+  ZOOM_BOX_DEFAULT_WIDTH,
+  clampZoomBoxRect,
+} from '../engine/zoomBox';
 import {
   LANGUAGE_STORAGE_KEY,
   detectInitialLanguage,
@@ -30,6 +37,8 @@ import {
 import { createSeedData } from '../storage/seed';
 import type {
   ActiveTool,
+  CustomPaperTemplate,
+  CustomStamp,
   EraserMode,
   Notebook,
   Page,
@@ -138,7 +147,18 @@ export const useAppStore = create<AppState>((set, get) => {
     shapeFilled: false,
     toolConfigs: DEFAULT_TOOL_CONFIGS,
     penPresets: DEFAULT_PEN_PRESETS,
+    customStamps: [],
+    customPaperTemplates: [],
     ruler: DEFAULT_RULER_STATE,
+    zoomBox: {
+      visible: false,
+      x: 56,
+      y: 120,
+      width: ZOOM_BOX_DEFAULT_WIDTH,
+      height: ZOOM_BOX_DEFAULT_HEIGHT,
+      marginX: 56,
+      autoAdvance: true,
+    },
     eraserMode: 'stroke',
     eraserSize: 14,
     palmRejection: true,
@@ -159,6 +179,9 @@ export const useAppStore = create<AppState>((set, get) => {
     stylusDetected: false,
     tapeColor: '#f59e0b',
     audioPlaybackTime: null,
+    audioPlaybackRecordingId: null,
+    audioReplayInkEnabled: true,
+    activeAudioRecording: null,
     audioSeekRequest: null,
 
     sidebarOpen: typeof window !== 'undefined' ? window.innerWidth >= 1024 : true,
@@ -227,6 +250,8 @@ export const useAppStore = create<AppState>((set, get) => {
             savedInstantLasso,
             savedShape,
             savedPresets,
+            savedCustomStamps,
+            savedCustomPaperTemplates,
             savedActiveTool,
             savedToolConfigs,
             savedEraserMode,
@@ -248,6 +273,8 @@ export const useAppStore = create<AppState>((set, get) => {
             getMeta<boolean>('instantLassoEnabled'),
             getMeta<boolean>('holdToShapeEnabled'),
             getMeta<PenPreset[]>('penPresets'),
+            getMeta<CustomStamp[]>('customStamps'),
+            getMeta<CustomPaperTemplate[]>('customPaperTemplates'),
             getMeta<ActiveTool>('activeTool'),
             getMeta<Partial<Record<PenTool, Partial<ToolConfig>>>>('toolConfigs'),
             getMeta<EraserMode>('eraserMode'),
@@ -409,6 +436,10 @@ export const useAppStore = create<AppState>((set, get) => {
             holdToShapeEnabled: savedShape ?? true,
             penPresets:
               savedPresets && savedPresets.length > 0 ? savedPresets : DEFAULT_PEN_PRESETS,
+            customStamps: Array.isArray(savedCustomStamps) ? savedCustomStamps : [],
+            customPaperTemplates: Array.isArray(savedCustomPaperTemplates)
+              ? savedCustomPaperTemplates
+              : [],
             localServerSyncAvailable: serverSync.available,
             syncDirPath: serverSync.syncDir,
             syncStatus: serverSync.syncDir ? 'synced' : 'idle',
@@ -521,6 +552,54 @@ export const useAppStore = create<AppState>((set, get) => {
       void setMeta('penPresets', updated);
     },
 
+    saveSelectionAsCustomStamp: (name) => {
+      const state = get();
+      const sel = state.selection;
+      if (!sel || sel.strokeIds.length === 0) return null;
+      const nb = state.notebooks.find((n) => n.id === state.activeNotebookId);
+      const page = nb?.pages.find((p) => p.id === sel.pageId);
+      if (!page) return null;
+      const idSet = new Set(sel.strokeIds);
+      const selectedStrokes = page.strokes.filter((s) => idSet.has(s.id));
+      if (selectedStrokes.length === 0) return null;
+
+      const resolvedName =
+        name?.trim() ||
+        translate(state.language, 'stamp.defaultName', { n: state.customStamps.length + 1 });
+      const created = createCustomStampFromStrokes(selectedStrokes, resolvedName);
+      if (!created) return null;
+
+      const updated = [created, ...state.customStamps].slice(0, MAX_CUSTOM_STAMPS);
+      set({ customStamps: updated });
+      void setMeta('customStamps', updated);
+      get().showToast(translate(state.language, 'toast.customStampSaved', { name: created.name }));
+      return created;
+    },
+
+    deleteCustomStamp: (id) => {
+      const updated = get().customStamps.filter((st) => st.id !== id);
+      set({ customStamps: updated });
+      void setMeta('customStamps', updated);
+    },
+
+    addCustomPaperTemplate: (template) => {
+      const updated = [template, ...get().customPaperTemplates].slice(
+        0,
+        MAX_CUSTOM_PAPER_TEMPLATES
+      );
+      set({ customPaperTemplates: updated });
+      void setMeta('customPaperTemplates', updated);
+      get().showToast(
+        translate(get().language, 'toast.customTemplateSaved', { name: template.name })
+      );
+    },
+
+    deleteCustomPaperTemplate: (id) => {
+      const updated = get().customPaperTemplates.filter((tpl) => tpl.id !== id);
+      set({ customPaperTemplates: updated });
+      void setMeta('customPaperTemplates', updated);
+    },
+
     toggleRuler: (anchor) => {
       const nextVisible = !get().ruler.visible;
       const nb = get().notebooks.find((n) => n.id === get().activeNotebookId);
@@ -548,6 +627,44 @@ export const useAppStore = create<AppState>((set, get) => {
     updateRuler: (patch) =>
       set((s) => ({
         ruler: { ...s.ruler, ...patch },
+      })),
+
+    toggleZoomBox: (anchor) => {
+      const prev = get().zoomBox;
+      const nextVisible = !prev.visible;
+      const nb = get().notebooks.find((n) => n.id === get().activeNotebookId);
+      const targetPageId = (nextVisible && anchor?.pageId) || get().activePageId;
+      const page = nb?.pages.find((p) => p.id === targetPageId) ?? nb?.pages[0];
+      if (nextVisible && page) {
+        const clamped = clampZoomBoxRect(
+          {
+            x: anchor ? anchor.x - prev.width / 2 : prev.x,
+            y: anchor ? anchor.y - prev.height / 2 : prev.y,
+            width: prev.width,
+            height: prev.height,
+          },
+          page.width,
+          page.height
+        );
+        set((s) => ({
+          activePageId: page.id,
+          zoomBox: {
+            ...s.zoomBox,
+            visible: true,
+            ...clamped,
+            marginX: clamped.x,
+          },
+        }));
+      } else {
+        set((s) => ({
+          zoomBox: { ...s.zoomBox, visible: nextVisible },
+        }));
+      }
+    },
+
+    updateZoomBox: (patch) =>
+      set((s) => ({
+        zoomBox: { ...s.zoomBox, ...patch },
       })),
 
     setEraserMode: (mode) => {

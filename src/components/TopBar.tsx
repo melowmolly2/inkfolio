@@ -15,6 +15,7 @@ import {
   Feather,
   FolderSimple,
   Globe,
+  GraduationCap,
   ListBullets,
   MagicWand,
   MagnifyingGlass,
@@ -42,10 +43,16 @@ import { stepZoom } from '../engine/zoom';
 import { LANGUAGE_OPTIONS, getLocaleCode, useT, type TranslationKey } from '../i18n';
 import { getAsset, saveAsset } from '../storage/db';
 import { useAppStore } from '../store/useAppStore';
-import type { AudioRecording } from '../types/note';
+import {
+  AUDIO_PLAYBACK_RATES,
+  type AudioPlaybackRate,
+} from '../engine/audioInkSync';
+import type { AudioRecording, Stroke } from '../types/note';
+import { AudioReplayBar } from './AudioReplayBar';
 import { PomodoroTimer } from './PomodoroTimer';
 
 const EMPTY_AUDIO_RECORDINGS: AudioRecording[] = [];
+const EMPTY_STROKES: Stroke[] = [];
 
 export function TopBar({
   onFitWidth,
@@ -96,7 +103,12 @@ export function TopBar({
     addAudioRecording,
     deleteAudioRecording,
     setAudioPlaybackTime,
+    setAudioPlaybackRecordingId,
+    audioReplayInkEnabled,
+    setAudioReplayInkEnabled,
+    setActiveAudioRecording,
     audioSeekRequest,
+    activePageStrokes,
     showToast,
     stylusDetected,
     renameNotebook,
@@ -124,6 +136,7 @@ export function TopBar({
         activePageNumber: resolvedPageIdx >= 0 ? resolvedPageIdx + 1 : 0,
         totalPages: nb?.pages.length ?? 0,
         activePageAudio: page?.audioRecordings ?? EMPTY_AUDIO_RECORDINGS,
+        activePageStrokes: page?.strokes ?? EMPTY_STROKES,
         canUndo: Boolean(stack && stack.past.length > 0),
         canRedo: Boolean(stack && stack.future.length > 0),
         sidebarOpen: s.sidebarOpen,
@@ -156,6 +169,10 @@ export function TopBar({
         addAudioRecording: s.addAudioRecording,
         deleteAudioRecording: s.deleteAudioRecording,
         setAudioPlaybackTime: s.setAudioPlaybackTime,
+        setAudioPlaybackRecordingId: s.setAudioPlaybackRecordingId,
+        audioReplayInkEnabled: s.audioReplayInkEnabled,
+        setAudioReplayInkEnabled: s.setAudioReplayInkEnabled,
+        setActiveAudioRecording: s.setActiveAudioRecording,
         audioSeekRequest: s.audioSeekRequest,
         showToast: s.showToast,
         stylusDetected: s.stylusDetected,
@@ -176,8 +193,8 @@ export function TopBar({
   const themeMenuRef = useRef<HTMLDivElement>(null);
   const [langMenuOpen, setLangMenuOpen] = useState(false);
   const langMenuRef = useRef<HTMLDivElement>(null);
-  const [audioMenuOpen, setAudioMenuOpen] = useState(false);
-  const audioMenuRef = useRef<HTMLDivElement>(null);
+  const [studyMenuOpen, setStudyMenuOpen] = useState(false);
+  const studyMenuRef = useRef<HTMLDivElement>(null);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const moreMenuRef = useRef<HTMLDivElement>(null);
   const [tagMenuOpen, setTagMenuOpen] = useState(false);
@@ -187,7 +204,7 @@ export function TopBar({
   const closeAllMenus = () => {
     setThemeMenuOpen(false);
     setLangMenuOpen(false);
-    setAudioMenuOpen(false);
+    setStudyMenuOpen(false);
     setMoreMenuOpen(false);
     setTagMenuOpen(false);
     setTagDraft('');
@@ -195,23 +212,31 @@ export function TopBar({
   const [isRecording, setIsRecording] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [playingRecId, setPlayingRecId] = useState<string | null>(null);
+  const [playingRecMeta, setPlayingRecMeta] = useState<{
+    recording: AudioRecording;
+    pageId: string;
+  } | null>(null);
+  const [isAudioPaused, setIsAudioPaused] = useState(false);
+  const [playbackElapsedMs, setPlaybackElapsedMs] = useState(0);
+  const [playbackRate, setPlaybackRate] = useState<AudioPlaybackRate>(1);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordChunksRef = useRef<Blob[]>([]);
   const recordStartedAtRef = useRef<number>(0);
   const recordTimerRef = useRef<number | null>(null);
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
+  const playbackRafRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
   const playReqIdRef = useRef(0);
   const startingRecordingRef = useRef(false);
 
-  const anyMenuOpen = themeMenuOpen || langMenuOpen || audioMenuOpen || moreMenuOpen || tagMenuOpen;
+  const anyMenuOpen = themeMenuOpen || langMenuOpen || studyMenuOpen || moreMenuOpen || tagMenuOpen;
   useEffect(() => {
     if (!anyMenuOpen) return;
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node;
       if (
-        (audioMenuOpen && audioMenuRef.current?.contains(target)) ||
+        (studyMenuOpen && studyMenuRef.current?.contains(target)) ||
         (themeMenuOpen && themeMenuRef.current?.contains(target)) ||
         (langMenuOpen && langMenuRef.current?.contains(target)) ||
         (moreMenuOpen && moreMenuRef.current?.contains(target)) ||
@@ -233,7 +258,7 @@ export function TopBar({
       document.removeEventListener('pointerdown', onPointerDown, true);
       window.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [anyMenuOpen, audioMenuOpen, themeMenuOpen, langMenuOpen, moreMenuOpen, tagMenuOpen]);
+  }, [anyMenuOpen, studyMenuOpen, themeMenuOpen, langMenuOpen, moreMenuOpen, tagMenuOpen]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -259,13 +284,19 @@ export function TopBar({
         audioElRef.current.pause();
         audioElRef.current = null;
       }
+      if (playbackRafRef.current !== null) {
+        window.cancelAnimationFrame(playbackRafRef.current);
+        playbackRafRef.current = null;
+      }
       if (audioUrlRef.current) {
         URL.revokeObjectURL(audioUrlRef.current);
         audioUrlRef.current = null;
       }
+      setActiveAudioRecording(null);
+      setAudioPlaybackRecordingId(null);
       setAudioPlaybackTime(null);
     };
-  }, [setAudioPlaybackTime]);
+  }, [setActiveAudioRecording, setAudioPlaybackRecordingId, setAudioPlaybackTime]);
 
   const startRecording = async () => {
     if (!activePageId || startingRecordingRef.current || mediaRecorderRef.current) return;
@@ -289,6 +320,7 @@ export function TopBar({
       }
       recordChunksRef.current = [];
       const startedAt = Date.now();
+      const recId = `rec-${crypto.randomUUID()}`;
       recordStartedAtRef.current = startedAt;
       const targetPageId = activePageId;
       const targetNotebookId = activeNbId ?? undefined;
@@ -297,6 +329,7 @@ export function TopBar({
       };
       recorder.onstop = () => {
         stream.getTracks().forEach((tr) => tr.stop());
+        setActiveAudioRecording(null);
         const durationMs = Math.max(500, Date.now() - startedAt);
         const blob = new Blob(recordChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
         const assetId = `audio-${crypto.randomUUID()}`;
@@ -317,7 +350,7 @@ export function TopBar({
             addAudioRecording(
               targetPageId,
               {
-                id: `rec-${crypto.randomUUID()}`,
+                id: recId,
                 assetId,
                 name: label,
                 startedAt,
@@ -336,6 +369,7 @@ export function TopBar({
       }
       mediaRecorderRef.current = recorder;
       recorder.start();
+      setActiveAudioRecording({ id: recId, pageId: targetPageId, startedAt });
       startingRecordingRef.current = false;
       setIsRecording(true);
       setRecordingSeconds(0);
@@ -345,12 +379,14 @@ export function TopBar({
       showToast(t('topbar.audioRecordingStarted'));
     } catch {
       startingRecordingRef.current = false;
+      setActiveAudioRecording(null);
       if (mountedRef.current) showToast(t('topbar.audioMicError'));
     }
   };
 
   const stopRecording = () => {
     startingRecordingRef.current = false;
+    setActiveAudioRecording(null);
     if (recordTimerRef.current !== null) {
       window.clearInterval(recordTimerRef.current);
       recordTimerRef.current = null;
@@ -363,15 +399,12 @@ export function TopBar({
     setRecordingSeconds(0);
   };
 
-  const togglePlayRecording = async (recId: string, assetId: string, startedAt: number) => {
-    if (playingRecId === recId && audioElRef.current) {
-      playReqIdRef.current++;
-      audioElRef.current.pause();
-      setPlayingRecId(null);
-      setAudioPlaybackTime(null);
-      return;
+  const stopAudioPlayback = () => {
+    playReqIdRef.current++;
+    if (playbackRafRef.current !== null) {
+      window.cancelAnimationFrame(playbackRafRef.current);
+      playbackRafRef.current = null;
     }
-    const reqId = ++playReqIdRef.current;
     if (audioElRef.current) {
       audioElRef.current.pause();
       audioElRef.current = null;
@@ -380,7 +413,63 @@ export function TopBar({
       URL.revokeObjectURL(audioUrlRef.current);
       audioUrlRef.current = null;
     }
-    const asset = await getAsset(assetId);
+    setPlayingRecId(null);
+    setPlayingRecMeta(null);
+    setIsAudioPaused(false);
+    setPlaybackElapsedMs(0);
+    setAudioPlaybackRecordingId(null);
+    setAudioPlaybackTime(null);
+  };
+
+  // Smooth 60fps audio-ink sync loop while playing
+  useEffect(() => {
+    if (!playingRecMeta || isAudioPaused) {
+      if (playbackRafRef.current !== null) {
+        window.cancelAnimationFrame(playbackRafRef.current);
+        playbackRafRef.current = null;
+      }
+      return;
+    }
+    let cancelled = false;
+    const tick = () => {
+      if (cancelled) return;
+      const audio = audioElRef.current;
+      if (audio && !audio.paused) {
+        const ms = audio.currentTime * 1000;
+        setPlaybackElapsedMs(ms);
+        setAudioPlaybackTime(playingRecMeta.recording.startedAt + ms);
+      }
+      playbackRafRef.current = window.requestAnimationFrame(tick);
+    };
+    playbackRafRef.current = window.requestAnimationFrame(tick);
+    return () => {
+      cancelled = true;
+      if (playbackRafRef.current !== null) {
+        window.cancelAnimationFrame(playbackRafRef.current);
+        playbackRafRef.current = null;
+      }
+    };
+  }, [playingRecMeta, isAudioPaused, setAudioPlaybackTime]);
+
+  const startPlaybackForRecording = async (
+    rec: AudioRecording,
+    pageId: string,
+    initialOffsetMs = 0
+  ) => {
+    const reqId = ++playReqIdRef.current;
+    if (playbackRafRef.current !== null) {
+      window.cancelAnimationFrame(playbackRafRef.current);
+      playbackRafRef.current = null;
+    }
+    if (audioElRef.current) {
+      audioElRef.current.pause();
+      audioElRef.current = null;
+    }
+    if (audioUrlRef.current) {
+      URL.revokeObjectURL(audioUrlRef.current);
+      audioUrlRef.current = null;
+    }
+    const asset = await getAsset(rec.assetId);
     if (!mountedRef.current || reqId !== playReqIdRef.current) return;
     if (!asset) {
       showToast(t('topbar.audioNotFound'));
@@ -389,28 +478,107 @@ export function TopBar({
     const url = URL.createObjectURL(asset.blob);
     audioUrlRef.current = url;
     const audio = new Audio(url);
+    audio.playbackRate = playbackRate;
     audioElRef.current = audio;
+
+    const clampedOffsetMs = Math.max(0, Math.min(rec.durationMs, initialOffsetMs));
+    const targetSec = clampedOffsetMs / 1000;
+
     audio.ontimeupdate = () => {
-      setAudioPlaybackTime(startedAt + audio.currentTime * 1000);
+      if (audioElRef.current !== audio) return;
+      const ms = audio.currentTime * 1000;
+      setPlaybackElapsedMs(ms);
+      setAudioPlaybackTime(rec.startedAt + ms);
     };
     audio.onended = () => {
-      setPlayingRecId(null);
-      setAudioPlaybackTime(null);
+      if (audioElRef.current !== audio) return;
+      setIsAudioPaused(true);
+      setPlaybackElapsedMs(rec.durationMs);
+      setAudioPlaybackTime(rec.startedAt + rec.durationMs);
     };
-    setPlayingRecId(recId);
+    if (targetSec > 0) {
+      audio.addEventListener(
+        'loadedmetadata',
+        () => {
+          if (audioElRef.current === audio) {
+            audio.currentTime = Math.min(
+              targetSec,
+              Number.isFinite(audio.duration) ? audio.duration : targetSec
+            );
+          }
+        },
+        { once: true }
+      );
+    }
+
+    setPlayingRecId(rec.id);
+    setPlayingRecMeta({ recording: rec, pageId });
+    setIsAudioPaused(false);
+    setPlaybackElapsedMs(clampedOffsetMs);
+    setAudioPlaybackRecordingId(rec.id);
+    setAudioPlaybackTime(rec.startedAt + clampedOffsetMs);
+
     void audio.play().catch(() => {
-      if (audioUrlRef.current === url) {
-        URL.revokeObjectURL(url);
-        audioUrlRef.current = null;
-      }
-      if (audioElRef.current === audio) {
-        audioElRef.current = null;
-      }
-      if (mountedRef.current) {
-        setPlayingRecId(null);
-        setAudioPlaybackTime(null);
+      // Allow user to still scrub/replay even if autoplay is blocked in headless/restricted contexts
+      if (mountedRef.current && audioElRef.current === audio) {
+        setIsAudioPaused(true);
       }
     });
+  };
+
+  const togglePlayRecording = async (rec: AudioRecording, pageId: string) => {
+    if (playingRecId === rec.id && audioElRef.current) {
+      stopAudioPlayback();
+      return;
+    }
+    await startPlaybackForRecording(rec, pageId, 0);
+  };
+
+  const handleReplayTogglePause = () => {
+    const audio = audioElRef.current;
+    if (!audio || !playingRecMeta) return;
+    if (audio.paused) {
+      if (audio.ended || playbackElapsedMs >= playingRecMeta.recording.durationMs - 50) {
+        audio.currentTime = 0;
+        setPlaybackElapsedMs(0);
+        setAudioPlaybackTime(playingRecMeta.recording.startedAt);
+      }
+      setIsAudioPaused(false);
+      void audio.play().catch(() => {
+        if (mountedRef.current) setIsAudioPaused(true);
+      });
+    } else {
+      audio.pause();
+      setIsAudioPaused(true);
+    }
+  };
+
+  const handleReplaySeekMs = (nextMs: number) => {
+    if (!playingRecMeta) return;
+    const clamped = Math.max(0, Math.min(playingRecMeta.recording.durationMs, nextMs));
+    setPlaybackElapsedMs(clamped);
+    setAudioPlaybackTime(playingRecMeta.recording.startedAt + clamped);
+    const audio = audioElRef.current;
+    if (audio) {
+      const targetSec = clamped / 1000;
+      const safeSec = Number.isFinite(audio.duration)
+        ? Math.min(targetSec, audio.duration)
+        : targetSec;
+      try {
+        audio.currentTime = safeSec;
+      } catch {
+        // Ignore seek errors before metadata loads
+      }
+    }
+  };
+
+  const handleReplayCycleSpeed = () => {
+    const idx = AUDIO_PLAYBACK_RATES.indexOf(playbackRate);
+    const nextRate = AUDIO_PLAYBACK_RATES[(idx + 1) % AUDIO_PLAYBACK_RATES.length];
+    setPlaybackRate(nextRate);
+    if (audioElRef.current) {
+      audioElRef.current.playbackRate = nextRate;
+    }
   };
 
   const lastSeekSeqRef = useRef<number>(0);
@@ -428,74 +596,41 @@ export function TopBar({
     const targetPage = nb?.pages.find((p) => p.id === audioSeekRequest.pageId);
     const recordings = targetPage?.audioRecordings ?? [];
     const ts = audioSeekRequest.timestamp;
-    const match = recordings.find(
-      (r) => ts >= r.startedAt - 2000 && ts <= r.startedAt + r.durationMs + 2000
-    );
-    if (!match) return;
+    const match = audioSeekRequest.recordingId
+      ? recordings.find((r) => r.id === audioSeekRequest.recordingId)
+      : recordings.find(
+          (r) => ts >= r.startedAt - 2000 && ts <= r.startedAt + r.durationMs + 2000
+        );
+    if (!match || !targetPage) return;
 
-    const targetSec = Math.max(0, Math.min(match.durationMs / 1000, (ts - match.startedAt) / 1000));
+    const offsetMs =
+      typeof audioSeekRequest.offsetMs === 'number' && Number.isFinite(audioSeekRequest.offsetMs)
+        ? Math.max(0, Math.min(match.durationMs, audioSeekRequest.offsetMs))
+        : Math.max(0, Math.min(match.durationMs, ts - match.startedAt));
+    const targetSec = offsetMs / 1000;
+
     if (playingRecIdRef.current === match.id && audioElRef.current) {
-      audioElRef.current.currentTime = targetSec;
-      setAudioPlaybackTime(match.startedAt + targetSec * 1000);
+      try {
+        audioElRef.current.currentTime = Number.isFinite(audioElRef.current.duration)
+          ? Math.min(targetSec, audioElRef.current.duration)
+          : targetSec;
+      } catch {
+        // Ignore seek errors before metadata loads
+      }
+      setPlaybackElapsedMs(offsetMs);
+      setAudioPlaybackTime(match.startedAt + offsetMs);
       if (audioElRef.current.paused) {
-        void audioElRef.current.play().catch(() => {});
+        setIsAudioPaused(false);
+        void audioElRef.current.play().catch(() => {
+          if (mountedRef.current) setIsAudioPaused(true);
+        });
       }
       return;
     }
 
-    const reqId = ++playReqIdRef.current;
-    if (audioElRef.current) {
-      audioElRef.current.pause();
-      audioElRef.current = null;
-    }
-    if (audioUrlRef.current) {
-      URL.revokeObjectURL(audioUrlRef.current);
-      audioUrlRef.current = null;
-    }
-
-    void getAsset(match.assetId).then((asset) => {
-      if (!mountedRef.current || reqId !== playReqIdRef.current) return;
-      if (!asset) {
-        showToast(t('topbar.audioNotFound'));
-        return;
-      }
-      const url = URL.createObjectURL(asset.blob);
-      audioUrlRef.current = url;
-      const audio = new Audio(url);
-      audioElRef.current = audio;
-      audio.ontimeupdate = () => {
-        setAudioPlaybackTime(match.startedAt + audio.currentTime * 1000);
-      };
-      audio.onended = () => {
-        setPlayingRecId(null);
-        setAudioPlaybackTime(null);
-      };
-      audio.addEventListener(
-        'loadedmetadata',
-        () => {
-          if (audioElRef.current === audio) {
-            audio.currentTime = Math.min(targetSec, Number.isFinite(audio.duration) ? audio.duration : targetSec);
-          }
-        },
-        { once: true }
-      );
-      setPlayingRecId(match.id);
-      setAudioPlaybackTime(match.startedAt + targetSec * 1000);
-      void audio.play().catch(() => {
-        if (audioUrlRef.current === url) {
-          URL.revokeObjectURL(url);
-          audioUrlRef.current = null;
-        }
-        if (audioElRef.current === audio) {
-          audioElRef.current = null;
-        }
-        if (mountedRef.current) {
-          setPlayingRecId(null);
-          setAudioPlaybackTime(null);
-        }
-      });
-    });
-  }, [audioSeekRequest, setAudioPlaybackTime, showToast, t]);
+    void startPlaybackForRecording(match, targetPage.id, offsetMs);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [audioSeekRequest]);
 
   const currentTheme = getTheme(themeId);
   const currentLangOption = LANGUAGE_OPTIONS.find((o) => o.id === lang) ?? LANGUAGE_OPTIONS[0];
@@ -528,6 +663,7 @@ export function TopBar({
   };
 
   return (
+    <>
     <header
       data-tour="topbar"
       style={{ paddingTop: 'env(safe-area-inset-top)' }}
@@ -845,127 +981,7 @@ export function TopBar({
           </span>
         )}
 
-        {/* Audio Recording & Ink-Synced Playback */}
-        <div
-          ref={audioMenuRef}
-          className={`relative ${isRecording || activePageAudio.length > 0 ? 'block' : 'hidden lg:block'}`}
-        >
-          <button
-            type="button"
-            disabled={!activePageId}
-            onClick={() => {
-              if (isRecording) {
-                stopRecording();
-              } else {
-                const next = !audioMenuOpen;
-                closeAllMenus();
-                setAudioMenuOpen(next);
-              }
-            }}
-            title={
-              isRecording
-                ? t('topbar.stopRecording')
-                : t('topbar.audioTooltip', { count: activePageAudio.length })
-            }
-            className={`flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-medium transition-colors disabled:opacity-40 ${
-              isRecording
-                ? 'bg-red-600 text-white animate-pulse'
-                : activePageAudio.length > 0
-                  ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
-                  : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800'
-            }`}
-          >
-            {isRecording ? <StopCircle size={16} weight="fill" /> : <Microphone size={16} />}
-            {isRecording ? (
-              <span className="tabular-nums">
-                {Math.floor(recordingSeconds / 60)}:{String(recordingSeconds % 60).padStart(2, '0')}
-              </span>
-            ) : activePageAudio.length > 0 ? (
-              <span className="text-[11px]">{activePageAudio.length}</span>
-            ) : null}
-          </button>
-
-          {audioMenuOpen && !isRecording && (
-            <div className="absolute right-0 top-10 z-40 w-64 rounded-xl border border-zinc-200 bg-white/95 p-2 shadow-xl backdrop-blur-md dark:border-zinc-700 dark:bg-zinc-900/95">
-              <div className="mb-1.5 flex items-center justify-between px-1">
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-                  {t('topbar.audioHeader')}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAudioMenuOpen(false);
-                    void startRecording();
-                  }}
-                  className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-red-700"
-                >
-                  <Microphone size={12} weight="fill" />
-                  <span>{t('topbar.startRecording')}</span>
-                </button>
-              </div>
-              {activePageAudio.length === 0 ? (
-                <p className="px-1 py-2 text-xs text-zinc-500">
-                  {t('topbar.audioEmpty')}
-                </p>
-              ) : (
-                <div className="max-h-48 space-y-1 overflow-y-auto">
-                  {activePageAudio.map((rec) => {
-                    const playing = playingRecId === rec.id;
-                    const sec = Math.round(rec.durationMs / 1000);
-                    return (
-                      <div
-                        key={rec.id}
-                        className="flex items-center justify-between gap-1.5 rounded-lg bg-zinc-50 px-2 py-1.5 text-xs dark:bg-zinc-800/80"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => void togglePlayRecording(rec.id, rec.assetId, rec.startedAt)}
-                          className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                        >
-                          {playing ? (
-                            <Pause size={14} weight="fill" className="shrink-0 text-blue-600" />
-                          ) : (
-                            <Play size={14} weight="fill" className="shrink-0 text-zinc-600 dark:text-zinc-300" />
-                          )}
-                          <span className="truncate font-medium text-zinc-800 dark:text-zinc-100">
-                            {rec.name}
-                          </span>
-                          <span className="shrink-0 text-[10px] text-zinc-400 tabular-nums">
-                            {Math.floor(sec / 60)}:{String(sec % 60).padStart(2, '0')}
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (playing) {
-                              playReqIdRef.current++;
-                              if (audioElRef.current) {
-                                audioElRef.current.pause();
-                                audioElRef.current = null;
-                              }
-                              if (audioUrlRef.current) {
-                                URL.revokeObjectURL(audioUrlRef.current);
-                                audioUrlRef.current = null;
-                              }
-                              setPlayingRecId(null);
-                              setAudioPlaybackTime(null);
-                            }
-                            if (activePageId) deleteAudioRecording(activePageId, rec.id);
-                          }}
-                          title={t('topbar.deleteRecording')}
-                          className="rounded p-1 text-zinc-400 hover:text-red-500"
-                        >
-                          <Trash size={12} />
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-
+        {/* Always-on-top Pin (Audio, Pomodoro & Active Recall are grouped in Study Hub below) */}
         <button
           type="button"
           onClick={() => void toggleAlwaysOnTop()}
@@ -1294,27 +1310,6 @@ export function TopBar({
 
               <button
                 type="button"
-                disabled={!activePageId}
-                onClick={() => {
-                  setMoreMenuOpen(false);
-                  if (isRecording) {
-                    stopRecording();
-                  } else {
-                    void startRecording();
-                  }
-                }}
-                className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium transition-colors disabled:opacity-40 ${
-                  isRecording
-                    ? 'bg-red-50 text-red-700 dark:bg-red-950/60 dark:text-red-300'
-                    : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800'
-                }`}
-              >
-                {isRecording ? <StopCircle size={15} weight="fill" /> : <Microphone size={15} />}
-                <span>{isRecording ? t('topbar.stopRecording') : t('topbar.startRecording')}</span>
-              </button>
-
-              <button
-                type="button"
                 onClick={() => {
                   setMoreMenuOpen(false);
                   void toggleAlwaysOnTop();
@@ -1418,25 +1413,163 @@ export function TopBar({
           )}
         </div>
 
-        <PomodoroTimer />
+        {/* Grouped Study Hub (Pomodoro + Active Recall + Audio Recording) */}
+        <div ref={studyMenuRef} className="relative">
+          <button
+            type="button"
+            data-testid="topbar-study-btn"
+            onClick={() => {
+              if (isRecording) {
+                stopRecording();
+                return;
+              }
+              const next = !studyMenuOpen;
+              closeAllMenus();
+              setStudyMenuOpen(next);
+            }}
+            title={isRecording ? t('topbar.stopRecording') : t('topbar.studyTitle')}
+            className={`relative flex h-8 items-center gap-1.5 rounded-lg border px-2 text-xs font-medium transition-all ${
+              isRecording
+                ? 'border-red-500 bg-red-600 text-white animate-pulse'
+                : studyMenuOpen
+                  ? 'border-blue-500 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300'
+                  : 'border-zinc-200 bg-white text-zinc-700 hover:border-blue-400 hover:bg-blue-50/60 hover:text-blue-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800'
+            }`}
+          >
+            {isRecording ? <StopCircle size={15} weight="fill" /> : <GraduationCap size={15} />}
+            {isRecording ? (
+              <span className="tabular-nums">
+                {Math.floor(recordingSeconds / 60)}:{String(recordingSeconds % 60).padStart(2, '0')}
+              </span>
+            ) : (
+              <span className="hidden xl:inline">{t('topbar.study')}</span>
+            )}
+            {!isRecording && activeNbTapeCount > 0 && (
+              <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-amber-800 dark:bg-amber-900/50 dark:text-amber-200">
+                {activeNbTapeCount}
+              </span>
+            )}
+            {!isRecording && activeNbTapeCount === 0 && activePageAudio.length > 0 && (
+              <span className="h-2 w-2 rounded-full bg-blue-500" />
+            )}
+          </button>
 
-        <button
-          type="button"
-          disabled={!activeNbId}
-          onClick={() => setActiveRecallOpen(true)}
-          title={
-            t('recall.buttonTitle', { count: activeNbTapeCount })
-          }
-          className="relative flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-1.5 2xl:px-2.5 text-xs font-medium text-zinc-700 hover:border-amber-400 hover:bg-amber-50/70 hover:text-amber-800 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-amber-950/40 dark:hover:text-amber-300 transition-all"
-        >
-          <Cards size={15} />
-          <span className="hidden 2xl:inline">{t('recall.button')}</span>
-          {activeNbTapeCount > 0 && (
-            <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-amber-800 dark:bg-amber-900/50 dark:text-amber-200">
-              {activeNbTapeCount}
-            </span>
-          )}
-        </button>
+          {/* Keep mounted so PomodoroTimer countdown never resets when Study menu closes */}
+          <div
+            data-testid="topbar-study-popover"
+            className={`absolute right-0 top-10 z-40 w-72 rounded-xl border border-zinc-200 bg-white/95 p-2.5 shadow-xl backdrop-blur-md dark:border-zinc-700 dark:bg-zinc-900/95 space-y-2.5 ${
+              studyMenuOpen ? 'block' : 'hidden'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-zinc-200/80 dark:border-zinc-700/80">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                {t('topbar.study')}
+              </span>
+              <PomodoroTimer />
+            </div>
+
+            <button
+              type="button"
+              data-testid="topbar-active-recall-btn"
+              disabled={!activeNbId}
+              onClick={() => {
+                setStudyMenuOpen(false);
+                setActiveRecallOpen(true);
+              }}
+              title={t('recall.buttonTitle', { count: activeNbTapeCount })}
+              className="flex w-full items-center justify-between gap-2 rounded-lg border border-zinc-200/90 bg-zinc-50/70 px-2.5 py-2 text-xs font-medium text-zinc-700 hover:border-amber-400 hover:bg-amber-50/70 hover:text-amber-800 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-800/60 dark:text-zinc-200 dark:hover:bg-amber-950/40 dark:hover:text-amber-300 transition-all"
+            >
+              <span className="flex items-center gap-2">
+                <Cards size={15} />
+                <span>{t('recall.button')}</span>
+              </span>
+              <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-amber-800 dark:bg-amber-900/50 dark:text-amber-200">
+                {activeNbTapeCount}
+              </span>
+            </button>
+
+            <div className="pt-1 border-t border-zinc-200/80 dark:border-zinc-700/80 space-y-1.5">
+              <div className="flex items-center justify-between px-0.5">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                  {t('topbar.audioHeader')}
+                </span>
+                <button
+                  type="button"
+                  data-testid="topbar-audio-btn"
+                  disabled={!activePageId}
+                  onClick={() => {
+                    if (isRecording) {
+                      stopRecording();
+                    } else {
+                      setStudyMenuOpen(false);
+                      void startRecording();
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold text-white disabled:opacity-40 ${
+                    isRecording ? 'bg-zinc-700 hover:bg-zinc-800' : 'bg-red-600 hover:bg-red-700'
+                  }`}
+                >
+                  {isRecording ? <StopCircle size={12} weight="fill" /> : <Microphone size={12} weight="fill" />}
+                  <span>{isRecording ? t('topbar.stopRecording') : t('topbar.startRecording')}</span>
+                </button>
+              </div>
+              {activePageAudio.length === 0 ? (
+                <p className="px-0.5 py-1 text-[11px] text-zinc-500">
+                  {t('topbar.audioEmpty')}
+                </p>
+              ) : (
+                <div className="max-h-40 space-y-1 overflow-y-auto">
+                  {activePageAudio.map((rec) => {
+                    const playing = playingRecId === rec.id;
+                    const sec = Math.round(rec.durationMs / 1000);
+                    return (
+                      <div
+                        key={rec.id}
+                        className="flex items-center justify-between gap-1.5 rounded-lg bg-zinc-50 px-2 py-1.5 text-xs dark:bg-zinc-800/80"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (activePageId) {
+                              setStudyMenuOpen(false);
+                              void togglePlayRecording(rec, activePageId);
+                            }
+                          }}
+                          className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                        >
+                          {playing ? (
+                            <Pause size={14} weight="fill" className="shrink-0 text-blue-600" />
+                          ) : (
+                            <Play size={14} weight="fill" className="shrink-0 text-zinc-600 dark:text-zinc-300" />
+                          )}
+                          <span className="truncate font-medium text-zinc-800 dark:text-zinc-100">
+                            {rec.name}
+                          </span>
+                          <span className="shrink-0 text-[10px] text-zinc-400 tabular-nums">
+                            {Math.floor(sec / 60)}:{String(sec % 60).padStart(2, '0')}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (playing) {
+                              stopAudioPlayback();
+                            }
+                            if (activePageId) deleteAudioRecording(activePageId, rec.id);
+                          }}
+                          title={t('topbar.deleteRecording')}
+                          className="rounded p-1 text-zinc-400 hover:text-red-500"
+                        >
+                          <Trash size={12} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
 
         <button
           type="button"
@@ -1450,5 +1583,21 @@ export function TopBar({
         </button>
       </div>
     </header>
+    {playingRecMeta && (
+      <AudioReplayBar
+        recording={playingRecMeta.recording}
+        pageStrokes={activePageStrokes}
+        currentMs={playbackElapsedMs}
+        paused={isAudioPaused}
+        playbackRate={playbackRate}
+        replayInkEnabled={audioReplayInkEnabled}
+        onTogglePause={handleReplayTogglePause}
+        onSeekMs={handleReplaySeekMs}
+        onCycleSpeed={handleReplayCycleSpeed}
+        onToggleReplayInk={() => setAudioReplayInkEnabled(!audioReplayInkEnabled)}
+        onClose={stopAudioPlayback}
+      />
+    )}
+    </>
   );
 }

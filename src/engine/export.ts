@@ -109,7 +109,23 @@ export async function renderPageCompositeCanvas(
   renderPaperBackground(ctx, page.width, page.height, page.template, page.lineSpacing, theme.id);
   ctx.restore();
 
-  if (page.pdfAssetId && page.pdfPageIndex) {
+  if (!page.pdfAssetId && page.customTemplateAssetId) {
+    const { loadCustomPaperTemplateBitmap } = await import('./customPaperTemplate');
+    const loaded = await loadCustomPaperTemplateBitmap(page.customTemplateAssetId);
+    if (loaded) {
+      try {
+        ctx.save();
+        ctx.scale(effectiveScale, effectiveScale);
+        if (darkMode) {
+          ctx.filter = 'invert(0.88) hue-rotate(180deg)';
+        }
+        ctx.drawImage(loaded.img, 0, 0, page.width, page.height);
+        ctx.restore();
+      } finally {
+        loaded.revoke();
+      }
+    }
+  } else if (page.pdfAssetId && page.pdfPageIndex) {
     const pdfCanvas = document.createElement('canvas');
     try {
       const { renderPdfPageToCanvas } = await import('./pdfImport');
@@ -571,6 +587,9 @@ export async function buildNotebookPdfBytes(
     return { color: rgb(r, g, b), opacity };
   };
   const pdfDoc = await PDFDocument.create();
+  pdfDoc.setTitle(notebook.title || 'InkFolio');
+  pdfDoc.setCreator('InkFolio');
+  pdfDoc.setProducer('InkFolio');
   const theme = resolveTheme(themeOrDark);
   const darkMode = theme.isDark;
   const loadedSourcePdfs = new Map<string, PDFDocument>();
@@ -664,6 +683,28 @@ export async function buildNotebookPdfBytes(
           color: paperCol.color,
           opacity: paperCol.opacity,
         });
+        if (page.customTemplateAssetId) {
+          const tplAsset = await getAsset(page.customTemplateAssetId);
+          if (tplAsset) {
+            try {
+              const mime = tplAsset.mimeType || tplAsset.blob.type || '';
+              const embeddedBg =
+                mime.includes('jpeg') || mime.includes('jpg')
+                  ? await pdfDoc.embedJpg(await tplAsset.blob.arrayBuffer())
+                  : mime.includes('png')
+                    ? await pdfDoc.embedPng(await tplAsset.blob.arrayBuffer())
+                    : await pdfDoc.embedPng(await convertBlobToPngArrayBuffer(tplAsset.blob));
+              pdfPage.drawImage(embeddedBg, {
+                x: 0,
+                y: 0,
+                width: pdfW,
+                height: pdfH,
+              });
+            } catch {
+              // Ignore malformed custom paper background during PDF export
+            }
+          }
+        }
         const spacing = clampLineSpacing(page.lineSpacing || 28);
         const lineCol = cssToPdfColor(theme.lineColor);
         if (page.template === 'ruled') {
@@ -980,7 +1021,7 @@ export async function buildNotebookPdfBytes(
         if (ib.pdfClip) {
           const clip = ib.pdfClip;
           let drewVectorClip = false;
-          if (!darkMode) {
+          if (!darkMode && !ib.crop) {
             try {
               let srcDoc = loadedSourcePdfs.get(ib.assetId);
               if (!srcDoc) {
@@ -1029,7 +1070,8 @@ export async function buildNotebookPdfBytes(
               clipDrawable,
               Math.max(1, ib.width * 2),
               Math.max(1, ib.height * 2),
-              Boolean(darkMode && ib.smartDarkInvert)
+              Boolean(darkMode && ib.smartDarkInvert),
+              ib.crop
             );
             if (!pngBlob) continue;
             const img = await pdfDoc.embedPng(await pngBlob.arrayBuffer());
@@ -1052,14 +1094,15 @@ export async function buildNotebookPdfBytes(
         if (!asset) continue;
         try {
           let img;
-          if (darkMode && ib.smartDarkInvert) {
+          if ((darkMode && ib.smartDarkInvert) || ib.crop) {
             const drawable = await getImageBlockDrawable(ib, 2);
             if (!drawable) continue;
             const pngBlob = await renderDrawableToPngBlob(
               drawable,
               Math.max(1, ib.width * 2),
               Math.max(1, ib.height * 2),
-              true
+              Boolean(darkMode && ib.smartDarkInvert),
+              ib.crop
             );
             if (!pngBlob) continue;
             img = await pdfDoc.embedPng(await pngBlob.arrayBuffer());
@@ -1297,6 +1340,12 @@ export async function buildNotebookPdfBytes(
     } catch {
       await drawRasterFallback(page);
     }
+  }
+
+  const { buildNotebookOutlineTree, attachPdfOutlines } = await import('./pdfOutline');
+  const outlineTree = buildNotebookOutlineTree(notebook.pages);
+  if (outlineTree.length > 0) {
+    attachPdfOutlines(pdfDoc, outlineTree);
   }
 
   return pdfDoc.save();

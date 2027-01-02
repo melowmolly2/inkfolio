@@ -3,9 +3,12 @@ import { useShallow } from 'zustand/react/shallow';
 import {
   ArrowClockwise,
   ArrowCounterClockwise,
+  Broadcast,
   CornersIn,
   Eraser,
+  Eye,
   Feather,
+  NavigationArrow,
   Pen,
   Plus,
   Shapes,
@@ -17,24 +20,20 @@ import { TabBar } from './components/TabBar';
 import { ToastHost } from './components/ToastHost';
 import { TopBar } from './components/TopBar';
 import {
-  OCR_CONFIG_CHANGED_EVENT,
-  OCR_CONFIG_STORAGE_KEY,
-  computeStrokesFingerprint,
-  getHandwritingStrokesForOcr,
-  isOcrConfigReady,
-  loadOcrConfig,
-  renderStrokesToPngDataUrl,
-  runHandwritingOcr,
-} from './engine/handwritingOcr';
-import {
   buildPastedTextBlock,
   handleWindowPasteEvent,
 } from './components/canvas/canvasClipboard';
 import { findViewportCenterPageAnchor } from './components/canvas/crossPageDrop';
 import { getTheme } from './engine/themes';
+import { computeVirtualKeyboardInset } from './engine/touchUx';
 import { clampZoom, computeWheelZoom, stepZoom } from './engine/zoom';
 import { parseCollabInviteLink } from './storage/collabCrypto';
-import { computeNotebookContentHash, isTauriRuntime } from './storage/localSync';
+import { emitCollabViewport } from './storage/collabTypes';
+import {
+  computeNotebookContentHash,
+  isTauriRuntime,
+  pullObsidianMarkdownChangesFromFolder,
+} from './storage/localSync';
 import { checkForAppUpdate } from './storage/updater';
 import { loadGitHubConfig, syncAllWithGitHub } from './storage/githubSync';
 import { hydrateSecureSecrets } from './storage/secureSecrets';
@@ -48,6 +47,9 @@ import { useT } from './i18n';
 
 const ConflictDiffModal = lazy(() =>
   import('./components/ConflictDiffModal').then((m) => ({ default: m.ConflictDiffModal }))
+);
+const ZoomBoxPanel = lazy(() =>
+  import('./components/ZoomBoxPanel').then((m) => ({ default: m.ZoomBoxPanel }))
 );
 const InfiniteCanvasHud = lazy(() => import('./components/InfiniteCanvasHud'));
 const ExportModal = lazy(() =>
@@ -151,6 +153,7 @@ export function App() {
     setHelpModalOpen,
     conflictModalNotebookId,
     pdfOutlineOpen,
+    zoomBoxVisible,
   } = useAppStore(
     useShallow((s) => {
       const activeNb = s.notebooks.find((n) => n.id === s.activeNotebookId) ?? null;
@@ -208,6 +211,7 @@ export function App() {
         setHelpModalOpen: s.setHelpModalOpen,
         conflictModalNotebookId: s.conflictModalNotebookId,
         pdfOutlineOpen: s.pdfOutlineOpen,
+        zoomBoxVisible: s.zoomBox.visible,
       };
     })
   );
@@ -323,6 +327,7 @@ export function App() {
       const session = startCollabSession({
         roomId: parsed.roomId,
         key: parsed.key,
+        role: parsed.role,
         notebookId: boundId,
         relayUrl: parsed.relayUrl,
         callbacks: {
@@ -348,7 +353,104 @@ export function App() {
   }, [initialized]);
 
   // Push local edits of the active collab notebook into Yjs CRDT lazily when a session is active
-  const collabNotebookId = useAppStore((s) => s.collabInfo?.notebookId ?? null);
+  const collabInfo = useAppStore((s) => s.collabInfo);
+  const remotePeers = useAppStore((s) => s.remotePeers);
+  const setCollabInfo = useAppStore((s) => s.setCollabInfo);
+  const activeNbId = activeNb?.id ?? null;
+  const collabNotebookId = collabInfo?.notebookId ?? null;
+  const collabIsPresenter = Boolean(collabInfo?.isPresenter);
+  const collabFollowingId = collabInfo?.followingPresenterId ?? null;
+  const collabReadOnly = Boolean(
+    collabInfo && collabNotebookId === activeNbId && collabInfo.role === 'view'
+  );
+  const activeRemotePresenter =
+    collabInfo && collabNotebookId === activeNbId
+      ? (remotePeers.find((p) => p.isPresenter) ?? null)
+      : null;
+  const programmaticScrollUntilRef = useRef(0);
+
+  // Broadcast viewport when acting as Follow Presenter host
+  useEffect(() => {
+    if (!collabIsPresenter || !collabNotebookId || collabNotebookId !== activeNbId) return;
+    const container = scrollRef.current;
+    if (!container) return;
+
+    const emitNow = () => {
+      const st = useAppStore.getState();
+      const nb = st.notebooks.find((n) => n.id === collabNotebookId);
+      const targetPageId = st.activePageId ?? nb?.pages[0]?.id ?? '';
+      if (!targetPageId) return;
+      const pageEl = document.getElementById(`page-${targetPageId}`);
+      const scrollRatioY = pageEl
+        ? Math.max(
+            0,
+            Math.min(
+              1,
+              (container.scrollTop - pageEl.offsetTop) / Math.max(1, pageEl.offsetHeight)
+            )
+          )
+        : 0;
+      emitCollabViewport(collabNotebookId, {
+        pageId: targetPageId,
+        scrollRatioY,
+        zoom: st.zoom,
+      });
+    };
+
+    emitNow();
+    container.addEventListener('scroll', emitNow, { passive: true });
+    return () => {
+      container.removeEventListener('scroll', emitNow);
+    };
+  }, [collabIsPresenter, collabNotebookId, activeNbId, activePageId, zoom]);
+
+  // Follow Presenter viewport sync (zoom + scroll) and auto-disengage on manual user scroll
+  useEffect(() => {
+    if (collabFollowingId === null || !collabInfo || collabNotebookId !== activeNbId) return;
+    const presenter = remotePeers.find((p) => p.clientId === collabFollowingId && p.isPresenter);
+    if (!presenter) {
+      setCollabInfo({ ...collabInfo, followingPresenterId: null });
+      return;
+    }
+    const vp = presenter.viewport;
+    if (!vp) return;
+    const container = scrollRef.current;
+    if (!container) return;
+
+    const targetZoom = clampZoom(vp.zoom);
+    if (Math.abs(useAppStore.getState().zoom - targetZoom) > 0.01) {
+      setZoom(targetZoom);
+    }
+
+    const pageEl = document.getElementById(`page-${vp.pageId}`);
+    if (pageEl) {
+      const ratio = Math.max(0, Math.min(1, vp.scrollRatioY));
+      const targetTop = Math.max(0, pageEl.offsetTop + ratio * pageEl.offsetHeight);
+      if (Math.abs(container.scrollTop - targetTop) > 4) {
+        programmaticScrollUntilRef.current = performance.now() + 450;
+        container.scrollTo({ top: targetTop, behavior: 'smooth' });
+      }
+    }
+  }, [collabFollowingId, collabInfo, collabNotebookId, remotePeers, activeNbId, setCollabInfo, setZoom]);
+
+  useEffect(() => {
+    if (collabFollowingId === null || !collabNotebookId || collabNotebookId !== activeNbId) return;
+    const container = scrollRef.current;
+    if (!container) return;
+    const breakFollow = () => {
+      if (performance.now() < programmaticScrollUntilRef.current) return;
+      const cur = useAppStore.getState().collabInfo;
+      if (cur && cur.followingPresenterId !== null) {
+        useAppStore.getState().setCollabInfo({ ...cur, followingPresenterId: null });
+      }
+    };
+    container.addEventListener('wheel', breakFollow, { passive: true });
+    container.addEventListener('pointerdown', breakFollow, { passive: true });
+    return () => {
+      container.removeEventListener('wheel', breakFollow);
+      container.removeEventListener('pointerdown', breakFollow);
+    };
+  }, [collabFollowingId, collabNotebookId, activeNbId]);
   useEffect(() => {
     if (!collabNotebookId) return;
     let unsub: (() => void) | null = null;
@@ -381,6 +483,65 @@ export function App() {
       unsub?.();
     };
   }, [collabNotebookId]);
+
+  // Track mobile/tablet virtual keyboard inset via VisualViewport so canvas & editors stay scrollable above keyboard
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.visualViewport) return;
+    const vv = window.visualViewport;
+    const syncKbInset = () => {
+      const inset = computeVirtualKeyboardInset(window.innerHeight, vv.height, vv.offsetTop);
+      document.documentElement.style.setProperty('--inkfolio-kb-inset', `${inset}px`);
+    };
+    syncKbInset();
+    vv.addEventListener('resize', syncKbInset);
+    vv.addEventListener('scroll', syncKbInset);
+    return () => {
+      vv.removeEventListener('resize', syncKbInset);
+      vv.removeEventListener('scroll', syncKbInset);
+      document.documentElement.style.setProperty('--inkfolio-kb-inset', '0px');
+    };
+  }, []);
+
+  // Watch connected local/Obsidian folder for external .md edits (two-way Obsidian sync)
+  const syncDirHandle = useAppStore((s) => s.syncDirHandle);
+  useEffect(() => {
+    if (!syncDirHandle) return;
+    let busy = false;
+    const pollObsidian = async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        const st = useAppStore.getState();
+        const map = new Map(st.notebooks.map((n) => [n.id, n]));
+        const changed = await pullObsidianMarkdownChangesFromFolder(syncDirHandle, map);
+        if (changed.length > 0) {
+          const byId = new Map(changed.map((n) => [n.id, n]));
+          useAppStore.setState((cur) => ({
+            notebooks: cur.notebooks.map((nb) => byId.get(nb.id) ?? nb),
+          }));
+          st.showToast(t('wikilink.obsidianSynced', { count: changed.length }));
+        }
+      } catch {
+        // Ignore transient folder permission errors
+      } finally {
+        busy = false;
+      }
+    };
+
+    const onFocus = () => {
+      void pollObsidian();
+    };
+    window.addEventListener('focus', onFocus);
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void pollObsidian();
+      }
+    }, 15_000);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      window.clearInterval(intervalId);
+    };
+  }, [syncDirHandle, t]);
 
   // Background cloud auto-sync (GitHub & WebDAV) when enabled in Cloud Sync settings
   useEffect(() => {
@@ -523,26 +684,25 @@ export function App() {
     let cancelled = false;
     let timerId: number | null = null;
 
-    const isRemoteOcrProvider = (cfg: ReturnType<typeof loadOcrConfig>): boolean => {
-      if (cfg.provider === 'windows' || cfg.provider === 'local-math') return false;
-      if (cfg.provider === 'ollama') {
-        try {
-          const host = new URL(cfg.endpoint).hostname.toLowerCase();
-          if (host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]') {
-            return false;
-          }
-        } catch {
-          return false;
-        }
+    const OCR_STORAGE_KEY = 'inkfolio:ocr:config';
+    const OCR_CHANGED_EVENT = 'inkfolio:ocr-config-changed';
+
+    const hasAutoOcrEnabled = (): boolean => {
+      try {
+        if (typeof localStorage === 'undefined') return false;
+        const raw = localStorage.getItem(OCR_STORAGE_KEY);
+        if (!raw) return false;
+        const parsed = JSON.parse(raw) as { autoIndex?: unknown };
+        return parsed.autoIndex === true;
+      } catch {
+        return false;
       }
-      return true;
     };
 
     const scheduleIdleScan = (delayMs = 6000) => {
       if (cancelled) return;
       if (timerId !== null) window.clearTimeout(timerId);
-      const cfg = loadOcrConfig();
-      if (!cfg.autoIndex || !isOcrConfigReady(cfg)) return;
+      if (!hasAutoOcrEnabled()) return;
       timerId = window.setTimeout(() => {
         timerId = null;
         void runOnePage();
@@ -557,10 +717,28 @@ export function App() {
         return;
       }
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (!hasAutoOcrEnabled()) return;
 
-      const cfg = loadOcrConfig();
-      if (!cfg.autoIndex || !isOcrConfigReady(cfg)) return;
-      if (typeof navigator !== 'undefined' && navigator.onLine === false && isRemoteOcrProvider(cfg)) {
+      const ocrMod = await import('./engine/handwritingOcr');
+      if (cancelled) return;
+
+      const cfg = ocrMod.loadOcrConfig();
+      if (!cfg.autoIndex || !ocrMod.isOcrConfigReady(cfg)) return;
+      const isRemoteOcrProvider = (): boolean => {
+        if (cfg.provider === 'windows' || cfg.provider === 'local-math') return false;
+        if (cfg.provider === 'ollama') {
+          try {
+            const host = new URL(cfg.endpoint).hostname.toLowerCase();
+            if (host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]') {
+              return false;
+            }
+          } catch {
+            return false;
+          }
+        }
+        return true;
+      };
+      if (typeof navigator !== 'undefined' && navigator.onLine === false && isRemoteOcrProvider()) {
         return;
       }
 
@@ -575,7 +753,7 @@ export function App() {
       let targetPage: (typeof nb.pages)[number] | null = null;
       let targetFp = '';
       for (const p of orderedPages) {
-        const fp = computeStrokesFingerprint(p.strokes);
+        const fp = ocrMod.computeStrokesFingerprint(p.strokes);
         if (!fp) continue;
         if (p.ocrFingerprint === fp) continue;
         targetPage = p;
@@ -584,13 +762,13 @@ export function App() {
       }
       if (!targetPage) return;
 
-      const hwStrokes = getHandwritingStrokesForOcr(targetPage.strokes);
-      const rendered = renderStrokesToPngDataUrl(hwStrokes);
+      const hwStrokes = ocrMod.getHandwritingStrokesForOcr(targetPage.strokes);
+      const rendered = ocrMod.renderStrokesToPngDataUrl(hwStrokes);
       if (!rendered) return;
 
       autoOcrInFlightRef.current = true;
       try {
-        const text = await runHandwritingOcr(
+        const text = await ocrMod.runHandwritingOcr(
           rendered.base64,
           cfg,
           cfg.autoIndexMode ?? 'text',
@@ -601,7 +779,7 @@ export function App() {
         const latestPage = latestNb?.pages.find((p) => p.id === targetPage.id);
         if (!latestPage) return;
         // Skip stale result if user edited strokes while OCR was running
-        if (computeStrokesFingerprint(latestPage.strokes) !== targetFp) {
+        if (ocrMod.computeStrokesFingerprint(latestPage.strokes) !== targetFp) {
           scheduleIdleScan(4000);
           return;
         }
@@ -625,20 +803,20 @@ export function App() {
       scheduleIdleScan(2500);
     };
     const onStorage = (ev: StorageEvent) => {
-      if (ev.key === OCR_CONFIG_STORAGE_KEY) {
+      if (ev.key === OCR_STORAGE_KEY) {
         autoOcrBackoffUntilRef.current = 0;
         scheduleIdleScan(2500);
       }
     };
 
     scheduleIdleScan(6000);
-    window.addEventListener(OCR_CONFIG_CHANGED_EVENT, onCfgChanged);
+    window.addEventListener(OCR_CHANGED_EVENT, onCfgChanged);
     window.addEventListener('storage', onStorage);
 
     return () => {
       cancelled = true;
       if (timerId !== null) window.clearTimeout(timerId);
-      window.removeEventListener(OCR_CONFIG_CHANGED_EVENT, onCfgChanged);
+      window.removeEventListener(OCR_CHANGED_EVENT, onCfgChanged);
       window.removeEventListener('storage', onStorage);
     };
   }, [initialized, activeNbUpdatedAt, activePageId]);
@@ -1344,7 +1522,8 @@ export function App() {
           >
             {activeNb ? (
               <div
-                className={`mx-auto flex min-w-fit flex-col items-center gap-7 pt-6 pb-28 ${
+                style={{ paddingBottom: 'calc(7rem + var(--inkfolio-kb-inset, 0px))' }}
+                className={`mx-auto flex min-w-fit flex-col items-center gap-7 pt-6 ${
                   focusMode || zenMode ? 'px-1' : 'px-2'
                 }`}
               >
@@ -1360,15 +1539,17 @@ export function App() {
                   </div>
                 ))}
 
-                <button
-                  type="button"
-                  onClick={() => addPage(activeNb.pages[activeNb.pages.length - 1]?.id)}
-                  className="flex items-center gap-2 rounded-xl border border-dashed border-zinc-400/80 bg-white/60 px-5 py-2.5 text-xs font-medium text-zinc-600 hover:border-blue-500 hover:text-blue-600 dark:border-zinc-700 dark:bg-zinc-900/60 dark:text-zinc-300 transition-colors"
-                  style={{ width: (activeNb.pages[0]?.width ?? 794) * zoom, justifyContent: 'center' }}
-                >
-                  <Plus size={15} />
-                  <span>{t('app.addPage')}</span>
-                </button>
+                {!collabReadOnly && (
+                  <button
+                    type="button"
+                    onClick={() => addPage(activeNb.pages[activeNb.pages.length - 1]?.id)}
+                    className="flex items-center gap-2 rounded-xl border border-dashed border-zinc-400/80 bg-white/60 px-5 py-2.5 text-xs font-medium text-zinc-600 hover:border-blue-500 hover:text-blue-600 dark:border-zinc-700 dark:bg-zinc-900/60 dark:text-zinc-300 transition-colors"
+                    style={{ width: (activeNb.pages[0]?.width ?? 794) * zoom, justifyContent: 'center' }}
+                  >
+                    <Plus size={15} />
+                    <span>{t('app.addPage')}</span>
+                  </button>
+                )}
               </div>
             ) : (
               <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
@@ -1383,6 +1564,78 @@ export function App() {
               </div>
             )}
           </main>
+
+          {collabInfo &&
+            collabInfo.notebookId === activeNbId &&
+            (collabReadOnly || collabInfo.isPresenter || activeRemotePresenter) && (
+              <div
+                data-testid="collab-status-pill"
+                className="pointer-events-auto absolute top-3 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border border-zinc-200/90 bg-white/95 px-3 py-1.5 text-xs shadow-lg backdrop-blur-md dark:border-zinc-700/80 dark:bg-zinc-900/95"
+              >
+                {collabReadOnly && (
+                  <span className="inline-flex items-center gap-1 font-medium text-amber-700 dark:text-amber-300">
+                    <Eye size={14} weight="fill" />
+                    <span>{t('collab.readOnlyBadge')}</span>
+                  </span>
+                )}
+                {collabInfo.isPresenter && (
+                  <>
+                    <span className="inline-flex items-center gap-1 font-medium text-indigo-600 dark:text-indigo-400">
+                      <Broadcast size={14} weight="fill" />
+                      <span>{t('collab.presentingLive')}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void import('./storage/collabSession').then(({ getActiveCollabSession }) => {
+                          getActiveCollabSession()?.setPresenterMode(false);
+                        });
+                        setCollabInfo({ ...collabInfo, isPresenter: false });
+                      }}
+                      className="rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-200 dark:bg-indigo-950 dark:text-indigo-200"
+                    >
+                      {t('collab.presentStopShort')}
+                    </button>
+                  </>
+                )}
+                {activeRemotePresenter && !collabInfo.isPresenter && (
+                  <>
+                    {collabReadOnly && (
+                      <span className="h-3.5 w-px bg-zinc-200 dark:bg-zinc-700" />
+                    )}
+                    <span className="text-zinc-700 dark:text-zinc-200">
+                      {t('collab.presenterLive', { name: activeRemotePresenter.name })}
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="collab-follow-btn"
+                      onClick={() => {
+                        const isFollowing =
+                          collabInfo.followingPresenterId === activeRemotePresenter.clientId;
+                        setCollabInfo({
+                          ...collabInfo,
+                          followingPresenterId: isFollowing
+                            ? null
+                            : activeRemotePresenter.clientId,
+                        });
+                      }}
+                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition-colors ${
+                        collabInfo.followingPresenterId === activeRemotePresenter.clientId
+                          ? 'bg-indigo-600 text-white hover:bg-indigo-700'
+                          : 'bg-zinc-100 text-zinc-700 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-200'
+                      }`}
+                    >
+                      <NavigationArrow size={11} weight="fill" />
+                      <span>
+                        {collabInfo.followingPresenterId === activeRemotePresenter.clientId
+                          ? t('collab.stopFollowing')
+                          : t('collab.followPresenter')}
+                      </span>
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
 
           {activeNb?.defaultPageSize === 'infinite' && !focusMode && !zenMode && (() => {
             const activeInfinitePage =
@@ -1445,6 +1698,15 @@ export function App() {
       </div>
 
       <FloatingToolbar />
+      {zoomBoxVisible && activeNb && (() => {
+        const targetPage =
+          activeNb.pages.find((p) => p.id === activePageId) ?? activeNb.pages[0];
+        return targetPage ? (
+          <Suspense fallback={null}>
+            <ZoomBoxPanel page={targetPage} />
+          </Suspense>
+        ) : null;
+      })()}
       <Suspense fallback={null}>
         {searchOpen && <SearchModal />}
         {trashModalOpen && <TrashModal />}

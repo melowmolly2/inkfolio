@@ -15,7 +15,11 @@ import {
   findExactSpacingPreset,
   getSpacingForTemplate,
 } from '../engine/paperRenderer';
-import { createStampStrokes, type StampKind } from '../engine/stamps';
+import {
+  createStampStrokes,
+  instantiateCustomStampStrokes,
+  type StampKind,
+} from '../engine/stamps';
 import { hitTestStroke, splitStrokeByEraser } from '../engine/strokeRenderer';
 import { queryStrokeIndexSetInRect, queryStrokesInRect } from '../engine/spatialIndex';
 import { translate } from '../i18n/translations';
@@ -128,9 +132,30 @@ export function createPageAndContentActions(
 
     setAudioPlaybackTime: (ts: number | null) => set({ audioPlaybackTime: ts }),
 
-    requestAudioSeek: (pageId: string, timestamp: number) =>
+    setAudioPlaybackRecordingId: (recId: string | null) =>
+      set({ audioPlaybackRecordingId: recId }),
+
+    setAudioReplayInkEnabled: (enabled: boolean) =>
+      set({ audioReplayInkEnabled: enabled }),
+
+    setActiveAudioRecording: (
+      rec: { id: string; pageId: string; startedAt: number } | null
+    ) => set({ activeAudioRecording: rec }),
+
+    requestAudioSeek: (
+      pageId: string,
+      timestamp: number,
+      recordingId?: string,
+      offsetMs?: number
+    ) =>
       set((s) => ({
-        audioSeekRequest: { pageId, timestamp, seq: (s.audioSeekRequest?.seq ?? 0) + 1 },
+        audioSeekRequest: {
+          pageId,
+          timestamp,
+          recordingId,
+          offsetMs,
+          seq: (s.audioSeekRequest?.seq ?? 0) + 1,
+        },
       })),
 
     setActivePage: (pageId: string) => set({ activePageId: pageId }),
@@ -419,7 +444,7 @@ export function createPageAndContentActions(
         let changed = false;
         const next = pages.map((p) => {
           if (p.id !== pageId) return p;
-          if (p.template === template) return p;
+          if (p.template === template && !p.customTemplateAssetId) return p;
           changed = true;
           if (!p.pdfAssetId) updatedNonPdf = true;
           const isRuledScale = (t: PaperTemplate) =>
@@ -450,6 +475,7 @@ export function createPageAndContentActions(
           return {
             ...p,
             template,
+            customTemplateAssetId: undefined,
             lineSpacing: nextSpacing,
           };
         });
@@ -478,6 +504,25 @@ export function createPageAndContentActions(
           scheduleNotebookSave(updatedNb, get, set);
         }
       }
+    },
+
+    applyCustomPaperTemplate: (pageId: string, templateId: string) => {
+      const tpl = get().customPaperTemplates.find((item) => item.id === templateId);
+      if (!tpl) return;
+      mutateActiveNotebookPages((pages) => {
+        let changed = false;
+        const next = pages.map((p) => {
+          if (p.id !== pageId) return p;
+          if (p.customTemplateAssetId === tpl.assetId && p.template === 'blank') return p;
+          changed = true;
+          return {
+            ...p,
+            template: 'blank' as PaperTemplate,
+            customTemplateAssetId: tpl.assetId,
+          };
+        });
+        return changed ? next : null;
+      });
     },
 
     setPageLineSpacing: (pageId: string, lineSpacing: number, recordHistory = true) => {
@@ -557,6 +602,60 @@ export function createPageAndContentActions(
           },
         });
       }
+
+      get().showToast(translate(get().language, 'toast.stampInserted'));
+    },
+
+    insertCustomStamp: (pageId: string, stampId: string, cx?: number, cy?: number) => {
+      const state = get();
+      const stamp = state.customStamps.find((st) => st.id === stampId);
+      const nb = state.notebooks.find((n) => n.id === state.activeNotebookId);
+      const page = nb?.pages.find((p) => p.id === pageId);
+      if (!stamp || !page) return;
+
+      const marginX = Math.min(Math.max(48, stamp.width / 2 + 12), page.width / 2);
+      const marginY = Math.min(Math.max(48, stamp.height / 2 + 12), page.height / 2);
+      let targetX = Math.max(marginX, Math.min(page.width - marginX, cx ?? page.width / 2));
+      let targetY = Math.max(marginY, Math.min(page.height - marginY, cy ?? page.height / 2));
+
+      const prevSel = state.selection;
+      if (prevSel && prevSel.pageId === pageId) {
+        const selCx = (prevSel.bbox.minX + prevSel.bbox.maxX) / 2;
+        const selCy = (prevSel.bbox.minY + prevSel.bbox.maxY) / 2;
+        if (Math.hypot(selCx - targetX, selCy - targetY) < 16) {
+          targetX = Math.min(page.width - marginX, targetX + 24);
+          targetY = Math.min(page.height - marginY, targetY + 24);
+        }
+      }
+
+      const strokes = instantiateCustomStampStrokes(stamp, targetX, targetY);
+      if (strokes.length === 0) return;
+
+      mutateActiveNotebookPages((pages) =>
+        pages.map((p) => (p.id === pageId ? { ...p, strokes: [...p.strokes, ...strokes] } : p))
+      );
+
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const s of strokes) {
+        if (s.bbox.minX < minX) minX = s.bbox.minX;
+        if (s.bbox.minY < minY) minY = s.bbox.minY;
+        if (s.bbox.maxX > maxX) maxX = s.bbox.maxX;
+        if (s.bbox.maxY > maxY) maxY = s.bbox.maxY;
+      }
+      set({
+        activePageId: pageId,
+        activeTool: 'lasso',
+        selection: {
+          pageId,
+          strokeIds: strokes.map((s) => s.id),
+          textIds: [],
+          imageIds: [],
+          bbox: { minX, minY, maxX, maxY },
+        },
+      });
 
       get().showToast(translate(get().language, 'toast.stampInserted'));
     },

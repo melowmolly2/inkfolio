@@ -1,4 +1,4 @@
-import { Suspense, lazy, memo, useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { translate } from '../i18n';
 import { ImageBlockOverlay } from './canvas/ImageBlockOverlay';
@@ -38,13 +38,18 @@ import {
   type AlignmentGuideLine,
   type RectBox,
 } from '../engine/alignmentGuides';
+import { computeReplayCutoffSignature } from '../engine/audioInkSync';
 import { getTheme } from '../engine/themes';
 import { useT } from '../i18n';
 import { setPointerDrawingActive, useAppStore } from '../store/useAppStore';
 import type { Page, Stroke } from '../types/note';
 import { RulerOverlay } from './RulerOverlay';
 import { TextBlockItem } from './TextBlockItem';
-import { TextBlockEditorModal } from './TextBlockEditorModal';
+import { ZoomBoxFrameOverlay } from './ZoomBoxFrameOverlay';
+
+const TextBlockEditorModal = lazy(() =>
+  import('./TextBlockEditorModal').then((m) => ({ default: m.TextBlockEditorModal }))
+);
 
 const PdfTextLayer = lazy(() =>
   import('./PdfTextLayer').then((m) => ({ default: m.PdfTextLayer }))
@@ -97,6 +102,7 @@ export const PageCanvas = memo(function PageCanvas({
     recolorSelection,
     resizeSelectionStrokes,
     duplicateSelection,
+    saveSelectionAsCustomStamp,
     deleteSelection,
     copySelection,
     pasteClipboard,
@@ -138,6 +144,9 @@ export const PageCanvas = memo(function PageCanvas({
     showToast,
     isInfiniteNotebook,
     audioPlaybackTime,
+    audioPlaybackRecordingId,
+    audioReplayInkEnabled,
+    zoomBoxVisible,
   } = useAppStore(
     useShallow((s) => ({
       activeTool: s.activeTool,
@@ -170,6 +179,7 @@ export const PageCanvas = memo(function PageCanvas({
       recolorSelection: s.recolorSelection,
       resizeSelectionStrokes: s.resizeSelectionStrokes,
       duplicateSelection: s.duplicateSelection,
+      saveSelectionAsCustomStamp: s.saveSelectionAsCustomStamp,
       deleteSelection: s.deleteSelection,
       copySelection: s.copySelection,
       pasteClipboard: s.pasteClipboard,
@@ -212,6 +222,9 @@ export const PageCanvas = memo(function PageCanvas({
       isInfiniteNotebook:
         s.notebooks.find((n) => n.id === s.activeNotebookId)?.defaultPageSize === 'infinite',
       audioPlaybackTime: s.audioPlaybackTime,
+      audioPlaybackRecordingId: s.audioPlaybackRecordingId,
+      audioReplayInkEnabled: s.audioReplayInkEnabled,
+      zoomBoxVisible: s.zoomBox.visible,
     }))
   );
 
@@ -328,6 +341,13 @@ export const PageCanvas = memo(function PageCanvas({
     });
   const activeNotebookId = useAppStore((s) => s.activeNotebookId);
   const collabActive = useAppStore((s) => Boolean(s.collabInfo));
+  const collabReadOnly = useAppStore((s) =>
+    Boolean(
+      s.collabInfo &&
+        s.collabInfo.notebookId === s.activeNotebookId &&
+        s.collabInfo.role === 'view'
+    )
+  );
   const contextAnchorRef = useRef<{ x: number; y: number } | null>(null);
   const suppressNextContextMenuRef = useRef(false);
   const suppressContextMenuTimerRef = useRef<number | null>(null);
@@ -502,6 +522,7 @@ export const PageCanvas = memo(function PageCanvas({
     pageHeight: page.height,
     template: page.template,
     lineSpacing: page.lineSpacing,
+    customTemplateAssetId: page.customTemplateAssetId,
     pdfAssetId: page.pdfAssetId,
     pdfPageIndex: page.pdfPageIndex,
     themeId,
@@ -511,6 +532,35 @@ export const PageCanvas = memo(function PageCanvas({
     triggerCanvasRemount,
     canvasRecoveryRetriesRef,
   });
+
+  const activeAudioRec =
+    audioPlaybackTime !== null && audioPlaybackRecordingId
+      ? (page.audioRecordings?.find((r) => r.id === audioPlaybackRecordingId) ?? null)
+      : null;
+  const audioReplayCurrentOffsetMs =
+    activeAudioRec && audioPlaybackTime !== null
+      ? Math.max(0, audioPlaybackTime - activeAudioRec.startedAt)
+      : 0;
+  const audioReplaySignature = computeReplayCutoffSignature(
+    page.strokes,
+    activeAudioRec,
+    audioReplayCurrentOffsetMs,
+    audioReplayInkEnabled
+  );
+  const audioReplayFilter = useMemo(
+    () =>
+      activeAudioRec && audioReplayInkEnabled && audioReplaySignature
+        ? {
+            recording: activeAudioRec,
+            currentOffsetMs: audioReplayCurrentOffsetMs,
+            signature: audioReplaySignature,
+          }
+        : null,
+    // Intentionally keyed on audioReplaySignature so 60fps playback only repaints
+    // the committed canvas when a stroke actually crosses the playhead cutoff.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activeAudioRec?.id, audioReplayInkEnabled, audioReplaySignature]
+  );
 
   // 2. Render Committed Canvas (Cached Images + Incremental & Chunked Strokes)
   useCommittedCanvasLayer({
@@ -526,6 +576,7 @@ export const PageCanvas = memo(function PageCanvas({
     darkMode,
     effectiveTile,
     getPixelScale,
+    audioReplayFilter,
   });
 
   // 3. Size Active Canvas only on the active page (saves ~33% GPU VRAM on idle pages)
@@ -593,6 +644,7 @@ export const PageCanvas = memo(function PageCanvas({
     canvasEpoch,
     activeNotebookId,
     collabActive,
+    collabReadOnly,
     isInfiniteNotebook,
     activeTool,
     lastPenTool,
@@ -910,6 +962,8 @@ export const PageCanvas = memo(function PageCanvas({
                 pageHeight={page.height}
                 strokes={page.strokes}
                 audioPlaybackTime={audioPlaybackTime}
+                activeRecording={activeAudioRec}
+                replayInkEnabled={audioReplayInkEnabled}
               />
             )}
 
@@ -1045,6 +1099,10 @@ export const PageCanvas = memo(function PageCanvas({
               <RulerOverlay zoom={zoom} pageWidth={page.width} pageHeight={page.height} />
             )}
 
+            {zoomBoxVisible && isActivePage && (
+              <ZoomBoxFrameOverlay zoom={zoom} pageWidth={page.width} pageHeight={page.height} />
+            )}
+
             {/* Native Region Snip marquee (resizable 4-corner/4-edge/move) & quick actions */}
             {activeSnipRect && (
               <SnipOverlay
@@ -1077,6 +1135,7 @@ export const PageCanvas = memo(function PageCanvas({
                 openOcrModal={() => setOcrModalOpen(true)}
                 onQuickConvertToText={() => void handleQuickConvertSelectionToText()}
                 quickConvertBusy={quickConvertBusy}
+                onSaveAsStamp={(name) => saveSelectionAsCustomStamp(name)}
                 copySelection={copySelection}
                 duplicateSelection={duplicateSelection}
                 deleteSelection={deleteSelection}
@@ -1164,12 +1223,14 @@ export const PageCanvas = memo(function PageCanvas({
         )}
       </div>
       {expandedTextBlock && (
-        <TextBlockEditorModal
-          pageId={page.id}
-          block={expandedTextBlock}
-          darkMode={darkMode}
-          onClose={() => setExpandedTextId(null)}
-        />
+        <Suspense fallback={null}>
+          <TextBlockEditorModal
+            pageId={page.id}
+            block={expandedTextBlock}
+            darkMode={darkMode}
+            onClose={() => setExpandedTextId(null)}
+          />
+        </Suspense>
       )}
     </div>
   );

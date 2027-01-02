@@ -83,7 +83,7 @@ describe('Security & Malformed Inputs / Edge Cases', () => {
       expect(cfgArg).toEqual({
         USE_PROFILES: { html: true, mathMl: true, svg: true },
         ADD_TAGS: ['semantics', 'annotation'],
-        ADD_ATTR: ['encoding', 'aria-hidden', 'xmlns'],
+        ADD_ATTR: ['encoding', 'aria-hidden', 'xmlns', 'data-wikilink'],
         FORBID_TAGS: [
           'style',
           'script',

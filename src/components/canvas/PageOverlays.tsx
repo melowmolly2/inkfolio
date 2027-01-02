@@ -1,5 +1,10 @@
 import { memo } from 'react';
 import { ArrowsDownUp, Scissors, X } from '@phosphor-icons/react';
+import {
+  classifyStrokeForReplay,
+  getPartialStrokePoints,
+  type ReplayRecordingRef,
+} from '../../engine/audioInkSync';
 import { isClosedShapeKind } from '../../engine/shapeBuilder';
 import { useT } from '../../i18n';
 import type { Stroke, TapeBlock } from '../../types/note';
@@ -10,22 +15,43 @@ export const AudioInkHighlightOverlay = memo(function AudioInkHighlightOverlay({
   pageHeight,
   strokes,
   audioPlaybackTime,
+  activeRecording,
+  replayInkEnabled = true,
 }: {
   pageWidth: number;
   pageHeight: number;
   strokes: Stroke[];
   audioPlaybackTime: number;
+  activeRecording?: ReplayRecordingRef | null;
+  replayInkEnabled?: boolean;
 }) {
+  const currentOffsetMs = activeRecording
+    ? Math.max(0, audioPlaybackTime - activeRecording.startedAt)
+    : 0;
+
   return (
     <svg
       viewBox={`0 0 ${pageWidth} ${pageHeight}`}
       className="pointer-events-none absolute inset-0 z-[4] h-full w-full"
     >
       {strokes.map((s) => {
-        const t0 = s.points[0]?.t ?? 0;
-        if (t0 <= 0) return null;
-        const diff = Math.abs(audioPlaybackTime - t0);
-        if (diff > 2500) return null;
+        let isHighlighted = false;
+        let displayPoints = s.points;
+        if (activeRecording) {
+          const phase = classifyStrokeForReplay(s, activeRecording, currentOffsetMs);
+          if (phase === 'active') {
+            isHighlighted = true;
+            if (replayInkEnabled && !s.shape) {
+              displayPoints = getPartialStrokePoints(s, activeRecording, currentOffsetMs);
+            }
+          }
+        } else {
+          const t0 = s.points[0]?.t ?? 0;
+          if (t0 > 0 && Math.abs(audioPlaybackTime - t0) <= 2500) {
+            isHighlighted = true;
+          }
+        }
+        if (!isHighlighted) return null;
         const sw = Math.max(6, s.size * 3);
         if (s.shape?.kind === 'circle' || s.shape?.kind === 'ellipse') {
           return (
@@ -70,9 +96,9 @@ export const AudioInkHighlightOverlay = memo(function AudioInkHighlightOverlay({
             />
           );
         }
-        if (s.points.length === 0) return null;
-        if (s.points.length === 1) {
-          const p = s.points[0];
+        if (displayPoints.length === 0) return null;
+        if (displayPoints.length === 1) {
+          const p = displayPoints[0];
           return (
             <circle
               key={`aud-${s.id}`}
@@ -80,22 +106,33 @@ export const AudioInkHighlightOverlay = memo(function AudioInkHighlightOverlay({
               cy={p.y}
               r={sw / 2}
               fill="#3b82f6"
-              opacity={0.35}
+              opacity={0.4}
             />
           );
         }
-        const pts = s.points.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+        const pts = displayPoints.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+        const tip = displayPoints[displayPoints.length - 1];
         return (
-          <polyline
-            key={`aud-${s.id}`}
-            points={pts}
-            fill="none"
-            stroke="#3b82f6"
-            strokeWidth={sw}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            opacity={0.35}
-          />
+          <g key={`aud-${s.id}`}>
+            <polyline
+              points={pts}
+              fill="none"
+              stroke="#3b82f6"
+              strokeWidth={sw}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              opacity={0.35}
+            />
+            {replayInkEnabled && activeRecording && tip && (
+              <circle
+                cx={tip.x}
+                cy={tip.y}
+                r={Math.max(4, s.size * 1.3)}
+                fill="#2563eb"
+                opacity={0.85}
+              />
+            )}
+          </g>
         );
       })}
     </svg>

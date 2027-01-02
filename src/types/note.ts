@@ -4,6 +4,8 @@ export interface StrokePoint {
   pressure: number;
   tiltX: number;
   tiltY: number;
+  /** Optional stylus barrel rotation in degrees [0..359] (e.g. Wacom Art Pen, Apple Pencil Pro) */
+  twist?: number;
   t: number;
 }
 
@@ -93,6 +95,10 @@ export interface Stroke {
   bbox: BBox;
   shape?: ShapeData;
   usePressure?: boolean;
+  /** Recording ID active when this stroke was drawn (Time-Synced Ink) */
+  audioRecordingId?: string;
+  /** Milliseconds elapsed from the start of audioRecordingId when this stroke began */
+  audioOffsetMs?: number;
 }
 
 export type MermaidThemeOption = 'auto' | 'dark' | 'default' | 'forest' | 'neutral';
@@ -134,6 +140,14 @@ export interface PdfClipRegion {
   height: number;
 }
 
+export interface ImageCropRect {
+  /** Normalized 0..1 source rectangle fractions */
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface ImageBlock {
   id: string;
   assetId: string;
@@ -146,6 +160,7 @@ export interface ImageBlock {
   rotation?: number;
   smartDarkInvert?: boolean;
   pdfClip?: PdfClipRegion;
+  crop?: ImageCropRect;
 }
 
 export interface AudioRecording {
@@ -174,6 +189,7 @@ export interface Page {
   lineSpacing: number;
   bookmarked?: boolean;
   bookmarkTitle?: string;
+  customTemplateAssetId?: string;
   pdfAssetId?: string;
   pdfPageIndex?: number;
   strokes: Stroke[];
@@ -232,6 +248,25 @@ export interface PenPreset {
   color: string;
   size: number;
   opacity: number;
+}
+
+export interface CustomStamp {
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+  strokes: Stroke[];
+  createdAt: number;
+}
+
+export interface CustomPaperTemplate {
+  id: string;
+  name: string;
+  /** IndexedDB binary asset ID storing the background template image */
+  assetId: string;
+  width: number;
+  height: number;
+  createdAt: number;
 }
 
 export interface RulerState {

@@ -1,5 +1,7 @@
-import type { ShapeData, Stroke, StrokePoint } from '../types/note';
+import type { CustomStamp, ShapeData, Stroke, StrokePoint } from '../types/note';
 import { computeBBox, computeShapeBBox } from './strokeRenderer';
+
+export const MAX_CUSTOM_STAMPS = 40;
 
 export type StampKind =
   | 'oxy'
@@ -301,4 +303,128 @@ export function createStampStrokes(
   }
   strokes.push(makeFreehandStroke(wavePts, color, 2.2));
   return strokes;
+}
+
+function translateStroke(stroke: Stroke, dx: number, dy: number, newId: string): Stroke {
+  const points = stroke.points.map((pt) => ({ ...pt, x: pt.x + dx, y: pt.y + dy }));
+  const shape = stroke.shape
+    ? {
+        ...stroke.shape,
+        points: stroke.shape.points.map((pt) => ({ x: pt.x + dx, y: pt.y + dy })),
+        cx: stroke.shape.cx !== undefined ? stroke.shape.cx + dx : undefined,
+        cy: stroke.shape.cy !== undefined ? stroke.shape.cy + dy : undefined,
+      }
+    : undefined;
+  const bbox = {
+    minX: stroke.bbox.minX + dx,
+    minY: stroke.bbox.minY + dy,
+    maxX: stroke.bbox.maxX + dx,
+    maxY: stroke.bbox.maxY + dy,
+  };
+  return {
+    id: newId,
+    tool: stroke.tool,
+    color: stroke.color,
+    size: stroke.size,
+    opacity: stroke.opacity,
+    points,
+    bbox,
+    shape,
+    usePressure: stroke.usePressure,
+  };
+}
+
+/**
+ * Normalizes a set of selected strokes around (0, 0) center into a reusable CustomStamp.
+ * Strips audio-sync metadata so stamped copies stay decoupled from past recordings.
+ */
+export function createCustomStampFromStrokes(
+  strokes: Stroke[],
+  name: string
+): CustomStamp | null {
+  if (strokes.length === 0) return null;
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const s of strokes) {
+    if (s.bbox.minX < minX) minX = s.bbox.minX;
+    if (s.bbox.minY < minY) minY = s.bbox.minY;
+    if (s.bbox.maxX > maxX) maxX = s.bbox.maxX;
+    if (s.bbox.maxY > maxY) maxY = s.bbox.maxY;
+  }
+  if (!Number.isFinite(minX) || !Number.isFinite(minY)) return null;
+
+  const cx = (minX + maxX) / 2;
+  const cy = (minY + maxY) / 2;
+  const width = Math.max(16, maxX - minX);
+  const height = Math.max(16, maxY - minY);
+
+  const normalizedStrokes = strokes.map((s, idx) =>
+    translateStroke(s, -cx, -cy, `tpl-${idx}`)
+  );
+
+  return {
+    id: `cstamp-${crypto.randomUUID()}`,
+    name: name.trim() || 'Stamp',
+    width,
+    height,
+    strokes: normalizedStrokes,
+    createdAt: Date.now(),
+  };
+}
+
+/**
+ * Instantiates a CustomStamp centered at (cx, cy) with fresh stroke IDs.
+ */
+export function instantiateCustomStampStrokes(
+  stamp: CustomStamp,
+  cx: number,
+  cy: number
+): Stroke[] {
+  return stamp.strokes.map((s) => translateStroke(s, cx, cy, `stamp-${crypto.randomUUID()}`));
+}
+
+export interface CustomStampSvgPath {
+  d: string;
+  color: string;
+  strokeWidth: number;
+  opacity: number;
+}
+
+/**
+ * Builds lightweight SVG path data in viewBox [0, width] x [0, height] for preview thumbnails.
+ */
+export function buildCustomStampSvgPaths(stamp: CustomStamp): CustomStampSvgPath[] {
+  const halfW = stamp.width / 2;
+  const halfH = stamp.height / 2;
+  const out: CustomStampSvgPath[] = [];
+
+  for (const s of stamp.strokes) {
+    if (s.points.length === 0) continue;
+    const step = s.points.length > 64 ? Math.ceil(s.points.length / 64) : 1;
+    let d = '';
+    for (let i = 0; i < s.points.length; i += step) {
+      const pt = s.points[i];
+      const x = (pt.x + halfW).toFixed(1);
+      const y = (pt.y + halfH).toFixed(1);
+      d += i === 0 ? `M${x} ${y}` : `L${x} ${y}`;
+    }
+    const last = s.points[s.points.length - 1];
+    if (s.points.length > 1 && (s.points.length - 1) % step !== 0) {
+      d += `L${(last.x + halfW).toFixed(1)} ${(last.y + halfH).toFixed(1)}`;
+    }
+    if (s.points.length === 1) {
+      d += `L${(last.x + halfW + 0.5).toFixed(1)} ${(last.y + halfH + 0.5).toFixed(1)}`;
+    }
+    out.push({
+      d,
+      color: s.color,
+      strokeWidth: Math.max(1.5, s.size),
+      opacity: s.opacity,
+    });
+  }
+
+  return out;
 }

@@ -16,6 +16,7 @@ import {
   Image as ImageIcon,
   Lasso,
   LineSegment,
+  MagnifyingGlassPlus,
   PaintBucket,
   Pen,
   PenNib,
@@ -43,7 +44,7 @@ import {
   getSpacingForTemplate,
 } from '../engine/paperRenderer';
 import { adaptInkColor, getHighlighterSwatches, getInkSwatches } from '../engine/smartColor';
-import type { StampKind } from '../engine/stamps';
+import { buildCustomStampSvgPaths, type StampKind } from '../engine/stamps';
 import { useT, type TranslationKey } from '../i18n';
 import { useAppStore } from '../store/useAppStore';
 import type { ActiveTool, PenPreset, PenTool, ShapePresetKind } from '../types/note';
@@ -99,7 +100,12 @@ export function FloatingToolbar() {
     deletePenPreset,
     rulerVisible,
     toggleRuler,
+    zoomBoxVisible,
+    toggleZoomBox,
     insertStamp,
+    customStamps,
+    insertCustomStamp,
+    deleteCustomStamp,
     eraserMode,
     setEraserMode,
     eraserSize,
@@ -124,7 +130,12 @@ export function FloatingToolbar() {
     colorblindSafePalette,
     activePageId,
     activePageTemplate,
+    activePageCustomTemplateAssetId,
     activePageLineSpacing,
+    customPaperTemplates,
+    addCustomPaperTemplate,
+    deleteCustomPaperTemplate,
+    applyCustomPaperTemplate,
     setActivePage,
     setPageTemplate,
     setPageLineSpacing,
@@ -155,7 +166,12 @@ export function FloatingToolbar() {
         deletePenPreset: s.deletePenPreset,
         rulerVisible: s.ruler.visible,
         toggleRuler: s.toggleRuler,
+        zoomBoxVisible: s.zoomBox.visible,
+        toggleZoomBox: s.toggleZoomBox,
         insertStamp: s.insertStamp,
+        customStamps: s.customStamps,
+        insertCustomStamp: s.insertCustomStamp,
+        deleteCustomStamp: s.deleteCustomStamp,
         eraserMode: s.eraserMode,
         setEraserMode: s.setEraserMode,
         eraserSize: s.eraserSize,
@@ -180,7 +196,12 @@ export function FloatingToolbar() {
         colorblindSafePalette: s.colorblindSafePalette,
         activePageId: page?.id ?? null,
         activePageTemplate: page?.template ?? null,
+        activePageCustomTemplateAssetId: page?.customTemplateAssetId ?? null,
         activePageLineSpacing: page?.lineSpacing ?? 32,
+        customPaperTemplates: s.customPaperTemplates,
+        addCustomPaperTemplate: s.addCustomPaperTemplate,
+        deleteCustomPaperTemplate: s.deleteCustomPaperTemplate,
+        applyCustomPaperTemplate: s.applyCustomPaperTemplate,
         setActivePage: s.setActivePage,
         setPageTemplate: s.setPageTemplate,
         setPageLineSpacing: s.setPageLineSpacing,
@@ -209,6 +230,7 @@ export function FloatingToolbar() {
   const dockContainerRef = useRef<HTMLDivElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const pdfInputRef = useRef<HTMLInputElement>(null);
+  const customTemplateInputRef = useRef<HTMLInputElement>(null);
   const sliderSnapshotTakenRef = useRef(false);
 
   const anyPopoverOpen = settingsOpen || stampsOpen || colorPickerOpen;
@@ -555,7 +577,7 @@ export function FloatingToolbar() {
                     type="button"
                     onClick={() => setPageTemplate(activePageId, tpl.id)}
                     className={`rounded-lg px-2 py-1 text-[11px] font-medium border transition-colors ${
-                      activePageTemplate === tpl.id
+                      activePageTemplate === tpl.id && !activePageCustomTemplateAssetId
                         ? 'border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
                         : 'border-zinc-200 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800'
                     }`}
@@ -563,6 +585,85 @@ export function FloatingToolbar() {
                     {t(`paper.${tpl.id}`)}
                   </button>
                 ))}
+              </div>
+
+              {/* Custom Paper Templates (Image / PDF) */}
+              <div className="pt-1.5 space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
+                    {t('paper.customHeader')}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="custom-template-import-btn"
+                    onClick={() => customTemplateInputRef.current?.click()}
+                    className="inline-flex items-center gap-1 rounded-md border border-zinc-200 px-1.5 py-0.5 text-[10px] font-semibold text-blue-600 hover:bg-blue-50 dark:border-zinc-700 dark:text-blue-400 dark:hover:bg-blue-950/50"
+                  >
+                    <Plus size={11} />
+                    <span>{t('paper.importCustom')}</span>
+                  </button>
+                  <input
+                    ref={customTemplateInputRef}
+                    type="file"
+                    accept="image/*,application/pdf"
+                    data-testid="custom-template-file-input"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!file) return;
+                      try {
+                        const { createCustomPaperTemplateFromFile } = await import(
+                          '../engine/customPaperTemplate'
+                        );
+                        const tpl = await createCustomPaperTemplateFromFile(file);
+                        addCustomPaperTemplate(tpl);
+                        applyCustomPaperTemplate(activePageId, tpl.id);
+                      } catch {
+                        showToast(t('paper.importCustomError'));
+                      }
+                    }}
+                  />
+                </div>
+                {customPaperTemplates.length > 0 && (
+                  <div className="grid grid-cols-2 gap-1">
+                    {customPaperTemplates.map((ctpl) => {
+                      const active = activePageCustomTemplateAssetId === ctpl.assetId;
+                      return (
+                        <div
+                          key={ctpl.id}
+                          data-testid="custom-template-item"
+                          className={`group flex items-center justify-between gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors ${
+                            active
+                              ? 'border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
+                              : 'border-zinc-200 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => applyCustomPaperTemplate(activePageId, ctpl.id)}
+                            className="min-w-0 flex-1 truncate text-left"
+                            title={ctpl.name}
+                          >
+                            {ctpl.name}
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="custom-template-delete-btn"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              deleteCustomPaperTemplate(ctpl.id);
+                            }}
+                            title={t('toolbar.deletePreset')}
+                            className="shrink-0 rounded p-0.5 text-zinc-400 hover:text-red-500"
+                          >
+                            <X size={10} />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               {activePageTemplate !== 'blank' && (
@@ -672,8 +773,86 @@ export function FloatingToolbar() {
 
       {/* Stamps Popover */}
       {stampsOpen && activePageId && (
-        <div className="pointer-events-auto w-60 rounded-2xl border border-zinc-200/90 bg-white/95 p-2.5 shadow-xl backdrop-blur-md dark:border-zinc-700/80 dark:bg-zinc-900/95 text-xs space-y-1">
-          <div className="px-2 py-1 text-[11px] font-semibold text-zinc-500">
+        <div
+          data-testid="stamps-popover"
+          className="pointer-events-auto max-h-[70vh] w-68 overflow-y-auto rounded-2xl border border-zinc-200/90 bg-white/95 p-2.5 shadow-xl backdrop-blur-md dark:border-zinc-700/80 dark:bg-zinc-900/95 text-xs space-y-1.5"
+        >
+          <div className="px-2 py-0.5 text-[11px] font-semibold text-zinc-500">
+            {t('stamp.customHeader')}
+          </div>
+          {customStamps.length > 0 ? (
+            <div className="grid grid-cols-2 gap-1.5 pb-1.5 border-b border-zinc-200/80 dark:border-zinc-700/70">
+              {customStamps.map((cs) => {
+                const paths = buildCustomStampSvgPaths(cs);
+                const pad = Math.max(cs.width, cs.height) * 0.1;
+                return (
+                  <div
+                    key={cs.id}
+                    data-testid="custom-stamp-item"
+                    className="group relative flex flex-col items-center rounded-xl border border-zinc-200/80 bg-zinc-50/70 p-1.5 transition-colors hover:border-blue-400 hover:bg-blue-50/60 dark:border-zinc-700/80 dark:bg-zinc-800/50 dark:hover:border-blue-500 dark:hover:bg-blue-950/40"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const anchor = findViewportCenterPageAnchor(
+                          activePageId,
+                          useAppStore.getState().zoom
+                        );
+                        if (anchor) {
+                          insertCustomStamp(anchor.pageId, cs.id, anchor.x, anchor.y);
+                        } else {
+                          insertCustomStamp(activePageId, cs.id);
+                        }
+                        setStampsOpen(false);
+                      }}
+                      className="flex w-full flex-col items-center gap-1 text-center"
+                    >
+                      <svg
+                        viewBox={`${-pad} ${-pad} ${cs.width + pad * 2} ${cs.height + pad * 2}`}
+                        className="h-10 w-full"
+                        preserveAspectRatio="xMidYMid meet"
+                      >
+                        {paths.map((p, idx) => (
+                          <path
+                            key={idx}
+                            d={p.d}
+                            fill="none"
+                            stroke={adaptInkColor(p.color, darkMode)}
+                            strokeWidth={p.strokeWidth}
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            opacity={p.opacity}
+                          />
+                        ))}
+                      </svg>
+                      <span className="w-full truncate text-[11px] font-medium text-zinc-700 dark:text-zinc-200">
+                        {cs.name}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="custom-stamp-delete-btn"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        deleteCustomStamp(cs.id);
+                      }}
+                      title={t('toolbar.deletePreset')}
+                      aria-label={t('toolbar.deletePreset')}
+                      className="absolute right-1 top-1 rounded-full p-0.5 text-zinc-400 opacity-0 transition-opacity hover:bg-red-100 hover:text-red-600 group-hover:opacity-100 focus:opacity-100 dark:hover:bg-red-950/60 dark:hover:text-red-400"
+                    >
+                      <X size={11} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="px-2 pb-1.5 text-[11px] text-zinc-400 border-b border-zinc-200/80 dark:border-zinc-700/70">
+              {t('stamp.customEmptyHint')}
+            </div>
+          )}
+
+          <div className="px-2 py-0.5 text-[11px] font-semibold text-zinc-500">
             {t('toolbar.stampsHeader')}
           </div>
           {stampOptions.map((st) => (
@@ -850,7 +1029,7 @@ export function FloatingToolbar() {
         className="pointer-events-auto flex flex-wrap items-center justify-center gap-1 rounded-2xl border border-zinc-200/90 bg-white/90 px-2.5 py-1.5 shadow-xl backdrop-blur-md dark:border-zinc-700/80 dark:bg-zinc-900/90"
       >
         {/* Tools */}
-        <div className="flex items-center gap-0.5">
+        <div role="toolbar" aria-label="Drawing tools" className="flex flex-wrap items-center justify-center gap-0.5">
           {toolItems.map((item) => {
             const active = activeTool === item.id;
             return (
@@ -1122,6 +1301,31 @@ export function FloatingToolbar() {
           </button>
           <button
             type="button"
+            data-testid="toolbar-zoombox-btn"
+            disabled={!hasActivePage}
+            onClick={() => {
+              if (!zoomBoxVisible && activePageId) {
+                const anchor = findViewportCenterPageAnchor(
+                  activePageId,
+                  useAppStore.getState().zoom
+                );
+                toggleZoomBox(anchor ?? undefined);
+              } else {
+                toggleZoomBox();
+              }
+            }}
+            title="Zoom Box"
+            className={`flex h-9 w-9 items-center justify-center rounded-xl transition-colors disabled:opacity-40 ${
+              zoomBoxVisible
+                ? 'bg-blue-600 text-white shadow-sm'
+                : 'text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800'
+            }`}
+          >
+            <MagnifyingGlassPlus size={17} />
+          </button>
+          <button
+            type="button"
+            data-testid="toolbar-stamps-btn"
             disabled={!hasActivePage}
             onClick={() => {
               setSettingsOpen(false);

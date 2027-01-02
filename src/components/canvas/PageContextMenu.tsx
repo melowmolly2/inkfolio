@@ -1,5 +1,6 @@
 import {
   ArrowClockwise,
+  ArrowCounterClockwise,
   ArrowsDownUp,
   ArrowsOutSimple,
   Copy,
@@ -20,6 +21,7 @@ import {
   Trash,
   X,
 } from '@phosphor-icons/react';
+import { computeResetCropPatch } from '../../engine/imageCrop';
 import { PAPER_TEMPLATES } from '../../engine/paperRenderer';
 import type { ThemeId } from '../../engine/themes';
 import { useT } from '../../i18n';
@@ -134,6 +136,8 @@ export function PageContextMenu({
 
   return (
     <div
+      role="menu"
+      data-testid="page-context-menu"
       onContextMenu={(ev) => ev.preventDefault()}
       onPointerDown={(ev) => ev.stopPropagation()}
       style={{
@@ -318,6 +322,19 @@ export function PageContextMenu({
             <ArrowClockwise size={14} />
             <span>{t('page.rotateImage')}</span>
           </button>
+          {targetImage?.crop && (
+            <button
+              type="button"
+              onClick={() => {
+                updateImageBlock(page.id, targetImage.id, computeResetCropPatch(targetImage));
+                setContextMenu(null);
+              }}
+              className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
+            >
+              <ArrowCounterClockwise size={14} />
+              <span>{t('page.resetCrop')}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => {

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, type Dispatch, type PointerEvent as ReactPointerEvent, type RefObject, type SetStateAction } from 'react';
+import { findMatchingRecordingForStroke } from '../../engine/audioInkSync';
 import {
   detectInstantLassoGesture,
   isLeftMarginSwipe,
@@ -16,6 +17,14 @@ import {
   hitTestStroke,
   renderStroke,
 } from '../../engine/strokeRenderer';
+import {
+  isStylusBarrelButtonEvent,
+  isStylusTailEraserEvent,
+} from '../../engine/stylusDynamics';
+import {
+  LONG_PRESS_DELAY_MS,
+  hasExceededLongPressTolerance,
+} from '../../engine/touchUx';
 import { useT } from '../../i18n';
 import { emitCollabCursor } from '../../storage/collabTypes';
 import { setPointerDrawingActive, useAppStore } from '../../store/useAppStore';
@@ -62,6 +71,7 @@ export interface UsePointerEngineParams {
   canvasEpoch: number;
   activeNotebookId: string | null;
   collabActive: boolean;
+  collabReadOnly: boolean;
   isInfiniteNotebook: boolean;
   activeTool: StoreState['activeTool'];
   lastPenTool: StoreState['lastPenTool'];
@@ -146,6 +156,7 @@ export function usePointerEngine({
   canvasEpoch,
   activeNotebookId,
   collabActive,
+  collabReadOnly,
   isInfiniteNotebook,
   activeTool,
   lastPenTool,
@@ -227,6 +238,95 @@ export function usePointerEngine({
     midX: number;
     midY: number;
   } | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressStartRef = useRef<{
+    pointerId: number;
+    clientX: number;
+    clientY: number;
+    pageX: number;
+    pageY: number;
+  } | null>(null);
+
+  const cancelLongPress = useCallback(() => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressStartRef.current = null;
+  }, []);
+
+  const scheduleLongPressContextMenu = useCallback(
+    (pointerId: number, clientX: number, clientY: number, pageX: number, pageY: number) => {
+      cancelLongPress();
+      longPressStartRef.current = { pointerId, clientX, clientY, pageX, pageY };
+      longPressTimerRef.current = window.setTimeout(() => {
+        longPressTimerRef.current = null;
+        const start = longPressStartRef.current;
+        longPressStartRef.current = null;
+        if (!start || touchPointersRef.current.size > 1) return;
+
+        // Abort any in-progress pan drag before opening context menu
+        if (drawingRef.current.active && drawingRef.current.mode === 'pan') {
+          drawingRef.current.active = false;
+        }
+        suppressNextContextMenuRef.current = true;
+        if (suppressContextMenuTimerRef.current !== null) {
+          window.clearTimeout(suppressContextMenuTimerRef.current);
+        }
+        suppressContextMenuTimerRef.current = window.setTimeout(() => {
+          suppressNextContextMenuRef.current = false;
+          suppressContextMenuTimerRef.current = null;
+        }, 600);
+
+        if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+          try {
+            navigator.vibrate(12);
+          } catch {
+            // Ignore unsupported vibration
+          }
+        }
+
+        const hitText =
+          [...page.textBlocks]
+            .reverse()
+            .find(
+              (tb) =>
+                start.pageX >= tb.x &&
+                start.pageX <= tb.x + tb.width &&
+                start.pageY >= tb.y &&
+                start.pageY <= tb.y + tb.height
+            ) ?? null;
+        const hitImage = hitText
+          ? null
+          : ([...page.imageBlocks]
+              .reverse()
+              .find((ib) => isPointInImageBlock(start.pageX, start.pageY, ib)) ?? null);
+
+        setActivePage(page.id);
+        setContextMenu({
+          clientX: start.clientX,
+          clientY: start.clientY,
+          pageX: start.pageX,
+          pageY: start.pageY,
+          textId: hitText?.id ?? null,
+          imageId: hitImage?.id ?? null,
+          showTemplates: false,
+        });
+      }, LONG_PRESS_DELAY_MS);
+    },
+    [
+      cancelLongPress,
+      drawingRef,
+      page.id,
+      page.imageBlocks,
+      page.textBlocks,
+      setActivePage,
+      setContextMenu,
+      suppressContextMenuTimerRef,
+      suppressNextContextMenuRef,
+      touchPointersRef,
+    ]
+  );
 
   const clearDwellTimer = useCallback(() => {
     if (drawingRef.current.dwellTimer !== null) {
@@ -524,6 +624,7 @@ export function usePointerEngine({
   useEffect(() => {
     const drawing = drawingRef.current;
     return () => {
+      cancelLongPress();
       if (pinchScrollRafRef.current !== null) {
         window.cancelAnimationFrame(pinchScrollRafRef.current);
         pinchScrollRafRef.current = null;
@@ -538,7 +639,7 @@ export function usePointerEngine({
         setPointerDrawingActive(false);
       }
     };
-  }, [drawingRef]);
+  }, [cancelLongPress, drawingRef]);
 
   const handlePointerEnter = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     if (e.pointerType === 'pen') {
@@ -581,10 +682,16 @@ export function usePointerEngine({
         // Ignore capture failures
       }
       if (touchPointersRef.current.size === 2) {
+        cancelLongPress();
         const pts = Array.from(touchPointersRef.current.values());
         pinchDistRef.current = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
       } else {
         pinchDistRef.current = null;
+        if (touchPointersRef.current.size === 1) {
+          const rect = containerRef.current?.getBoundingClientRect() ?? canvas.getBoundingClientRect();
+          const pt = toLogicalPoint(e.nativeEvent, rect, zoom, pressureEnabled);
+          scheduleLongPressContextMenu(e.pointerId, e.clientX, e.clientY, pt.x, pt.y);
+        }
       }
       return;
     }
@@ -607,16 +714,23 @@ export function usePointerEngine({
     // Alt+Click on any stroke with audio recordings seeks playback directly to that stroke's timestamp
     if (e.altKey && (page.audioRecordings?.length ?? 0) > 0) {
       const hit = findTopmostHitStroke(page.strokes, pt.x, pt.y, 12, hitTestStroke);
-      const t0 = hit?.points[0]?.t;
-      if (t0 && t0 > 0) {
-        e.preventDefault();
-        requestAudioSeek(page.id, t0);
-        return;
+      if (hit) {
+        const match = findMatchingRecordingForStroke(hit, page.audioRecordings ?? []);
+        if (match) {
+          e.preventDefault();
+          requestAudioSeek(
+            page.id,
+            match.recording.startedAt + match.offsetMs,
+            match.recording.id,
+            match.offsetMs
+          );
+          return;
+        }
       }
     }
 
-    // Handle Text tool click directly
-    if (activeTool === 'text') {
+    // Handle Text tool click directly (disabled in read-only collab sessions)
+    if (activeTool === 'text' && !collabReadOnly) {
       e.preventDefault();
       const id = addTextBlock(page.id, {
         x: Math.max(20, Math.min(page.width - 280, pt.x - 20)),
@@ -652,10 +766,8 @@ export function usePointerEngine({
     }
 
     // Stylus eraser barrel/tail button & stylus side-button lasso check
-    const isStylusEraser =
-      e.pointerType === 'pen' && ((e.buttons & 32) === 32 || e.button === 5);
-    const isStylusBarrelLasso =
-      e.pointerType === 'pen' && !isStylusEraser && ((e.buttons & 2) === 2 || e.button === 2);
+    const isStylusEraser = isStylusTailEraserEvent(e);
+    const isStylusBarrelLasso = isStylusBarrelButtonEvent(e);
     if (isStylusBarrelLasso) {
       suppressNextContextMenuRef.current = true;
       if (suppressContextMenuTimerRef.current !== null) {
@@ -686,6 +798,12 @@ export function usePointerEngine({
     d.lastRawTime = 0;
     d.isBarrelLasso = isStylusBarrelLasso;
 
+    if (collabReadOnly) {
+      d.mode = 'pan';
+      d.panLast = { x: e.clientX, y: e.clientY };
+      return;
+    }
+
     if (isStylusBarrelLasso) {
       clearSelection();
       d.mode = 'lasso';
@@ -696,6 +814,9 @@ export function usePointerEngine({
     if (activeTool === 'pan') {
       d.mode = 'pan';
       d.panLast = { x: e.clientX, y: e.clientY };
+      if (e.pointerType === 'touch') {
+        scheduleLongPressContextMenu(e.pointerId, e.clientX, e.clientY, pt.x, pt.y);
+      }
       return;
     }
 
@@ -780,6 +901,19 @@ export function usePointerEngine({
   };
 
   const handlePointerMove = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    if (
+      longPressStartRef.current &&
+      longPressStartRef.current.pointerId === e.pointerId &&
+      hasExceededLongPressTolerance(
+        longPressStartRef.current.clientX,
+        longPressStartRef.current.clientY,
+        e.clientX,
+        e.clientY
+      )
+    ) {
+      cancelLongPress();
+    }
+
     if (e.pointerType === 'pen') {
       const now = performance.now();
       lastPenTimeRef.current = now;
@@ -865,6 +999,7 @@ export function usePointerEngine({
 
   const finishStroke = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     if (e.pointerType === 'touch') {
+      cancelLongPress();
       touchPointersRef.current.delete(e.pointerId);
       if (touchPointersRef.current.size < 2) {
         pinchDistRef.current = null;
@@ -923,9 +1058,16 @@ export function usePointerEngine({
       if (pathLen < 6 && (page.audioRecordings?.length ?? 0) > 0 && points[0]) {
         const tap = points[0];
         const hit = findTopmostHitStroke(page.strokes, tap.x, tap.y, 12, hitTestStroke);
-        const t0 = hit?.points[0]?.t;
-        if (t0 && t0 > 0) {
-          requestAudioSeek(page.id, t0);
+        if (hit) {
+          const match = findMatchingRecordingForStroke(hit, page.audioRecordings ?? []);
+          if (match) {
+            requestAudioSeek(
+              page.id,
+              match.recording.startedAt + match.offsetMs,
+              match.recording.id,
+              match.offsetMs
+            );
+          }
         }
       }
       return;
@@ -1128,6 +1270,16 @@ export function usePointerEngine({
           : [points[0], points[points.length - 1]]
         : points;
 
+      const activeRec = useAppStore.getState().activeAudioRecording;
+      const firstPtTime = strokePoints[0]?.t ?? Date.now();
+      const audioSyncMeta =
+        activeRec && activeRec.pageId === page.id
+          ? {
+              audioRecordingId: activeRec.id,
+              audioOffsetMs: Math.max(0, Math.round(firstPtTime - activeRec.startedAt)),
+            }
+          : {};
+
       const stroke: Stroke = {
         id: `stroke-${crypto.randomUUID()}`,
         tool,
@@ -1138,6 +1290,7 @@ export function usePointerEngine({
         bbox,
         shape: finalShape,
         usePressure: lockedRulerEdge ? false : pressureEnabled,
+        ...audioSyncMeta,
       };
 
       // Pre-paint onto committedCanvas synchronously before clearing activeCanvas for 0-blink handoff

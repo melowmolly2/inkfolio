@@ -456,6 +456,7 @@ export function createFolderAndNotebookActions(
       template,
       pageSize,
       lineSpacing,
+      initialPages,
     }: {
       title: string;
       folderId: string | null;
@@ -463,22 +464,29 @@ export function createFolderAndNotebookActions(
       template: PaperTemplate;
       pageSize: PageSize;
       lineSpacing?: number;
+      initialPages?: Page[];
     }) => {
       const dim = PAGE_DIMENSIONS[pageSize];
       const now = Date.now();
       const resolvedLineSpacing = clampLineSpacing(
         lineSpacing ?? getSpacingForTemplate(template, 'medium')
       );
-      const firstPage: Page = {
-        id: `page-${crypto.randomUUID()}`,
-        width: dim.width,
-        height: dim.height,
-        template,
-        lineSpacing: resolvedLineSpacing,
-        strokes: [],
-        textBlocks: [],
-        imageBlocks: [],
-      };
+      const pages: Page[] =
+        initialPages && initialPages.length > 0
+          ? initialPages
+          : [
+              {
+                id: `page-${crypto.randomUUID()}`,
+                width: dim.width,
+                height: dim.height,
+                template,
+                lineSpacing: resolvedLineSpacing,
+                strokes: [],
+                textBlocks: [],
+                imageBlocks: [],
+              },
+            ];
+      const firstPage = pages[0];
       const nb: Notebook = {
         id: `nb-${crypto.randomUUID()}`,
         title: title.trim() || translate(get().language, 'newNb.untitled'),
@@ -491,7 +499,7 @@ export function createFolderAndNotebookActions(
         starred: false,
         createdAt: now,
         updatedAt: now,
-        pages: [firstPage],
+        pages,
       };
       set((s) => ({
         notebooks: [nb, ...s.notebooks],

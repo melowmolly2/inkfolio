@@ -1,5 +1,6 @@
 import { getAsset, saveAsset } from '../storage/db';
-import type { ImageBlock, Page, PdfClipRegion } from '../types/note';
+import type { ImageBlock, ImageCropRect, Page, PdfClipRegion } from '../types/note';
+import { normalizeImageCrop } from './imageCrop';
 
 export interface RotatedPdfClipEmbedParams {
   boundingBox: { left: number; bottom: number; right: number; top: number };
@@ -623,12 +624,37 @@ export function drawImageBlockOnContext(
     if (darkMode && ib.smartDarkInvert) {
       ctx.filter = DARK_INVERT_FILTER;
     }
+    const crop = normalizeImageCrop(ib.crop);
+    const srcW =
+      'naturalWidth' in drawable && Number(drawable.naturalWidth) > 0
+        ? Number(drawable.naturalWidth)
+        : 'width' in drawable && Number(drawable.width) > 0
+          ? Number(drawable.width)
+          : 0;
+    const srcH =
+      'naturalHeight' in drawable && Number(drawable.naturalHeight) > 0
+        ? Number(drawable.naturalHeight)
+        : 'height' in drawable && Number(drawable.height) > 0
+          ? Number(drawable.height)
+          : 0;
+    const useCrop = Boolean(crop && srcW > 0 && srcH > 0);
+    const sx = useCrop ? crop!.x * srcW : 0;
+    const sy = useCrop ? crop!.y * srcH : 0;
+    const sw = useCrop ? crop!.width * srcW : srcW;
+    const sh = useCrop ? crop!.height * srcH : srcH;
+
     if (ib.rotation) {
       const cx = ib.x + ib.width / 2;
       const cy = ib.y + ib.height / 2;
       ctx.translate(cx, cy);
       ctx.rotate((ib.rotation * Math.PI) / 180);
-      ctx.drawImage(drawable, -ib.width / 2, -ib.height / 2, ib.width, ib.height);
+      if (useCrop) {
+        ctx.drawImage(drawable, sx, sy, sw, sh, -ib.width / 2, -ib.height / 2, ib.width, ib.height);
+      } else {
+        ctx.drawImage(drawable, -ib.width / 2, -ib.height / 2, ib.width, ib.height);
+      }
+    } else if (useCrop) {
+      ctx.drawImage(drawable, sx, sy, sw, sh, ib.x, ib.y, ib.width, ib.height);
     } else {
       ctx.drawImage(drawable, ib.x, ib.y, ib.width, ib.height);
     }
@@ -643,7 +669,8 @@ export async function renderDrawableToPngBlob(
   drawable: CanvasImageSource,
   width: number,
   height: number,
-  applyDarkInvert = false
+  applyDarkInvert = false,
+  crop?: ImageCropRect
 ): Promise<Blob | null> {
   if (typeof document === 'undefined') return null;
   const canvas = document.createElement('canvas');
@@ -655,7 +682,34 @@ export async function renderDrawableToPngBlob(
     if (applyDarkInvert) {
       ctx.filter = DARK_INVERT_FILTER;
     }
-    ctx.drawImage(drawable, 0, 0, canvas.width, canvas.height);
+    const normCrop = normalizeImageCrop(crop);
+    const srcW =
+      'naturalWidth' in drawable && Number(drawable.naturalWidth) > 0
+        ? Number(drawable.naturalWidth)
+        : 'width' in drawable && Number(drawable.width) > 0
+          ? Number(drawable.width)
+          : 0;
+    const srcH =
+      'naturalHeight' in drawable && Number(drawable.naturalHeight) > 0
+        ? Number(drawable.naturalHeight)
+        : 'height' in drawable && Number(drawable.height) > 0
+          ? Number(drawable.height)
+          : 0;
+    if (normCrop && srcW > 0 && srcH > 0) {
+      ctx.drawImage(
+        drawable,
+        normCrop.x * srcW,
+        normCrop.y * srcH,
+        normCrop.width * srcW,
+        normCrop.height * srcH,
+        0,
+        0,
+        canvas.width,
+        canvas.height
+      );
+    } else {
+      ctx.drawImage(drawable, 0, 0, canvas.width, canvas.height);
+    }
     return await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
   } finally {
     releaseCanvasBackingStore(canvas);

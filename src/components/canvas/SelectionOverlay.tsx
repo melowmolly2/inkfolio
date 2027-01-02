@@ -1,4 +1,5 @@
-import { Copy, MagicWand, Plus, TextT, Trash } from '@phosphor-icons/react';
+import { useState } from 'react';
+import { Check, Copy, MagicWand, Plus, Stamp, TextT, Trash, X } from '@phosphor-icons/react';
 import { getInkSwatches } from '../../engine/smartColor';
 import { useT, type TranslationKey } from '../../i18n';
 import type { SelectionState } from '../../types/note';
@@ -16,6 +17,7 @@ interface SelectionOverlayProps {
   openOcrModal: () => void;
   onQuickConvertToText?: () => void;
   quickConvertBusy?: boolean;
+  onSaveAsStamp?: (name?: string) => void;
   copySelection: () => void;
   duplicateSelection: () => void;
   deleteSelection: () => void;
@@ -34,11 +36,21 @@ export function SelectionOverlay({
   openOcrModal,
   onQuickConvertToText,
   quickConvertBusy = false,
+  onSaveAsStamp,
   copySelection,
   duplicateSelection,
   deleteSelection,
 }: SelectionOverlayProps) {
   const { t } = useT();
+  const [stampNaming, setStampNaming] = useState(false);
+  const [stampName, setStampName] = useState('');
+
+  const handleConfirmStamp = () => {
+    if (!onSaveAsStamp) return;
+    onSaveAsStamp(stampName.trim() || undefined);
+    setStampName('');
+    setStampNaming(false);
+  };
 
   const boxLeft = selection.bbox.minX * zoom;
   const boxTop = selection.bbox.minY * zoom;
@@ -133,6 +145,61 @@ export function SelectionOverlay({
                 <TextT size={12} />
                 {quickConvertBusy ? '…' : t('ocr.quickConvertBtn')}
               </button>
+            )}
+            {onSaveAsStamp && !stampNaming && (
+              <button
+                type="button"
+                data-testid="lasso-save-stamp-btn"
+                onClick={() => {
+                  setStampName('');
+                  setStampNaming(true);
+                }}
+                title={t('lasso.saveAsStamp')}
+                aria-label={t('lasso.saveAsStamp')}
+                className="rounded p-1 text-amber-600 hover:bg-amber-50 dark:text-amber-400 dark:hover:bg-amber-950/60"
+              >
+                <Stamp size={13} />
+              </button>
+            )}
+            {onSaveAsStamp && stampNaming && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleConfirmStamp();
+                }}
+                className="flex items-center gap-1"
+              >
+                <input
+                  type="text"
+                  data-testid="lasso-stamp-name-input"
+                  value={stampName}
+                  onChange={(e) => setStampName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      e.stopPropagation();
+                      setStampNaming(false);
+                    }
+                  }}
+                  placeholder={t('stamp.namePlaceholder')}
+                  autoFocus
+                  className="w-36 rounded-md border border-zinc-300 bg-white px-1.5 py-0.5 text-[11px] text-zinc-800 outline-none focus:border-blue-500 dark:border-zinc-600 dark:bg-zinc-800 dark:text-zinc-100"
+                />
+                <button
+                  type="submit"
+                  data-testid="lasso-stamp-confirm-btn"
+                  title={t('lasso.saveAsStamp')}
+                  className="rounded bg-blue-600 p-1 text-white hover:bg-blue-700"
+                >
+                  <Check size={12} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStampNaming(false)}
+                  className="rounded p-1 text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                >
+                  <X size={12} />
+                </button>
+              </form>
             )}
           </>
         )}

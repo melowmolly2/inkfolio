@@ -1,4 +1,5 @@
 import { useEffect, type RefObject } from 'react';
+import { loadCustomPaperTemplateBitmap } from '../../engine/customPaperTemplate';
 import { renderPaperBackground } from '../../engine/paperRenderer';
 import type { ThemeId } from '../../engine/themes';
 import type { PaperTemplate } from '../../types/note';
@@ -19,6 +20,7 @@ export interface UsePdfBackgroundLayerParams {
   pageHeight: number;
   template: PaperTemplate;
   lineSpacing: number;
+  customTemplateAssetId?: string;
   pdfAssetId?: string;
   pdfPageIndex?: number;
   themeId: ThemeId;
@@ -41,6 +43,7 @@ export function usePdfBackgroundLayer({
   pageHeight,
   template,
   lineSpacing,
+  customTemplateAssetId,
   pdfAssetId,
   pdfPageIndex,
   themeId,
@@ -85,7 +88,26 @@ export function usePdfBackgroundLayer({
 
     let cancelled = false;
     const abortController = new AbortController();
-    if (pdfAssetId && pdfPageIndex) {
+    if (!pdfAssetId && customTemplateAssetId) {
+      void loadCustomPaperTemplateBitmap(customTemplateAssetId).then((loaded) => {
+        if (!loaded) return;
+        try {
+          if (cancelled) return;
+          ctx.save();
+          ctx.scale(scale, scale);
+          if (effectiveTile.tiled) {
+            ctx.translate(-effectiveTile.x, -effectiveTile.y);
+          }
+          if (darkMode) {
+            ctx.filter = 'invert(0.88) hue-rotate(180deg)';
+          }
+          ctx.drawImage(loaded.img, 0, 0, pageWidth, pageHeight);
+          ctx.restore();
+        } finally {
+          loaded.revoke();
+        }
+      });
+    } else if (pdfAssetId && pdfPageIndex) {
       const pdfCanvas = document.createElement('canvas');
       if (effectiveTile.tiled) {
         pdfCanvas.width = canvas.width;
@@ -150,6 +172,7 @@ export function usePdfBackgroundLayer({
     pageHeight,
     template,
     lineSpacing,
+    customTemplateAssetId,
     pdfAssetId,
     pdfPageIndex,
     themeId,

@@ -6,6 +6,8 @@ import type {
   ActiveTool,
   AudioRecording,
   BBox,
+  CustomPaperTemplate,
+  CustomStamp,
   EraserMode,
   Folder,
   ImageBlock,
@@ -44,6 +46,16 @@ export interface ToastItem {
   action?: ToastAction;
 }
 
+export interface ZoomBoxState {
+  visible: boolean;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  marginX: number;
+  autoAdvance: boolean;
+}
+
 export interface AppState {
   initialized: boolean;
   folders: Folder[];
@@ -62,7 +74,10 @@ export interface AppState {
   shapeFilled: boolean;
   toolConfigs: Record<PenTool, ToolConfig>;
   penPresets: PenPreset[];
+  customStamps: CustomStamp[];
+  customPaperTemplates: CustomPaperTemplate[];
   ruler: RulerState;
+  zoomBox: ZoomBoxState;
   eraserMode: EraserMode;
   eraserSize: number;
   palmRejection: boolean;
@@ -83,7 +98,16 @@ export interface AppState {
   stylusDetected: boolean;
   tapeColor: string;
   audioPlaybackTime: number | null;
-  audioSeekRequest: { pageId: string; timestamp: number; seq: number } | null;
+  audioPlaybackRecordingId: string | null;
+  audioReplayInkEnabled: boolean;
+  activeAudioRecording: { id: string; pageId: string; startedAt: number } | null;
+  audioSeekRequest: {
+    pageId: string;
+    timestamp: number;
+    recordingId?: string;
+    offsetMs?: number;
+    seq: number;
+  } | null;
 
   sidebarOpen: boolean;
   searchOpen: boolean;
@@ -124,8 +148,15 @@ export interface AppState {
   applyPenPreset: (id: string) => void;
   saveCurrentAsPreset: (name?: string) => void;
   deletePenPreset: (id: string) => void;
+  saveSelectionAsCustomStamp: (name?: string) => CustomStamp | null;
+  deleteCustomStamp: (id: string) => void;
+  addCustomPaperTemplate: (template: CustomPaperTemplate) => void;
+  deleteCustomPaperTemplate: (id: string) => void;
+  applyCustomPaperTemplate: (pageId: string, templateId: string) => void;
   toggleRuler: (anchor?: { pageId?: string; x: number; y: number }) => void;
   updateRuler: (patch: Partial<RulerState>) => void;
+  toggleZoomBox: (anchor?: { pageId?: string; x: number; y: number }) => void;
+  updateZoomBox: (patch: Partial<ZoomBoxState>) => void;
   setEraserMode: (mode: EraserMode) => void;
   setEraserSize: (size: number) => void;
   togglePalmRejection: () => void;
@@ -151,7 +182,17 @@ export interface AppState {
   setAllTapesRevealed: (pageId: string, revealed: boolean) => void;
   deleteTapeBlock: (pageId: string, tapeId: string) => void;
   setAudioPlaybackTime: (ts: number | null) => void;
-  requestAudioSeek: (pageId: string, timestamp: number) => void;
+  setAudioPlaybackRecordingId: (recId: string | null) => void;
+  setAudioReplayInkEnabled: (enabled: boolean) => void;
+  setActiveAudioRecording: (
+    rec: { id: string; pageId: string; startedAt: number } | null
+  ) => void;
+  requestAudioSeek: (
+    pageId: string,
+    timestamp: number,
+    recordingId?: string,
+    offsetMs?: number
+  ) => void;
   markStylusDetected: () => void;
 
   setSidebarOpen: (open: boolean) => void;
@@ -213,6 +254,7 @@ export interface AppState {
     template: PaperTemplate;
     pageSize: PageSize;
     lineSpacing?: number;
+    initialPages?: Page[];
   }) => void;
   renameNotebook: (notebookId: string, title: string) => void;
   toggleStarNotebook: (notebookId: string) => void;
@@ -252,6 +294,7 @@ export interface AppState {
   addStroke: (pageId: string, stroke: Stroke) => void;
   addStrokes: (pageId: string, strokes: Stroke[]) => void;
   insertStamp: (pageId: string, kind: StampKind, cx?: number, cy?: number) => void;
+  insertCustomStamp: (pageId: string, stampId: string, cx?: number, cy?: number) => void;
   eraseStrokesByIds: (pageId: string, strokeIds: string[], recordHistory?: boolean) => void;
   eraseStrokesAtPoint: (
     pageId: string,
