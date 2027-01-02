@@ -1,5 +1,9 @@
 import { buildPageSvgString } from '../engine/svgSerializer';
 import { getFolderPathLabel, getFolderPathSegments } from '../engine/folders';
+import {
+  mergeObsidianMarkdownIntoNotebook,
+  parseObsidianMarkdownToPages,
+} from '../engine/obsidianMdSync';
 import { saveExportedBlob, type SaveFileResult } from '../engine/saveFile';
 import { LANGUAGE_STORAGE_KEY } from '../i18n/translations';
 import type { AssetRecord, Folder, Notebook } from '../types/note';
@@ -514,6 +518,7 @@ export function notebookToObsidianMarkdown(
       : '[]';
   const lines: string[] = [
     '---',
+    `inkfolio_id: "${escapeYamlDoubleQuoted(notebook.id)}"`,
     `title: "${escapeYamlDoubleQuoted(notebook.title)}"`,
     ...(folderPath ? [`folder: "${escapeYamlDoubleQuoted(folderPath)}"`] : []),
     `tags: ${tagsYaml}`,
@@ -926,10 +931,87 @@ export async function importNotebooksFromFolder(
   };
 
   await scanDir(dirHandle, 0);
+
+  // Two-way Obsidian sync: check .md files edited externally in Obsidian after InkFolio's last write
+  const mdUpdated = await pullObsidianMarkdownChangesFromFolder(dirHandle, seenMap, deadIds);
+  for (const nb of mdUpdated) {
+    seenMap.set(nb.id, nb);
+    baselines[nb.id] = computeNotebookContentHash(nb);
+    baselinesDirty = true;
+    const existingIdx = imported.findIndex((item) => item.id === nb.id);
+    if (existingIdx >= 0) {
+      imported[existingIdx] = nb;
+    } else {
+      imported.push(nb);
+    }
+  }
+
   if (baselinesDirty) {
     saveLocalSyncBaselines(baselines);
   }
   return imported;
+}
+
+/**
+ * Scans a connected local/Obsidian folder for `.md` files whose `lastModified` is newer than
+ * the matching InkFolio notebook, merging Markdown edits back while preserving handwritten ink.
+ */
+export async function pullObsidianMarkdownChangesFromFolder(
+  dirHandle: FileSystemDirectoryHandle,
+  existingMap: ReadonlyMap<string, Notebook>,
+  tombstones?: Readonly<Record<string, number>>
+): Promise<Notebook[]> {
+  const updated: Notebook[] = [];
+  const deadIds = tombstones ?? loadLocalTombstones();
+  const byBaseName = new Map<string, Notebook>();
+  for (const nb of existingMap.values()) {
+    byBaseName.set(`${notebookBaseName(nb).toLowerCase()}.md`, nb);
+  }
+
+  const scanMdDir = async (currentDir: FileSystemDirectoryHandle, depth: number) => {
+    if (depth > 8) return;
+    const entries = (currentDir as unknown as {
+      values: () => AsyncIterable<FileSystemHandle>;
+    }).values();
+    for await (const entry of entries) {
+      if (entry.kind === 'directory') {
+        if (entry.name === 'attachments' || entry.name === 'assets' || entry.name.startsWith('.')) {
+          continue;
+        }
+        await scanMdDir(entry as FileSystemDirectoryHandle, depth + 1);
+        continue;
+      }
+      if (entry.kind !== 'file' || !entry.name.toLowerCase().endsWith('.md')) continue;
+      try {
+        const fileHandle = entry as FileSystemFileHandle;
+        const file = await fileHandle.getFile();
+        const candidateByName = byBaseName.get(entry.name.toLowerCase());
+        // Skip reading if matched by filename and mtime is not newer than notebook.updatedAt
+        if (candidateByName && file.lastModified <= candidateByName.updatedAt + 1500) {
+          continue;
+        }
+        const mdText = await file.text();
+        const parsed = parseObsidianMarkdownToPages(mdText);
+        const targetNb =
+          (parsed.inkfolioId ? existingMap.get(parsed.inkfolioId) : undefined) ?? candidateByName;
+        if (!targetNb) continue;
+        const deadAt = deadIds[targetNb.id];
+        if (typeof deadAt === 'number' && file.lastModified <= deadAt) continue;
+        if (file.lastModified <= targetNb.updatedAt + 1500) continue;
+
+        const merged = mergeObsidianMarkdownIntoNotebook(targetNb, mdText, file.lastModified);
+        if (merged.changed) {
+          await saveNotebook(merged.notebook);
+          updated.push(merged.notebook);
+        }
+      } catch {
+        // Ignore unreadable .md files
+      }
+    }
+  };
+
+  await scanMdDir(dirHandle, 0);
+  return updated;
 }
 
 export async function exportNotebookBackupJSON(notebook: Notebook): Promise<SaveFileResult> {

@@ -203,6 +203,17 @@ export function renderMarkdownWithMath(
   // 2b. Obsidian-style ==highlight== syntax
   working = working.replace(/==([^\n=]+?)==/g, '<mark class="inkfolio-mark">$1</mark>');
 
+  // 2b2. Obsidian-style [[Notebook#Page|Alias]] wikilinks (skipping ![[embeds]])
+  working = working.replace(
+    /(?<!!)\[\[([^[\]\n|]+?)(?:\|([^[\]\n]+?))?\]\]/g,
+    (_m, rawTarget: string, rawAlias?: string) => {
+      const target = rawTarget.trim();
+      if (!target) return _m;
+      const display = (rawAlias?.trim() || target).trim();
+      return `<a href="#wikilink" class="inkfolio-wikilink" data-wikilink="${escapeHtml(target)}">${escapeHtml(display)}</a>`;
+    }
+  );
+
   // Restore code spans/blocks before Marked parses Markdown
   for (let i = codeTokens.length - 1; i >= 0; i--) {
     const item = codeTokens[i];
@@ -252,7 +263,7 @@ export function renderMarkdownWithMath(
     const sanitized = DOMPurify.sanitize(html, {
       USE_PROFILES: { html: true, mathMl: true, svg: true },
       ADD_TAGS: ['semantics', 'annotation'],
-      ADD_ATTR: ['encoding', 'aria-hidden', 'xmlns'],
+      ADD_ATTR: ['encoding', 'aria-hidden', 'xmlns', 'data-wikilink'],
       FORBID_TAGS: FORBIDDEN_MARKDOWN_TAGS,
     });
     return hardenAnchorRels(sanitized);

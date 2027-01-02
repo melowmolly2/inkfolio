@@ -13,7 +13,18 @@ import {
   type SlashCommandItem,
   type SlashTriggerMatch,
 } from '../engine/slashCommands';
+import {
+  buildWikilinkSuggestions,
+  detectWikilinkTrigger,
+  type WikilinkSuggestion,
+  type WikilinkTriggerMatch,
+} from '../engine/wikilinks';
+import {
+  computeVirtualKeyboardInset,
+  scrollElementAboveVirtualKeyboard,
+} from '../engine/touchUx';
 import { useT } from '../i18n';
+import { useAppStore } from '../store/useAppStore';
 import type { MermaidOptions } from '../types/note';
 
 const externalSyncAnnotation = Annotation.define<boolean>();
@@ -67,6 +78,14 @@ interface SlashMenuState {
   left: number;
 }
 
+interface WikilinkMenuState {
+  match: WikilinkTriggerMatch;
+  items: WikilinkSuggestion[];
+  selectedIndex: number;
+  top: number;
+  left: number;
+}
+
 export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorHandle, Props>(
   function LiveMarkdownEditor(
     {
@@ -98,6 +117,8 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorHandle, Props>(
 
     const [slashMenu, setSlashMenu] = useState<SlashMenuState | null>(null);
     const slashMenuRef = useRef<SlashMenuState | null>(null);
+    const [wikilinkMenu, setWikilinkMenu] = useState<WikilinkMenuState | null>(null);
+    const wikilinkMenuRef = useRef<WikilinkMenuState | null>(null);
 
     useEffect(() => {
       onChangeRef.current = onChange;
@@ -105,6 +126,7 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorHandle, Props>(
       onEscapeRef.current = onEscape;
       onBlurRef.current = onBlur;
       slashMenuRef.current = slashMenu;
+      wikilinkMenuRef.current = wikilinkMenu;
     });
 
     const applySlashCommand = useCallback((item: SlashCommandItem) => {
@@ -120,9 +142,26 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorHandle, Props>(
       view.focus();
     }, []);
 
+    const applyWikilinkSuggestion = useCallback((item: WikilinkSuggestion) => {
+      const view = viewRef.current;
+      const menu = wikilinkMenuRef.current;
+      if (!view || !menu) return;
+      // Consume auto-closed `]]` right after cursor if present
+      const afterTwo = view.state.sliceDoc(menu.match.to, menu.match.to + 2);
+      const replaceTo = afterTwo === ']]' ? menu.match.to + 2 : menu.match.to;
+      view.dispatch({
+        changes: { from: menu.match.from, to: replaceTo, insert: item.insertText },
+        selection: { anchor: menu.match.from + item.insertText.length },
+      });
+      setWikilinkMenu(null);
+      view.focus();
+    }, []);
+
     const applySlashCommandRef = useRef(applySlashCommand);
+    const applyWikilinkSuggestionRef = useRef(applyWikilinkSuggestion);
     useEffect(() => {
       applySlashCommandRef.current = applySlashCommand;
+      applyWikilinkSuggestionRef.current = applyWikilinkSuggestion;
     });
 
     useImperativeHandle(
@@ -190,13 +229,44 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorHandle, Props>(
       const host = hostRef.current;
       if (!host) return;
 
-      const updateSlashMenu = (view: EditorView) => {
+      const updateMenus = (view: EditorView) => {
         const sel = view.state.selection.main;
         if (!sel.empty) {
           setSlashMenu(null);
+          setWikilinkMenu(null);
           return;
         }
         const line = view.state.doc.lineAt(sel.head);
+
+        // Check [[Wikilink]] trigger first
+        const wikiMatch = detectWikilinkTrigger(line.text, line.from, sel.head);
+        if (wikiMatch) {
+          const st = useAppStore.getState();
+          const pageWord = st.language === 'vi' ? 'Trang' : 'Page';
+          const items = buildWikilinkSuggestions(
+            wikiMatch,
+            st.notebooks,
+            st.activeNotebookId,
+            pageWord
+          );
+          if (items.length > 0) {
+            const coords = view.coordsAtPos(sel.head);
+            const hostRect = host.getBoundingClientRect();
+            const top = coords ? coords.bottom - hostRect.top + 4 : 28;
+            const left = coords ? Math.max(0, Math.min(coords.left - hostRect.left, 180)) : 0;
+            setSlashMenu(null);
+            setWikilinkMenu((prev) => ({
+              match: wikiMatch,
+              items,
+              selectedIndex: prev ? Math.min(prev.selectedIndex, items.length - 1) : 0,
+              top,
+              left,
+            }));
+            return;
+          }
+        }
+        setWikilinkMenu(null);
+
         const match = detectSlashTrigger(line.text, line.from, sel.head);
         if (!match) {
           setSlashMenu(null);
@@ -233,6 +303,15 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorHandle, Props>(
               {
                 key: 'ArrowDown',
                 run: () => {
+                  const wMenu = wikilinkMenuRef.current;
+                  if (wMenu && wMenu.items.length > 0) {
+                    setWikilinkMenu((prev) =>
+                      prev
+                        ? { ...prev, selectedIndex: (prev.selectedIndex + 1) % prev.items.length }
+                        : null
+                    );
+                    return true;
+                  }
                   const menu = slashMenuRef.current;
                   if (!menu || menu.items.length === 0) return false;
                   setSlashMenu((prev) =>
@@ -246,6 +325,19 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorHandle, Props>(
               {
                 key: 'ArrowUp',
                 run: () => {
+                  const wMenu = wikilinkMenuRef.current;
+                  if (wMenu && wMenu.items.length > 0) {
+                    setWikilinkMenu((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            selectedIndex:
+                              (prev.selectedIndex - 1 + prev.items.length) % prev.items.length,
+                          }
+                        : null
+                    );
+                    return true;
+                  }
                   const menu = slashMenuRef.current;
                   if (!menu || menu.items.length === 0) return false;
                   setSlashMenu((prev) =>
@@ -263,6 +355,11 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorHandle, Props>(
               {
                 key: 'Enter',
                 run: () => {
+                  const wMenu = wikilinkMenuRef.current;
+                  if (wMenu && wMenu.items.length > 0) {
+                    applyWikilinkSuggestionRef.current(wMenu.items[wMenu.selectedIndex]);
+                    return true;
+                  }
                   const menu = slashMenuRef.current;
                   if (!menu || menu.items.length === 0) return false;
                   applySlashCommandRef.current(menu.items[menu.selectedIndex]);
@@ -272,6 +369,11 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorHandle, Props>(
               {
                 key: 'Tab',
                 run: () => {
+                  const wMenu = wikilinkMenuRef.current;
+                  if (wMenu && wMenu.items.length > 0) {
+                    applyWikilinkSuggestionRef.current(wMenu.items[wMenu.selectedIndex]);
+                    return true;
+                  }
                   const menu = slashMenuRef.current;
                   if (!menu || menu.items.length === 0) return false;
                   applySlashCommandRef.current(menu.items[menu.selectedIndex]);
@@ -281,6 +383,10 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorHandle, Props>(
               {
                 key: 'Escape',
                 run: () => {
+                  if (wikilinkMenuRef.current) {
+                    setWikilinkMenu(null);
+                    return true;
+                  }
                   if (slashMenuRef.current) {
                     setSlashMenu(null);
                     return true;
@@ -359,7 +465,16 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorHandle, Props>(
               }
             }
             if (update.docChanged || update.selectionSet) {
-              updateSlashMenu(update.view);
+              updateMenus(update.view);
+              const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+              if (
+                vv &&
+                update.view.hasFocus &&
+                computeVirtualKeyboardInset(window.innerHeight, vv.height, vv.offsetTop) > 0
+              ) {
+                const coords = update.view.coordsAtPos(update.state.selection.main.head);
+                scrollElementAboveVirtualKeyboard(host, coords);
+              }
             }
           }),
           EditorView.inputHandler.of((v, from, to, text) => {
@@ -383,9 +498,22 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorHandle, Props>(
             return true;
           }),
           EditorView.domEventHandlers({
+            focus: () => {
+              // Ensure editor caret scrolls above mobile/tablet virtual keyboard after keyboard opens
+              window.setTimeout(() => {
+                const v = viewRef.current;
+                if (!v || !v.hasFocus) return;
+                const coords = v.coordsAtPos(v.state.selection.main.head);
+                scrollElementAboveVirtualKeyboard(host, coords);
+              }, 240);
+              return false;
+            },
             blur: (e) => {
-              // Defer closing slash menu slightly so clicks on menu items register first
-              window.setTimeout(() => setSlashMenu(null), 120);
+              // Defer closing menus slightly so clicks on menu items register first
+              window.setTimeout(() => {
+                setSlashMenu(null);
+                setWikilinkMenu(null);
+              }, 120);
               onBlurRef.current?.(e);
               return false;
             },
@@ -401,7 +529,16 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorHandle, Props>(
         view.dispatch({ selection: { anchor: len } });
       }
 
+      const onVisualViewportResize = () => {
+        if (!view.hasFocus) return;
+        const coords = view.coordsAtPos(view.state.selection.main.head);
+        scrollElementAboveVirtualKeyboard(host, coords);
+      };
+      const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+      vv?.addEventListener('resize', onVisualViewportResize);
+
       return () => {
+        vv?.removeEventListener('resize', onVisualViewportResize);
         view.destroy();
         viewRef.current = null;
       };
@@ -460,6 +597,46 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorHandle, Props>(
           }}
           className={`inkfolio-live-md inkfolio-scroll w-full overflow-y-auto ${isFlexFill ? 'min-h-0' : ''} ${fontClass} ${className}`}
         />
+        {wikilinkMenu && wikilinkMenu.items.length > 0 && (
+          <div
+            data-testid="wikilink-menu"
+            role="listbox"
+            style={{ top: `${wikilinkMenu.top}px`, left: `${wikilinkMenu.left}px` }}
+            onMouseDown={(e) => e.preventDefault()}
+            className="absolute z-50 w-64 max-h-56 overflow-y-auto rounded-xl border border-indigo-200 bg-white p-1 shadow-xl dark:border-indigo-800 dark:bg-zinc-900 inkfolio-scroll"
+          >
+            <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-indigo-500 dark:text-indigo-400">
+              {wikilinkMenu.match.hasHash
+                ? t('wikilink.suggestPages')
+                : t('wikilink.suggestNotebooks')}
+            </div>
+            {wikilinkMenu.items.map((item, idx) => (
+              <button
+                key={item.id}
+                type="button"
+                role="option"
+                aria-selected={idx === wikilinkMenu.selectedIndex}
+                onMouseEnter={() =>
+                  setWikilinkMenu((prev) => (prev ? { ...prev, selectedIndex: idx } : null))
+                }
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  applyWikilinkSuggestion(item);
+                }}
+                className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors ${
+                  idx === wikilinkMenu.selectedIndex
+                    ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/70 dark:text-indigo-300'
+                    : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800'
+                }`}
+              >
+                <span className="truncate font-medium">{item.label}</span>
+                {item.sublabel && (
+                  <span className="shrink-0 text-[10px] opacity-65">{item.sublabel}</span>
+                )}
+              </button>
+            ))}
+          </div>
+        )}
         {slashMenu && slashMenu.items.length > 0 && (
           <div
             data-testid="slash-command-menu"

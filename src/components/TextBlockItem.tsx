@@ -11,6 +11,7 @@ import {
   Trash,
 } from '@phosphor-icons/react';
 import { renderMarkdownWithMath } from '../engine/markdownMath';
+import { parseWikilinkInner, resolveWikilinkTarget } from '../engine/wikilinks';
 import {
   hasMermaidCodeBlock,
   renderMermaidBlocksInContainer,
@@ -964,6 +965,32 @@ export function TextBlockItem({
       ) : (
         <div
           ref={previewRef}
+          onClick={(e) => {
+            const targetEl = (e.target as HTMLElement | null)?.closest?.(
+              'a.inkfolio-wikilink'
+            ) as HTMLElement | null;
+            if (!targetEl) return;
+            e.preventDefault();
+            e.stopPropagation();
+            const rawTarget = targetEl.getAttribute('data-wikilink') ?? '';
+            const parsed = parseWikilinkInner(rawTarget);
+            if (!parsed) return;
+            const st = useAppStore.getState();
+            const resolved = resolveWikilinkTarget(parsed, st.notebooks, st.activeNotebookId);
+            if (!resolved) {
+              st.showToast(t('wikilink.notFound', { target: rawTarget }));
+              return;
+            }
+            if (resolved.notebook.id !== st.activeNotebookId) {
+              st.selectNotebook(resolved.notebook.id);
+            }
+            st.setActivePage(resolved.page.id);
+            window.setTimeout(() => {
+              document
+                .getElementById(`page-${resolved.page.id}`)
+                ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }, 60);
+          }}
           style={{ fontSize: `${block.fontSize * zoom}px` }}
           className={`markdown-body p-2.5 cursor-text ${
             block.fontFamily === 'mono'

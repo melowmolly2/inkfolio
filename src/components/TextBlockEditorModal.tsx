@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   CheckSquare,
@@ -26,10 +26,11 @@ import { adaptInkColor } from '../engine/smartColor';
 import { useT } from '../i18n';
 import { useAppStore } from '../store/useAppStore';
 import type { TextBlock } from '../types/note';
-import {
-  LiveMarkdownEditor,
-  type LiveMarkdownEditorHandle,
-} from './LiveMarkdownEditor';
+import type { LiveMarkdownEditorHandle } from './LiveMarkdownEditor';
+
+const LiveMarkdownEditor = lazy(() =>
+  import('./LiveMarkdownEditor').then((m) => ({ default: m.LiveMarkdownEditor }))
+);
 import {
   BG_OPTIONS,
   FONT_SIZE_PRESETS,
@@ -509,22 +510,24 @@ export function TextBlockEditorModal({ pageId, block, darkMode, onClose }: Props
                 }}
                 className="flex min-h-0 flex-1 flex-col p-4"
               >
-                <LiveMarkdownEditor
-                  ref={editorRef}
-                  value={content}
-                  onChange={setContent}
-                  darkMode={darkMode}
-                  fontSizePx={fontSize}
-                  fontFamily={fontFamily}
-                  placeholder={t('text.placeholder')}
-                  livePreview={livePreview}
-                  mermaidOptions={block.mermaidOptions}
-                  autoFocus={true}
-                  minHeightPx={260}
-                  className="flex-1"
-                  onCommit={handleSave}
-                  onEscape={handleClose}
-                />
+                <Suspense fallback={<div className="flex-1" />}>
+                  <LiveMarkdownEditor
+                    ref={editorRef}
+                    value={content}
+                    onChange={setContent}
+                    darkMode={darkMode}
+                    fontSizePx={fontSize}
+                    fontFamily={fontFamily}
+                    placeholder={t('text.placeholder')}
+                    livePreview={livePreview}
+                    mermaidOptions={block.mermaidOptions}
+                    autoFocus={true}
+                    minHeightPx={260}
+                    className="flex-1"
+                    onCommit={handleSave}
+                    onEscape={handleClose}
+                  />
+                </Suspense>
               </div>
             </div>
           )}
