@@ -243,15 +243,16 @@ export function TopBar({
       if (recordTimerRef.current !== null) window.clearInterval(recordTimerRef.current);
       if (mediaRecorderRef.current) {
         const rec = mediaRecorderRef.current;
-        rec.onstop = null;
         if (rec.state !== 'inactive') {
+          // Keep rec.onstop intact so entering Zen/Focus mode saves the active recording cleanly
           try {
             rec.stop();
           } catch {
-            // Ignore stop race on unmount
+            rec.stream.getTracks().forEach((tr) => tr.stop());
           }
+        } else {
+          rec.stream.getTracks().forEach((tr) => tr.stop());
         }
-        rec.stream.getTracks().forEach((tr) => tr.stop());
         mediaRecorderRef.current = null;
       }
       if (audioElRef.current) {
@@ -530,7 +531,7 @@ export function TopBar({
     <header
       data-tour="topbar"
       style={{ paddingTop: 'env(safe-area-inset-top)' }}
-      className="relative z-30 min-h-12 shrink-0 flex items-center justify-between gap-2 border-b border-zinc-200 bg-white/85 px-3 py-1 backdrop-blur-md dark:border-zinc-800 dark:bg-zinc-900/85"
+      className={`relative ${anyMenuOpen ? 'z-50' : 'z-30'} min-h-12 shrink-0 flex items-center justify-between gap-2 border-b border-zinc-200 bg-white/85 px-3 py-1 backdrop-blur-md dark:border-zinc-800 dark:bg-zinc-900/85`}
     >
       {/* Left: Sidebar toggle, title & tags */}
       <div className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden">
@@ -845,7 +846,10 @@ export function TopBar({
         )}
 
         {/* Audio Recording & Ink-Synced Playback */}
-        <div ref={audioMenuRef} className={`relative ${isRecording ? 'block' : 'hidden lg:block'}`}>
+        <div
+          ref={audioMenuRef}
+          className={`relative ${isRecording || activePageAudio.length > 0 ? 'block' : 'hidden lg:block'}`}
+        >
           <button
             type="button"
             disabled={!activePageId}

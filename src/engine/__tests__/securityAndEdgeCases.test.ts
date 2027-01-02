@@ -84,6 +84,22 @@ describe('Security & Malformed Inputs / Edge Cases', () => {
         USE_PROFILES: { html: true, mathMl: true, svg: true },
         ADD_TAGS: ['semantics', 'annotation'],
         ADD_ATTR: ['encoding', 'aria-hidden', 'xmlns'],
+        FORBID_TAGS: [
+          'style',
+          'script',
+          'iframe',
+          'object',
+          'embed',
+          'form',
+          'input',
+          'button',
+          'textarea',
+          'select',
+          'dialog',
+          'meta',
+          'link',
+          'base',
+        ],
       });
       expect(sanitized).not.toContain('<script');
       expect(sanitized).not.toContain('onerror');

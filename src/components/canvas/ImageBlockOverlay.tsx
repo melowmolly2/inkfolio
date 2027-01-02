@@ -68,6 +68,12 @@ export function ImageBlockOverlay({
     const ox = block.x;
     const oy = block.y;
     const safeZoom = Math.max(0.1, zoom);
+    const rotNorm = (((block.rotation ?? 0) % 360) + 360) % 360;
+    const isQuarterTurn = rotNorm === 90 || rotNorm === 270;
+    const visW = isQuarterTurn ? block.height : block.width;
+    const visH = isQuarterTurn ? block.width : block.height;
+    const rotOffsetX = isQuarterTurn ? (block.width - block.height) / 2 : 0;
+    const rotOffsetY = isQuarterTurn ? (block.height - block.width) / 2 : 0;
     const targetRect = targetEl.getBoundingClientRect();
     const grabOffsetX = Math.max(0, (sx - targetRect.left) / safeZoom);
     const grabOffsetY = Math.max(0, (sy - targetRect.top) / safeZoom);
@@ -91,18 +97,19 @@ export function ImageBlockOverlay({
         highlightedSurface,
         dropTarget?.element ?? null
       );
-      const rawX = Math.max(0, ox + dx);
-      const rawY = Math.max(0, oy + dy);
-      const snapped =
+      const rawX = Math.max(-rotOffsetX, ox + dx);
+      const rawY = Math.max(-rotOffsetY, oy + dy);
+      const snappedVis =
         !dropTarget && onSnapPosition
           ? onSnapPosition({
               id: block.id,
-              x: rawX,
-              y: rawY,
-              width: block.width,
-              height: block.height,
+              x: rawX + rotOffsetX,
+              y: rawY + rotOffsetY,
+              width: visW,
+              height: visH,
             })
-          : { x: rawX, y: rawY };
+          : { x: rawX + rotOffsetX, y: rawY + rotOffsetY };
+      const snapped = { x: snappedVis.x - rotOffsetX, y: snappedVis.y - rotOffsetY };
       if (dropTarget) onDragEnd?.();
       updateImageBlock(pageId, block.id, { x: snapped.x, y: snapped.y }, false);
     };
@@ -154,18 +161,19 @@ export function ImageBlockOverlay({
             grabOffsetY
           )
         : null;
-      const rawFinalX = Math.max(0, ox + (up.clientX - sx + scrollOffsetX) / safeZoom);
-      const rawFinalY = Math.max(0, oy + (up.clientY - sy + scrollOffsetY) / safeZoom);
-      const finalPos =
+      const rawFinalX = Math.max(-rotOffsetX, ox + (up.clientX - sx + scrollOffsetX) / safeZoom);
+      const rawFinalY = Math.max(-rotOffsetY, oy + (up.clientY - sy + scrollOffsetY) / safeZoom);
+      const finalVis =
         snapshotted && !dropTarget && onSnapPosition
           ? onSnapPosition({
               id: block.id,
-              x: rawFinalX,
-              y: rawFinalY,
-              width: block.width,
-              height: block.height,
+              x: rawFinalX + rotOffsetX,
+              y: rawFinalY + rotOffsetY,
+              width: visW,
+              height: visH,
             })
-          : { x: rawFinalX, y: rawFinalY };
+          : { x: rawFinalX + rotOffsetX, y: rawFinalY + rotOffsetY };
+      const finalPos = { x: finalVis.x - rotOffsetX, y: finalVis.y - rotOffsetY };
       cleanup();
       if (snapshotted) {
         if (dropTarget) {
@@ -173,8 +181,8 @@ export function ImageBlockOverlay({
             pageId,
             dropTarget.pageId,
             block.id,
-            dropTarget.x,
-            dropTarget.y,
+            dropTarget.x - rotOffsetX,
+            dropTarget.y - rotOffsetY,
             false
           );
           return;

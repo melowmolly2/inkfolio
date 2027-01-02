@@ -1,3 +1,4 @@
+import { useMemo, useState } from 'react';
 import { ArrowCounterClockwise, BookOpen, Trash, X } from '@phosphor-icons/react';
 import { useShallow } from 'zustand/react/shallow';
 import { useT } from '../i18n';
@@ -7,31 +8,40 @@ const TRASH_DAYS = 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export function TrashModal() {
+  const trashModalOpen = useAppStore((s) => s.trashModalOpen);
+  if (!trashModalOpen) return null;
+  return <TrashModalContent />;
+}
+
+function TrashModalContent() {
   const { t } = useT();
+  const [nowMs] = useState(() => Date.now());
   const {
-    trashModalOpen,
     setTrashModalOpen,
-    trashedNotebooks,
+    notebooks,
     restoreNotebook,
     deleteNotebook,
     emptyTrash,
   } = useAppStore(
     useShallow((s) => ({
-      trashModalOpen: s.trashModalOpen,
       setTrashModalOpen: s.setTrashModalOpen,
-      trashedNotebooks: s.notebooks
-        .filter((n) => typeof n.trashedAt === 'number')
-        .sort((a, b) => (b.trashedAt ?? 0) - (a.trashedAt ?? 0)),
+      notebooks: s.notebooks,
       restoreNotebook: s.restoreNotebook,
       deleteNotebook: s.deleteNotebook,
       emptyTrash: s.emptyTrash,
     }))
   );
 
-  if (!trashModalOpen) return null;
+  const trashedNotebooks = useMemo(
+    () =>
+      notebooks
+        .filter((n) => typeof n.trashedAt === 'number')
+        .sort((a, b) => (b.trashedAt ?? 0) - (a.trashedAt ?? 0)),
+    [notebooks]
+  );
 
   const daysRemaining = (trashedAt: number) => {
-    const elapsed = Date.now() - trashedAt;
+    const elapsed = nowMs - trashedAt;
     return Math.max(1, TRASH_DAYS - Math.floor(elapsed / DAY_MS));
   };
 
@@ -77,7 +87,7 @@ export function TrashModal() {
             </div>
           ) : (
             trashedNotebooks.map((nb) => {
-              const left = daysRemaining(nb.trashedAt ?? Date.now());
+              const left = daysRemaining(nb.trashedAt ?? nowMs);
               return (
                 <div
                   key={nb.id}

@@ -5,28 +5,61 @@
  * spawning an embedded WebView window. Falls back to standard browser APIs on web/mobile.
  */
 
-const ALLOWED_EXTERNAL_URL_RE = /^(https?:\/\/|mailto:)/i;
+const ALLOWED_PROTOCOLS = new Set(['http:', 'https:', 'mailto:']);
+
+function hasUnsafeExternalUrlChars(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f) return true;
+    if (value[i] === '"' || value[i] === '\\' || value[i] === '<' || value[i] === '>') {
+      return true;
+    }
+  }
+  return false;
+}
 
 export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
-export function isAllowedExternalUrl(url: string | null | undefined): boolean {
-  if (!url) return false;
+export function normalizeAllowedExternalUrl(url: string | null | undefined): string | null {
+  if (!url) return null;
   const trimmed = url.trim();
-  if (!trimmed || trimmed.length > 8192) return false;
-  if (/[\r\n\0]/.test(trimmed)) return false;
-  return ALLOWED_EXTERNAL_URL_RE.test(trimmed);
+  if (!trimmed || trimmed.length > 8192) return null;
+  if (hasUnsafeExternalUrlChars(trimmed)) return null;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+
+  if (!ALLOWED_PROTOCOLS.has(parsed.protocol)) return null;
+  if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+    if (!parsed.hostname) return null;
+  } else if (parsed.protocol === 'mailto:') {
+    const target = parsed.pathname.trim();
+    if (!target && !parsed.search) return null;
+  }
+
+  const normalized = parsed.href;
+  if (normalized.length > 8192 || hasUnsafeExternalUrlChars(normalized)) return null;
+  return normalized;
+}
+
+export function isAllowedExternalUrl(url: string | null | undefined): boolean {
+  return normalizeAllowedExternalUrl(url) !== null;
 }
 
 export async function openExternalUrl(url: string): Promise<boolean> {
-  if (!isAllowedExternalUrl(url)) return false;
-  const trimmed = url.trim();
+  const normalized = normalizeAllowedExternalUrl(url);
+  if (!normalized) return false;
 
   if (isTauriRuntime()) {
     try {
       const { invoke } = await import('@tauri-apps/api/core');
-      await invoke('open_external_url', { url: trimmed });
+      await invoke('open_external_url', { url: normalized });
       return true;
     } catch {
       // Fall back to standard browser behavior (e.g., on mobile Tauri or older builds)
@@ -34,11 +67,11 @@ export async function openExternalUrl(url: string): Promise<boolean> {
   }
 
   if (typeof window === 'undefined') return false;
-  if (/^mailto:/i.test(trimmed)) {
-    window.location.href = trimmed;
+  if (/^mailto:/i.test(normalized)) {
+    window.location.href = normalized;
     return true;
   }
-  window.open(trimmed, '_blank', 'noopener,noreferrer');
+  window.open(normalized, '_blank', 'noopener,noreferrer');
   return true;
 }
 

@@ -3,6 +3,7 @@ import type { Stroke } from '../types/note';
 export const SPATIAL_CELL_SIZE = 160;
 export const SPATIAL_INDEX_THRESHOLD = 48;
 const MAX_CELLS_PER_STROKE = 256;
+const MAX_QUERY_CELLS = 1024;
 
 function cellKey(cx: number, cy: number): number {
   // Cantor/offset packing safe for logical coordinates within [-500_000, +500_000]
@@ -72,13 +73,55 @@ export class StrokeSpatialIndex {
    * Returns indices of strokes whose padded bounding box overlaps the given query rectangle.
    */
   queryIndices(minX: number, minY: number, maxX: number, maxY: number): number[] {
-    const stamp = this.nextStamp();
-    const out: number[] = [];
+    if (
+      !Number.isFinite(minX) ||
+      !Number.isFinite(minY) ||
+      !Number.isFinite(maxX) ||
+      !Number.isFinite(maxY) ||
+      maxX < minX ||
+      maxY < minY
+    ) {
+      const linear: number[] = [];
+      for (let i = 0; i < this.strokes.length; i++) {
+        const s = this.strokes[i];
+        const pad = s.size * (s.tool === 'highlighter' ? 1.6 : 0.65);
+        if (
+          s.bbox.maxX + pad >= minX &&
+          s.bbox.minX - pad <= maxX &&
+          s.bbox.maxY + pad >= minY &&
+          s.bbox.minY - pad <= maxY
+        ) {
+          linear.push(i);
+        }
+      }
+      return linear;
+    }
 
     const minCx = Math.floor(minX / this.cellSize);
     const maxCx = Math.floor(maxX / this.cellSize);
     const minCy = Math.floor(minY / this.cellSize);
     const maxCy = Math.floor(maxY / this.cellSize);
+
+    const cellSpan = (maxCx - minCx + 1) * (maxCy - minCy + 1);
+    if (!Number.isFinite(cellSpan) || cellSpan > MAX_QUERY_CELLS) {
+      const linear: number[] = [];
+      for (let i = 0; i < this.strokes.length; i++) {
+        const s = this.strokes[i];
+        const pad = s.size * (s.tool === 'highlighter' ? 1.6 : 0.65);
+        if (
+          s.bbox.maxX + pad >= minX &&
+          s.bbox.minX - pad <= maxX &&
+          s.bbox.maxY + pad >= minY &&
+          s.bbox.minY - pad <= maxY
+        ) {
+          linear.push(i);
+        }
+      }
+      return linear;
+    }
+
+    const stamp = this.nextStamp();
+    const out: number[] = [];
 
     for (let cy = minCy; cy <= maxCy; cy++) {
       for (let cx = minCx; cx <= maxCx; cx++) {

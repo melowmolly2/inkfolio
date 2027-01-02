@@ -122,6 +122,8 @@ function inkfolioSwPrecachePlugin(): Plugin {
       if (!existsSync(swPath)) return;
       const digest = createHash('sha256')
         .update(pkg.version)
+        .update(ortWasmIntegrity.mjsSha256)
+        .update(ortWasmIntegrity.wasmSha256)
         .update(precacheUrls.join('\n'));
       for (const rel of [
         'index.html',

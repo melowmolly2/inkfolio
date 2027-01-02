@@ -750,8 +750,7 @@ export function App() {
         st.newNotebookOpen ||
         st.pageOverviewOpen ||
         st.searchOpen ||
-        st.trashModalOpen ||
-        st.onboardingOpen
+        st.trashModalOpen
       ) {
         return true;
       }

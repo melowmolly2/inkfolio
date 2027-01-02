@@ -7,10 +7,12 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   publish-tauri:
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -97,6 +99,8 @@ jobs:
   build-android:
     name: Build & Sign Android APK (aarch64)
     needs: publish-tauri
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -211,7 +215,7 @@ jobs:
 
       - name: Submit new version to WinGet
         if: steps.check-token.outputs.ready == 'true'
-        uses: vedantmgoyal9/winget-releaser@main
+        uses: vedantmgoyal9/winget-releaser@b7370d4d152efdce803a26cc6ca9eee58cb2ad54
         with:
           identifier: melowmolly2.InkFolio
           installers-regex: 'x64-setup\.exe$'

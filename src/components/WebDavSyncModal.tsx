@@ -89,11 +89,11 @@ function CloudSyncModalContent() {
 
   const updateWebDav = (patch: Partial<WebDavConfigWithE2ee>) => {
     const next: WebDavConfigWithE2ee = { ...webdavConfig, ...patch };
-    if (next.autoSync && next.password.trim() && patch.rememberPassword !== false) {
+    if (patch.autoSync === true && next.password.trim() && patch.rememberPassword !== false) {
       next.rememberPassword = true;
     }
-    if ('e2eePassphrase' in patch) {
-      next.e2eeEnabled = Boolean(patch.e2eePassphrase?.trim());
+    if ('e2eePassphrase' in patch && patch.e2eePassphrase?.trim()) {
+      next.e2eeEnabled = true;
     }
     setWebdavConfig(next);
     saveWebDavConfig(next);
@@ -101,11 +101,11 @@ function CloudSyncModalContent() {
 
   const updateGitHub = (patch: Partial<GitHubSyncConfigWithE2ee>) => {
     const next: GitHubSyncConfigWithE2ee = { ...githubConfig, ...patch };
-    if (next.autoSync && next.token.trim() && patch.rememberToken !== false) {
+    if (patch.autoSync === true && next.token.trim() && patch.rememberToken !== false) {
       next.rememberToken = true;
     }
-    if ('e2eePassphrase' in patch) {
-      next.e2eeEnabled = Boolean(patch.e2eePassphrase?.trim());
+    if ('e2eePassphrase' in patch && patch.e2eePassphrase?.trim()) {
+      next.e2eeEnabled = true;
     }
     setGithubConfig(next);
     saveGitHubConfig(next);

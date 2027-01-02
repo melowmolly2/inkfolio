@@ -57,15 +57,17 @@ function ActiveRecallModalContent() {
   const [exporting, setExporting] = useState(false);
   const [cardImageUrl, setCardImageUrl] = useState<string | null>(null);
   const [renderLoading, setRenderLoading] = useState(false);
+  const [nowMs] = useState(() => Date.now());
 
   const pageCanvasCacheRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
   const mountedRef = useRef(true);
 
   useEffect(() => {
+    const cache = pageCanvasCacheRef.current;
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      pageCanvasCacheRef.current.clear();
+      cache.clear();
     };
   }, []);
 
@@ -88,19 +90,12 @@ function ActiveRecallModalContent() {
     [allCards, dueOnly]
   );
 
-  const currentCard = queue[cursor] ?? queue[0] ?? null;
-
-  // Keep cursor in bounds if queue shrinks
-  useEffect(() => {
-    if (cursor >= queue.length && queue.length > 0) {
-      setCursor(0);
-    }
-  }, [cursor, queue.length]);
+  const safeCursor = queue.length > 0 ? Math.min(cursor, queue.length - 1) : 0;
+  const currentCard = queue[safeCursor] ?? null;
 
   // Render current card preview image (using cached page composite canvas)
   useEffect(() => {
     if (!currentCard) {
-      setCardImageUrl(null);
       return;
     }
     let cancelled = false;
@@ -480,7 +475,7 @@ function ActiveRecallModalContent() {
                         [{btn.keyNum}] {btn.label}
                       </span>
                       <span className="text-[11px] opacity-80">
-                        {formatIntervalLabel(currentCard.progress, btn.rating, Date.now(), lang)}
+                        {formatIntervalLabel(currentCard.progress, btn.rating, nowMs, lang)}
                       </span>
                     </button>
                   ))}

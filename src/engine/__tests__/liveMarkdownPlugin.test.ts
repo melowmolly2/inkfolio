@@ -61,7 +61,7 @@ describe('Obsidian-style Live Preview parser', () => {
     expect(res.hiddenInlineDelimiters.filter((d) => d.kind === 'code')).toHaveLength(2);
   });
 
-  it('detects GFM tables for Live Preview rendering when cursor is outside and reveals raw Markdown when cursor enters', () => {
+  it('keeps GFM tables rendered as Obsidian-style widgets even when cursor touches or ends at the table, revealing raw Markdown only in rawTable mode', () => {
     const doc = [
       'Intro text',
       '',
@@ -69,8 +69,6 @@ describe('Obsidian-style Live Preview parser', () => {
       '| :--- | :--- |',
       '| **Internal Router** | Nằm trong Local Area |',
       '| **ABR** | Nằm ở biên Area 0 |',
-      '',
-      'Outro',
     ].join('\n');
 
     const atStart = inspectLivePreviewRanges(doc, 0, 0);
@@ -79,10 +77,17 @@ describe('Obsidian-style Live Preview parser', () => {
     expect(doc.slice(tbl.from, tbl.to)).toContain('| Loại Router | Vai trò |');
     expect(doc.slice(tbl.from, tbl.to)).toContain('| **ABR** | Nằm ở biên Area 0 |');
 
-    // Cursor inside table -> raw Markdown shown for editing
+    // Cursor inside or at the very end of the table -> stays rendered as TableWidget (Obsidian-style)
     const insideTablePos = doc.indexOf('Internal Router');
-    const inTable = inspectLivePreviewRanges(doc, insideTablePos, insideTablePos);
-    expect(inTable.tableBlocks).toHaveLength(0);
+    expect(inspectLivePreviewRanges(doc, insideTablePos, insideTablePos).tableBlocks).toHaveLength(1);
+    expect(inspectLivePreviewRanges(doc, doc.length, doc.length).tableBlocks).toHaveLength(1);
+
+    // Explicit rawTable mode (</>) with cursor touching table -> raw Markdown shown
+    expect(
+      inspectLivePreviewRanges(doc, insideTablePos, insideTablePos, { rawTable: true }).tableBlocks
+    ).toHaveLength(0);
+    // Moving cursor outside table even with rawTable flag -> visual table returns
+    expect(inspectLivePreviewRanges(doc, 0, 0, { rawTable: true }).tableBlocks).toHaveLength(1);
   });
 
   it('supports underscore __bold__ and _italic_ without mangling snake_case identifiers', () => {

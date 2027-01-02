@@ -1080,7 +1080,8 @@ async function syncAllWithGitHubImpl(
       if (knownLocal && shaUnchanged && !tombTs) {
         handledLocalIds.add(knownLocal.id);
         const localHash = computeNotebookContentHash(knownLocal);
-        if (localHash === prevMeta.hash) {
+        const encryptionMismatch = Boolean(config.e2eePassphrase?.trim()) && !prevMeta?.encrypted;
+        if (localHash === prevMeta.hash && !encryptionMismatch) {
           skipped++;
         } else {
           const canonicalPath = basePath
@@ -1100,13 +1101,26 @@ async function syncAllWithGitHubImpl(
       }
     }
 
+    const markRemoteFetchFailedHandled = () => {
+      if (mappedId) handledLocalIds.add(mappedId);
+      for (const localCandidate of localNotebooks) {
+        if (cloudNotebookFileName(localCandidate.id) === entry.name) {
+          handledLocalIds.add(localCandidate.id);
+        }
+      }
+    };
+
     const rawText = await fetchRemoteFileContent(owner, repo, branch, entry, config.token, fetchImpl);
-    if (!rawText) continue;
+    if (!rawText) {
+      markRemoteFetchFailedHandled();
+      continue;
+    }
 
     const parsedPkg = await parseRemoteNotebookPackage(rawText, entry.name, {
       warnOnFailure: true,
     });
     if (!parsedPkg) {
+      markRemoteFetchFailedHandled();
       continue;
     }
     const { pkg, encrypted: remoteEncrypted } = parsedPkg;
@@ -1182,6 +1196,26 @@ async function syncAllWithGitHubImpl(
     const baseHash = baseMeta?.hash;
 
     if (localHash === remoteHash) {
+      const encryptionMismatch = Boolean(config.e2eePassphrase?.trim()) && !remoteEncrypted;
+      if (encryptionMismatch) {
+        const canonicalPath = basePath
+          ? `${basePath}/${cloudNotebookFileName(localNb.id)}`
+          : cloudNotebookFileName(localNb.id);
+        const isLegacy = entry.path !== canonicalPath;
+        const preservedRefs =
+          pkg.format === 'inkfolio-v2' && pkg.assetRefs.length > 0
+            ? new Map(pkg.assetRefs.map((r) => [r.id, r]))
+            : undefined;
+        await uploadWithConflictRecovery(
+          localNb,
+          canonicalPath,
+          isLegacy ? undefined : entry.sha,
+          `sync(inkfolio): encrypt ${localNb.id.slice(0, 8)}`,
+          isLegacy ? { path: entry.path, sha: entry.sha } : undefined,
+          { preservedRefs }
+        );
+        continue;
+      }
       let hasMissingAssets = false;
       if (pkg.format === 'inkfolio-v2' && pkg.assetRefs.length > 0) {
         const res = await restoreAnyPackage(pkg);

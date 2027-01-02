@@ -1114,4 +1114,92 @@ test.describe('InkFolio E2E Suite', () => {
 
     expect(errors).toEqual([]);
   });
+
+  test('audit verification: Trash modal opens without crash, GFM table pipe/focus works, and callout preserves custom title', async ({
+    page,
+  }) => {
+    const errors = trackConsoleErrors(page);
+    await seedEnglishLocale(page);
+
+    let alertTriggered = false;
+    page.on('dialog', async (dialog) => {
+      alertTriggered = true;
+      await dialog.dismiss();
+    });
+
+    await page.goto('/app/');
+    await page.waitForSelector('aside');
+    await page.waitForSelector('header');
+    await page.waitForSelector('canvas');
+
+    // 1. Open Trash modal from Sidebar -> must NOT crash with React #185
+    await page.getByTestId('sidebar-trash-btn').click();
+    const trashDialog = page.getByRole('dialog');
+    await expect(trashDialog).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(trashDialog).toHaveCount(0);
+
+    const firstPage = page.locator('[id^="page-"]').first();
+    const box = await firstPage.boundingBox();
+    expect(box).not.toBeNull();
+
+    // 2. Create a Text Block with a GFM table + custom-title Callout
+    await page.getByTestId('tool-text-btn').click();
+    await page.mouse.click(box!.x + 160, box!.y + 240);
+    const cmContent = firstPage.locator('[data-testid="live-markdown-editor"] .cm-content').first();
+    await expect(cmContent).toBeVisible();
+
+    const initialMd = [
+      '| Col A | Col B |',
+      '| --- | --- |',
+      '| one | two |',
+      '',
+      '> [!TIP] Mẹo nhanh',
+      '> Nội dung callout',
+    ].join('\n');
+    await cmContent.fill(initialMd);
+
+    // Table stays rendered as Obsidian-style interactive grid immediately (even without moving cursor outside)
+    const tableWidget = firstPage.locator('.cm-lp-table').first();
+    await expect(tableWidget).toBeVisible();
+    await expect(tableWidget.locator('thead th')).toHaveCount(2);
+
+    // Clicking </> explicitly toggles raw Markdown editing, and moving cursor away restores visual table
+    await tableWidget.getByRole('button', { name: '</>' }).click();
+    await expect(firstPage.locator('.cm-lp-table')).toHaveCount(0);
+    await expect(cmContent).toContainText('| --- | --- |');
+    await page.keyboard.press('Control+End');
+    await expect(tableWidget).toBeVisible();
+
+    // Click first body cell ("one"), type value with pipe `a | b` + XSS payload
+    const firstBodyCell = tableWidget.locator('tbody tr').first().locator('td').nth(0);
+    await firstBodyCell.click();
+    const cellInput = tableWidget.locator('textarea.cm-lp-table-input').first();
+    await expect(cellInput).toBeVisible();
+    await cellInput.fill('a | b <img src=x onerror=alert(1)>');
+
+    // Click second body cell ("two") directly while editing first cell -> focus must move to second cell's textarea (not BODY)
+    const secondBodyCell = tableWidget.locator('tbody tr').first().locator('td').nth(1);
+    await secondBodyCell.click();
+    const activeInput = firstPage.locator('.cm-lp-table textarea.cm-lp-table-input').first();
+    await expect(activeInput).toBeVisible();
+    await expect(activeInput).toBeFocused();
+    await expect(activeInput).toHaveValue('two');
+
+    // Table must still have exactly 2 columns (pipe did not split into 3 columns)
+    await expect(firstPage.locator('.cm-lp-table thead th')).toHaveCount(2);
+    await expect(firstPage.locator('.cm-lp-table tbody tr').first().locator('td')).toHaveCount(2);
+
+    // Commit text block via Done button -> verify rendered table & callout custom title
+    await firstPage.getByRole('button', { name: 'Done' }).click();
+    const rendered = firstPage.locator('.markdown-body', { hasText: 'Col A' }).first();
+    await expect(rendered).toBeVisible();
+    await expect(rendered.locator('table thead th')).toHaveCount(2);
+    await expect(rendered.locator('table tbody tr').first().locator('td')).toHaveCount(2);
+    await expect(rendered.locator('.inkfolio-callout-title')).toHaveText('Mẹo nhanh');
+    await expect(rendered.locator('.inkfolio-callout-body')).toContainText('Nội dung callout');
+
+    expect(alertTriggered).toBe(false);
+    expect(errors).toEqual([]);
+  });
 });

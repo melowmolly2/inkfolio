@@ -602,7 +602,7 @@ export function computeNotebookContentHash(notebook: Notebook): string {
   };
 
   feed(
-    `t:${notebook.title}|f:${notebook.folderId ?? ''}|st:${notebook.starred ? 1 : 0}|cc:${notebook.coverColor}|g:${notebook.tags.join(',')}|dt:${notebook.defaultTemplate}|dp:${notebook.defaultPageSize}|dl:${notebook.defaultLineSpacing ?? ''}|pc:${notebook.pages.length}`
+    `t:${notebook.title}|f:${notebook.folderId ?? ''}|st:${notebook.starred ? 1 : 0}|cc:${notebook.coverColor}|g:${notebook.tags.join(',')}|dt:${notebook.defaultTemplate}|dp:${notebook.defaultPageSize}|dl:${notebook.defaultLineSpacing ?? ''}|tr:${notebook.trashedAt ?? ''}|pc:${notebook.pages.length}`
   );
   for (const p of notebook.pages) {
     feed(`|${p.id}:${computePageContentHash(p)}`);

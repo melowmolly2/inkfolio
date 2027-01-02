@@ -115,8 +115,47 @@ export function parseGfmTable(raw: string): ParsedGfmTable | null {
   };
 }
 
+/**
+ * Escapes unescaped pipe characters (`|`) outside inline code spans so editing a cell
+ * with `|` never splits a GFM table into extra columns.
+ */
+function escapePipesOutsideCode(value: string): string {
+  let out = '';
+  let inCode = false;
+  let codeTicks = 0;
+
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i];
+    if (ch === '\\' && !inCode && i + 1 < value.length && value[i + 1] === '|') {
+      out += '\\|';
+      i++;
+      continue;
+    }
+    if (ch === '`') {
+      let run = 1;
+      while (i + run < value.length && value[i + run] === '`') run++;
+      if (!inCode) {
+        inCode = true;
+        codeTicks = run;
+      } else if (run === codeTicks) {
+        inCode = false;
+        codeTicks = 0;
+      }
+      out += '`'.repeat(run);
+      i += run - 1;
+      continue;
+    }
+    if (ch === '|' && !inCode) {
+      out += '\\|';
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
 function sanitizeCellForMarkdown(value: string): string {
-  return value.replace(/\r\n?/g, '\n').replace(/\n/g, '<br>').trim();
+  return escapePipesOutsideCode(value.replace(/\r\n?/g, '\n').replace(/\n/g, '<br>')).trim();
 }
 
 export function serializeGfmTable(table: ParsedGfmTable): string {

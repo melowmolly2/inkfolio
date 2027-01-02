@@ -26,13 +26,24 @@ export interface CrashLogEntry {
 export function sanitizeDiagnosticText(raw: string, maxLen = 1600): string {
   if (!raw) return '';
   let out = raw
-    // Windows user profile paths: C:\Users\Name\...
-    .replace(/([A-Za-z]:\\Users\\)[^\\/\s"']+/g, '$1<user>')
-    // macOS / Linux home paths
-    .replace(/(\/(?:Users|home)\/)[^\\/\s"']+/g, '$1<user>')
-    // Common token/secret formats
+    // Windows user profile paths (case-insensitive, including usernames with spaces)
+    .replace(/([A-Za-z]:\\Users\\)[^\\/\r\n"'<>|]+/gi, '$1<user>')
+    // macOS / Linux home paths (including usernames with spaces)
+    .replace(/(\/(?:Users|home)\/)[^\\/\r\n"'<>|]+/g, '$1<user>')
+    // URL basic auth credentials: https://user:pass@host
+    .replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s:@"'<>]+):([^/\s@"'<>]+)@/g, '$1<redacted>:<redacted>@')
+    // Query parameter secrets (?key=, &token=, &api_key=, &secret=, &password=, etc.)
+    .replace(
+      /([?&](?:key|api_?key|token|access_token|secret|password|passphrase|auth|sig|signature)=)[^&\s#"']+/gi,
+      '$1[REDACTED]'
+    )
+    // Collaborative E2EE room key fragments (#collab=...)
+    .replace(/(#collab=)[^\s"'<>]+/gi, '$1[REDACTED]')
+    // Common token/secret formats (GitHub, Gemini AIza, OpenAI/Anthropic sk-, Bearer/Basic)
     .replace(/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{10,}\b/g, '[REDACTED_TOKEN]')
     .replace(/\bgithub_pat_[A-Za-z0-9_]{10,}\b/g, '[REDACTED_TOKEN]')
+    .replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, '[REDACTED_KEY]')
+    .replace(/\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{16,}\b/g, '[REDACTED_KEY]')
     .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 [REDACTED]');
 
   if (out.length > maxLen) {

@@ -11,6 +11,142 @@ function escapeHtml(text: string): string {
     .replace(/'/g, '&#39;');
 }
 
+function resolveCalloutTone(rawType: string): string {
+  const lower = rawType.toLowerCase();
+  if (lower === 'tip' || lower === 'hint' || lower === 'success' || lower === 'check' || lower === 'done') {
+    return 'tip';
+  }
+  if (lower === 'warning' || lower === 'caution' || lower === 'attention') {
+    return 'warning';
+  }
+  if (lower === 'danger' || lower === 'error' || lower === 'bug' || lower === 'failure' || lower === 'fail') {
+    return 'danger';
+  }
+  if (lower === 'important' || lower === 'example' || lower === 'question' || lower === 'faq' || lower === 'quote') {
+    return 'purple';
+  }
+  return 'info';
+}
+
+/**
+ * Converts Obsidian-style callout blockquotes using balanced <blockquote> matching
+ * so custom titles and nested blockquotes are preserved accurately.
+ */
+function transformCalloutBlockquotes(html: string): string {
+  const openTag = '<blockquote>';
+  const closeTag = '</blockquote>';
+  const calloutHeaderRe =
+    /^\s*<p>\[!([a-zA-Z]+)\][+-]?(?:[ \t]+([^\n<]+))?(?:(<br\s*\/?>|\n)|(?=<\/p>))([\s\S]*)$/;
+
+  let cursor = 0;
+  let out = '';
+
+  while (cursor < html.length) {
+    const start = html.indexOf(openTag, cursor);
+    if (start === -1) {
+      out += html.slice(cursor);
+      break;
+    }
+
+    // Find matching closing </blockquote> respecting nested blockquotes
+    let depth = 1;
+    let scan = start + openTag.length;
+    let end = -1;
+    while (scan < html.length && depth > 0) {
+      const nextOpen = html.indexOf(openTag, scan);
+      const nextClose = html.indexOf(closeTag, scan);
+      if (nextClose === -1) break;
+      if (nextOpen !== -1 && nextOpen < nextClose) {
+        depth++;
+        scan = nextOpen + openTag.length;
+      } else {
+        depth--;
+        if (depth === 0) {
+          end = nextClose;
+          break;
+        }
+        scan = nextClose + closeTag.length;
+      }
+    }
+
+    if (end === -1) {
+      out += html.slice(cursor);
+      break;
+    }
+
+    const inner = html.slice(start + openTag.length, end);
+    const match = calloutHeaderRe.exec(inner);
+    if (!match) {
+      // Not a callout — emit opening tag and continue scanning inside (so nested callouts still transform)
+      out += html.slice(cursor, start + openTag.length);
+      cursor = start + openTag.length;
+      continue;
+    }
+
+    out += html.slice(cursor, start);
+    const [, rawType, rawCustomTitle, _sep, rest] = match;
+    const tone = resolveCalloutTone(rawType);
+    const defaultLabel = rawType.charAt(0).toUpperCase() + rawType.slice(1).toLowerCase();
+    const titleText = rawCustomTitle?.trim() ? rawCustomTitle.trim() : defaultLabel;
+    const trimmedRest = rest.trim();
+    const bodyHtml = trimmedRest.startsWith('</p>')
+      ? trimmedRest.slice(4).trim()
+      : trimmedRest
+        ? `<p>${rest}`
+        : '';
+    // Recursively transform any nested callout blockquotes in body
+    const transformedBody = bodyHtml ? transformCalloutBlockquotes(bodyHtml) : '';
+
+    out += `<div class="inkfolio-callout inkfolio-callout-${tone}"><div class="inkfolio-callout-title">${escapeHtml(titleText)}</div><div class="inkfolio-callout-body">${transformedBody}</div></div>`;
+    cursor = end + closeTag.length;
+  }
+
+  return out;
+}
+
+function hardenAnchorRels(html: string): string {
+  return html.replace(/<a\b([^>]*)>/gi, (_full, attrs: string) => {
+    const withoutRel = attrs.replace(/\s+rel\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+    return `<a${withoutRel} rel="noopener noreferrer">`;
+  });
+}
+
+const FORBIDDEN_MARKDOWN_TAGS = [
+  'style',
+  'script',
+  'iframe',
+  'object',
+  'embed',
+  'form',
+  'input',
+  'button',
+  'textarea',
+  'select',
+  'dialog',
+  'meta',
+  'link',
+  'base',
+];
+
+function sanitizeHtmlWithoutDom(html: string): string {
+  let out = html;
+  for (const tag of FORBIDDEN_MARKDOWN_TAGS) {
+    const pairedRe = new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?<\\/${tag}\\s*>`, 'gi');
+    const singleRe = new RegExp(`<${tag}\\b[^>]*\\/?>`, 'gi');
+    out = out.replace(pairedRe, '').replace(singleRe, '');
+  }
+  // Strip inline event handlers (on*="...", on*='...', on*=...) and dangerous URI schemes
+  out = out.replace(
+    /(<[^>]*?)\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi,
+    '$1'
+  );
+  out = out.replace(
+    /(\s+(?:href|src|xlink:href|action|formaction)\s*=\s*["']?\s*)(?:javascript|vbscript|data:text\/html):[^"'\s>]*/gi,
+    '$1#'
+  );
+  return hardenAnchorRels(out);
+}
+
 function createNonce(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID().replace(/-/g, '');
@@ -78,27 +214,8 @@ export function renderMarkdownWithMath(
     gfm: true,
   }) as string;
 
-  // 2c. Convert Obsidian-style callout blockquotes (<blockquote><p>[!TYPE] Title<br>...) into styled callout divs
-  html = html.replace(
-    /<blockquote>\s*<p>\[!([a-zA-Z]+)\][+-]?(?:[ \t]*([^\n<]*?))?(?:<br\s*\/?>|\n)?([\s\S]*?)<\/blockquote>/g,
-    (_full, rawType: string, customTitle: string | undefined, rest: string) => {
-      const lower = rawType.toLowerCase();
-      const tone =
-        lower === 'tip' || lower === 'hint' || lower === 'success' || lower === 'check' || lower === 'done'
-          ? 'tip'
-          : lower === 'warning' || lower === 'caution' || lower === 'attention'
-            ? 'warning'
-            : lower === 'danger' || lower === 'error' || lower === 'bug' || lower === 'failure' || lower === 'fail'
-              ? 'danger'
-              : lower === 'important' || lower === 'example' || lower === 'question' || lower === 'faq' || lower === 'quote'
-                ? 'purple'
-                : 'info';
-      const defaultLabel = rawType.charAt(0).toUpperCase() + rawType.slice(1).toLowerCase();
-      const titleText = customTitle?.trim() ? customTitle.trim() : defaultLabel;
-      const cleanedRest = rest.trim().startsWith('</p>') ? rest.trim().slice(4) : `<p>${rest}`;
-      return `<div class="inkfolio-callout inkfolio-callout-${tone}"><div class="inkfolio-callout-title">${escapeHtml(titleText)}</div><div class="inkfolio-callout-body">${cleanedRest}</div></div>`;
-    }
-  );
+  // 2c. Convert Obsidian-style callout blockquotes into styled callout divs (preserving custom titles & nested quotes)
+  html = transformCalloutBlockquotes(html);
 
   // 3. Substitute KaTeX only in text nodes (never inside HTML tag attributes)
   //    and ALWAYS before DOMPurify.sanitize so broken-out markup can never bypass sanitization.
@@ -132,11 +249,13 @@ export function renderMarkdownWithMath(
   }
 
   if (typeof DOMPurify?.sanitize === 'function') {
-    return DOMPurify.sanitize(html, {
+    const sanitized = DOMPurify.sanitize(html, {
       USE_PROFILES: { html: true, mathMl: true, svg: true },
       ADD_TAGS: ['semantics', 'annotation'],
       ADD_ATTR: ['encoding', 'aria-hidden', 'xmlns'],
+      FORBID_TAGS: FORBIDDEN_MARKDOWN_TAGS,
     });
+    return hardenAnchorRels(sanitized);
   }
 
   // Fail closed in browser runtimes if DOMPurify failed to initialize
@@ -144,5 +263,6 @@ export function renderMarkdownWithMath(
     return escapeHtml(raw);
   }
 
-  return html;
+  // Non-DOM runtimes (Node/Worker): never return raw unstripped HTML
+  return sanitizeHtmlWithoutDom(html);
 }

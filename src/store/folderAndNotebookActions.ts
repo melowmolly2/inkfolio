@@ -384,9 +384,13 @@ export function createFolderAndNotebookActions(
         }
 
         const merged = Array.from(byId.values()).sort((a, b) => b.updatedAt - a.updatedAt);
-        const nextOpenTabs = s.openTabIds.filter((id) => !removedIds.has(id));
+        const trashedIds = new Set(
+          merged.filter((n) => typeof n.trashedAt === 'number').map((n) => n.id)
+        );
+        const closedIds = new Set([...removedIds, ...trashedIds]);
+        const nextOpenTabs = s.openTabIds.filter((id) => !closedIds.has(id));
         const nextSplitId =
-          s.splitNotebookId && removedIds.has(s.splitNotebookId) ? null : s.splitNotebookId;
+          s.splitNotebookId && closedIds.has(s.splitNotebookId) ? null : s.splitNotebookId;
         const nextConflictModalId =
           s.conflictModalNotebookId && removedIds.has(s.conflictModalNotebookId)
             ? null
@@ -395,10 +399,13 @@ export function createFolderAndNotebookActions(
         let nextActivePageId = s.activePageId;
         let nextSelection = s.selection;
 
-        if (nextActiveId && removedIds.has(nextActiveId)) {
+        if (nextActiveId && closedIds.has(nextActiveId)) {
           const replacementId = replacementForDeleted.get(nextActiveId);
+          const replacementNb = replacementId ? byId.get(replacementId) : undefined;
           const fallbackNb =
-            (replacementId ? byId.get(replacementId) : undefined) ?? merged[0] ?? null;
+            (replacementNb && !replacementNb.trashedAt ? replacementNb : undefined) ??
+            merged.find((n) => !n.trashedAt) ??
+            null;
           nextActiveId = fallbackNb?.id ?? null;
           nextActivePageId = fallbackNb?.pages[0]?.id ?? null;
           nextSelection = null;
@@ -536,7 +543,9 @@ export function createFolderAndNotebookActions(
       const targetNb = state.notebooks.find((n) => n.id === notebookId);
       const remaining = state.notebooks.filter((n) => n.id !== notebookId);
       const wasActive = state.activeNotebookId === notebookId;
-      const activeId = wasActive ? (remaining[0]?.id ?? null) : state.activeNotebookId;
+      const activeId = wasActive
+        ? (remaining.find((n) => !n.trashedAt)?.id ?? null)
+        : state.activeNotebookId;
       const activeNb = remaining.find((n) => n.id === activeId);
 
       // Cancel any pending debounced/idle save for the deleted notebook

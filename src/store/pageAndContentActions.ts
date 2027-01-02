@@ -371,8 +371,14 @@ export function createPageAndContentActions(
         pages: nextPages,
         updatedAt: Date.now(),
       };
+      const prevHist = state.historyByNotebook[nbId] ?? { past: [], future: [] };
+      const nextPast = [...prevHist.past, targetNb.pages].slice(-40);
       set({
         notebooks: state.notebooks.map((n) => (n.id === nbId ? updatedNb : n)),
+        historyByNotebook: {
+          ...state.historyByNotebook,
+          [nbId]: { past: nextPast, future: [] },
+        },
       });
       scheduleNotebookSave(updatedNb, get, set);
       get().showToast(translate(get().language, 'toast.audioSaved', { name: recording.name }));
@@ -983,6 +989,7 @@ export function createPageAndContentActions(
         patch.width !== undefined ||
         patch.height !== undefined
       ) {
+        syncSelectionAfterPageEdit(pageId);
         const nb = get().notebooks.find((n) => n.id === get().activeNotebookId);
         const page = nb?.pages.find((p) => p.id === pageId);
         const updated = page?.textBlocks.find((tb) => tb.id === blockId);
@@ -1038,7 +1045,26 @@ export function createPageAndContentActions(
           }),
         recordHistory
       );
-      set({ activePageId: toPageId });
+      set((state) => ({
+        activePageId: toPageId,
+        selection:
+          state.selection &&
+          state.selection.pageId === fromPageId &&
+          state.selection.textIds.includes(blockId)
+            ? {
+                pageId: toPageId,
+                strokeIds: [],
+                textIds: [blockId],
+                imageIds: [],
+                bbox: {
+                  minX: movedBlock.x,
+                  minY: movedBlock.y,
+                  maxX: movedBlock.x + movedBlock.width,
+                  maxY: movedBlock.y + movedBlock.height,
+                },
+              }
+            : state.selection,
+      }));
       if (nb?.defaultPageSize === 'infinite') {
         const right = movedBlock.x + movedBlock.width;
         const bottom = movedBlock.y + movedBlock.height;

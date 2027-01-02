@@ -25,6 +25,7 @@ import {
   getLocalServerSyncStatus,
   importNotebooksViaLocalServer,
   loadLocalTombstones,
+  recordNotebookTombstone,
 } from '../storage/localSync';
 import { createSeedData } from '../storage/seed';
 import type {
@@ -309,6 +310,7 @@ export const useAppStore = create<AppState>((set, get) => {
             notebooks = notebooks.filter((n) => !expiredSet.has(n.id));
             for (const exp of expiredTrash) {
               void deleteNotebookFromDB(exp.id);
+              recordNotebookTombstone(exp.id);
             }
           }
 

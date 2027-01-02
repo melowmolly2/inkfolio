@@ -983,23 +983,42 @@ async fn read_synced_notebook_file(app: tauri::AppHandle, rel_path: String) -> R
     .map_err(|e| format!("Tác vụ đọc tệp đồng bộ thất bại: {e}"))?
 }
 
-pub(crate) fn validate_external_url(raw: &str) -> Result<&str, String> {
+fn has_unsafe_external_url_chars(value: &str) -> bool {
+    value
+        .bytes()
+        .any(|b| b <= 0x20 || b == 0x7f || matches!(b, b'"' | b'\\' | b'<' | b'>'))
+}
+
+pub(crate) fn validate_external_url(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 8192 {
         return Err("Đường dẫn ngoài không hợp lệ".to_string());
     }
-    if trimmed.contains('\r') || trimmed.contains('\n') || trimmed.contains('\0') {
+    if has_unsafe_external_url_chars(trimmed) {
         return Err("Đường dẫn ngoài chứa ký tự không hợp lệ".to_string());
     }
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("https://")
-        || lower.starts_with("http://")
-        || lower.starts_with("mailto:")
-    {
-        Ok(trimmed)
-    } else {
-        Err("Chỉ cho phép mở liên kết http://, https:// hoặc mailto:".to_string())
+    let parsed = tauri::Url::parse(trimmed)
+        .map_err(|_| "Đường dẫn ngoài không đúng định dạng URL".to_string())?;
+    match parsed.scheme() {
+        "http" | "https" => {
+            if parsed.host_str().is_none_or(|h| h.is_empty()) {
+                return Err("Đường dẫn ngoài thiếu tên miền hợp lệ".to_string());
+            }
+        }
+        "mailto" => {
+            if parsed.path().trim().is_empty() && parsed.query().is_none() {
+                return Err("Liên kết mailto không có địa chỉ đích".to_string());
+            }
+        }
+        _ => {
+            return Err("Chỉ cho phép mở liên kết http://, https:// hoặc mailto:".to_string());
+        }
     }
+    let normalized = parsed.as_str().to_string();
+    if normalized.len() > 8192 || has_unsafe_external_url_chars(&normalized) {
+        return Err("Đường dẫn ngoài không hợp lệ sau khi chuẩn hóa".to_string());
+    }
+    Ok(normalized)
 }
 
 #[tauri::command]
@@ -1015,7 +1034,7 @@ fn open_external_url(url: String) -> Result<(), String> {
         use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
         let verb: Vec<u16> = OsStr::new("open").encode_wide().chain(Some(0)).collect();
-        let target: Vec<u16> = OsStr::new(validated).encode_wide().chain(Some(0)).collect();
+        let target: Vec<u16> = OsStr::new(&validated).encode_wide().chain(Some(0)).collect();
         let res = unsafe {
             ShellExecuteW(
                 None,
@@ -1103,13 +1122,35 @@ mod tests {
     use super::{
         cleanup_stale_synced_copies, is_safe_folder_segment, list_synced_entries_in_dir,
         read_synced_file_by_rel_path, read_synced_files_in_dir, reject_unc_or_device_path,
-        validate_sync_base_name, write_exported_file_sync, write_file_atomic, write_sync_pair,
-        ApprovedPaths,
+        validate_external_url, validate_sync_base_name, write_exported_file_sync,
+        write_file_atomic, write_sync_pair, ApprovedPaths,
     };
     use base64::Engine as _;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn validates_external_urls_strictly() {
+        assert_eq!(
+            validate_external_url("https://github.com/melowmolly2/inkfolio").unwrap(),
+            "https://github.com/melowmolly2/inkfolio"
+        );
+        assert_eq!(
+            validate_external_url("mailto:test@example.com?subject=Bug").unwrap(),
+            "mailto:test@example.com?subject=Bug"
+        );
+        // Reject argument injection, control chars, quotes, backslashes, spaces, missing host, non-http schemes
+        assert!(validate_external_url("https://").is_err());
+        assert!(validate_external_url("http://").is_err());
+        assert!(validate_external_url("mailto:").is_err());
+        assert!(validate_external_url("https://example.com\" --flag").is_err());
+        assert!(validate_external_url("https://example.com/a b").is_err());
+        assert!(validate_external_url("https://example.com\\cmd").is_err());
+        assert!(validate_external_url("https://example.com/\x07bell").is_err());
+        assert!(validate_external_url("javascript:alert(1)").is_err());
+        assert!(validate_external_url("file:///C:/Windows/win.ini").is_err());
+    }
 
     #[test]
     fn accepts_valid_sync_base_names() {

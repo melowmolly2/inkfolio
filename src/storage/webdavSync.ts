@@ -966,9 +966,13 @@ async function syncAllWithWebDavImpl(
           await deleteWebDavFile(config, remote.name, fetchImpl);
         } else {
           const fetchedRemote = await fetchRemotePackage(remote.name);
-          if (fetchedRemote && tombTs > fetchedRemote.pkg.notebook.updatedAt) {
+          if (!fetchedRemote) {
+            // Remote could not be fetched or decrypted — never blindly delete local notebook
+            continue;
+          }
+          if (tombTs > fetchedRemote.pkg.notebook.updatedAt) {
             await deleteWebDavFile(config, remote.name, fetchImpl);
-          } else if (fetchedRemote) {
+          } else {
             // Remote was updated AFTER the tombstone -> pull newer remote version, preserving any unsynced offline local edits
             const localHashNow = computeNotebookContentHash(local);
             const remoteHashNow = computeNotebookContentHash(fetchedRemote.pkg.notebook);
@@ -1014,8 +1018,10 @@ async function syncAllWithWebDavImpl(
     }
 
     // Fast path via ETag when remote has not changed since our last sync
+    const wantEncrypted = Boolean(config.e2eePassphrase?.trim());
     if (etagMatches) {
-      if (prevState?.contentHash && localHash !== prevState.contentHash) {
+      const encryptionMismatch = wantEncrypted && !prevState?.encrypted;
+      if (prevState?.contentHash && (localHash !== prevState.contentHash || encryptionMismatch)) {
         await uploadWithPreconditionRecovery(
           local,
           idFileName,
@@ -1039,6 +1045,20 @@ async function syncAllWithWebDavImpl(
     const effectiveEtag = fetched.etag ?? remote.etag;
 
     if (localHash === remoteHash) {
+      if (wantEncrypted && !fetched.encrypted) {
+        const preservedRefs =
+          fetched.pkg.format === 'inkfolio-v2' && fetched.pkg.assetRefs.length > 0
+            ? new Map(fetched.pkg.assetRefs.map((r) => [r.id, r]))
+            : undefined;
+        await uploadWithPreconditionRecovery(
+          local,
+          idFileName,
+          isLegacyRemote
+            ? { ifNoneMatch: true, legacyFileNameToDelete: remote.name, preservedRefs }
+            : { ifMatchEtag: effectiveEtag, preservedRefs }
+        );
+        continue;
+      }
       let hasMissingAssets = false;
       if (fetched.pkg.format === 'inkfolio-v2' && fetched.pkg.assetRefs.length > 0) {
         const res = await restoreAnyPackage(fetched.pkg);

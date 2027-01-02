@@ -80,7 +80,7 @@ export function computeNotebookPageHashes(notebook: Notebook): Record<string, st
 export function computeNotebookMetadataHash(notebook: Notebook): string {
   let h1 = 0x811c9dc5;
   let h2 = 0x9e3779b9;
-  const part = `t:${notebook.title}|f:${notebook.folderId ?? ''}|st:${notebook.starred ? 1 : 0}|cc:${notebook.coverColor}|g:${notebook.tags.join(',')}|dt:${notebook.defaultTemplate}|dp:${notebook.defaultPageSize}|dl:${notebook.defaultLineSpacing ?? ''}`;
+  const part = `t:${notebook.title}|f:${notebook.folderId ?? ''}|st:${notebook.starred ? 1 : 0}|cc:${notebook.coverColor}|g:${notebook.tags.join(',')}|dt:${notebook.defaultTemplate}|dp:${notebook.defaultPageSize}|dl:${notebook.defaultLineSpacing ?? ''}|tr:${notebook.trashedAt ?? ''}`;
   h1 = fnv1aUpdate(h1, part);
   h2 = fnv1aUpdate(h2, `${part.length}:${part}`);
   return `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
@@ -269,6 +269,7 @@ export function mergeNotebookPagesThreeWay(
     defaultTemplate: local.defaultTemplate,
     defaultPageSize: local.defaultPageSize,
     defaultLineSpacing: local.defaultLineSpacing,
+    trashedAt: local.trashedAt,
   };
 
   if (localMeta !== remoteMeta) {
@@ -282,6 +283,7 @@ export function mergeNotebookPagesThreeWay(
         defaultTemplate: remote.defaultTemplate,
         defaultPageSize: remote.defaultPageSize,
         defaultLineSpacing: remote.defaultLineSpacing,
+        trashedAt: remote.trashedAt,
       };
     } else if (baseMetaHash && remoteMeta === baseMetaHash) {
       // Keep local metadata

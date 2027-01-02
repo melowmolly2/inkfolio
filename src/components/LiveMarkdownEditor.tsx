@@ -1,7 +1,7 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { markdown, markdownKeymap } from '@codemirror/lang-markdown';
-import { EditorState, Prec } from '@codemirror/state';
+import { Annotation, EditorState, Prec, Transaction } from '@codemirror/state';
 import { EditorView, keymap, placeholder as cmPlaceholder } from '@codemirror/view';
 import {
   createLiveMarkdownExtension,
@@ -16,11 +16,14 @@ import {
 import { useT } from '../i18n';
 import type { MermaidOptions } from '../types/note';
 
+const externalSyncAnnotation = Annotation.define<boolean>();
+
 export interface LiveMarkdownEditorHandle {
   focus: () => void;
   insertSnippet: (snippet: string) => void;
   wrapSelection: (before: string, after: string) => void;
   prefixLines: (prefix: string) => void;
+  flush: () => string;
   getRootElement: () => HTMLDivElement | null;
 }
 
@@ -156,6 +159,19 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorHandle, Props>(
           }
           view.dispatch({ changes });
           view.focus();
+        },
+        flush: () => {
+          const view = viewRef.current;
+          if (!view) return '';
+          const active = document.activeElement;
+          if (
+            active instanceof HTMLTextAreaElement &&
+            active.classList.contains('cm-lp-table-input') &&
+            view.dom.contains(active)
+          ) {
+            active.blur();
+          }
+          return view.state.doc.toString();
         },
         getRootElement: () => hostRef.current,
       }),
@@ -300,7 +316,12 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorHandle, Props>(
           ]),
           EditorView.updateListener.of((update) => {
             if (update.docChanged) {
-              onChangeRef.current(update.state.doc.toString());
+              const isExternal = update.transactions.every((tr) =>
+                tr.annotation(externalSyncAnnotation)
+              );
+              if (!isExternal) {
+                onChangeRef.current(update.state.doc.toString());
+              }
             }
             if (update.docChanged || update.selectionSet) {
               updateSlashMenu(update.view);
@@ -332,14 +353,24 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorHandle, Props>(
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
-    // Sync external value updates (e.g. undo/redo or reset)
+    // Sync external value updates without jumping cursor to 0, polluting undo history, or echoing onChange
     useEffect(() => {
       const view = viewRef.current;
       if (!view) return;
       const cur = view.state.doc.toString();
       if (cur !== value) {
+        const prevSel = view.state.selection.main;
+        const maxPos = value.length;
         view.dispatch({
           changes: { from: 0, to: cur.length, insert: value },
+          selection: {
+            anchor: Math.min(prevSel.anchor, maxPos),
+            head: Math.min(prevSel.head, maxPos),
+          },
+          annotations: [
+            Transaction.addToHistory.of(false),
+            externalSyncAnnotation.of(true),
+          ],
         });
       }
     }, [value]);
@@ -360,8 +391,10 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorHandle, Props>(
           ? 'font-serif'
           : 'font-sans';
 
+    const isFlexFill = className.includes('flex-1');
+
     return (
-      <div className="relative w-full">
+      <div className={`relative flex w-full flex-col ${isFlexFill ? 'flex-1 min-h-0' : ''}`}>
         <div
           ref={hostRef}
           data-testid="live-markdown-editor"
@@ -370,7 +403,7 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorHandle, Props>(
             minHeight: `${minHeightPx}px`,
             maxHeight: maxHeightPx ? `${maxHeightPx}px` : undefined,
           }}
-          className={`inkfolio-live-md inkfolio-scroll w-full overflow-y-auto ${fontClass} ${className}`}
+          className={`inkfolio-live-md inkfolio-scroll w-full overflow-y-auto ${isFlexFill ? 'min-h-0' : ''} ${fontClass} ${className}`}
         />
         {slashMenu && slashMenu.items.length > 0 && (
           <div

@@ -410,7 +410,23 @@ class TableWidget extends WidgetType {
       const clampedCol = Math.max(0, Math.min(maxCol, col));
 
       if (activeCell && (activeCell.row !== clampedRow || activeCell.col !== clampedCol)) {
-        deactivateActiveCell(true);
+        const prev = activeCell;
+        const prevTd = cellElements.get(cellKey(prev.row, prev.col));
+        const prevTa = prevTd?.querySelector('textarea.cm-lp-table-input') as HTMLTextAreaElement | null;
+        const prevVal = prevTa?.value ?? getCellText(prev.row, prev.col);
+        activeCell = null;
+        host.classList.remove('cm-lp-table-editing');
+        if (prevTd) {
+          prevTd.classList.remove('cm-lp-table-cell-active');
+          renderCellContent(prevTd, prevVal);
+        }
+        if (prevVal !== getCellText(prev.row, prev.col)) {
+          const next = updateTableCell(currentTable, prev.row, prev.col, prevVal);
+          currentTable = next;
+          // Preserve focus on the clicked target cell across the TableWidget DOM remount
+          commitTable(next, { row: clampedRow, col: clampedCol });
+          return;
+        }
       }
 
       const td = cellElements.get(cellKey(clampedRow, clampedCol));
@@ -420,7 +436,9 @@ class TableWidget extends WidgetType {
       host.classList.add('cm-lp-table-editing');
       td.classList.add('cm-lp-table-cell-active');
 
-      const rawVal = getCellText(clampedRow, clampedCol).replace(/<br\s*\/?>/gi, '\n');
+      const rawVal = getCellText(clampedRow, clampedCol)
+        .replace(/<br\s*\/?>/gi, '\n')
+        .replace(/\\\|/g, '|');
       const input = document.createElement('textarea');
       input.className = 'cm-lp-table-input';
       input.rows = 1;
@@ -608,7 +626,10 @@ class TableWidget extends WidgetType {
     toolbar.appendChild(
       makeBtn('</>', translate(uiLang, 'table.editRawTitle'), () => {
         pendingTableFocus = null;
-        view.dispatch({ selection: { anchor: this.tableFrom } });
+        view.dispatch({
+          effects: setRawTableRange.of({ from: this.tableFrom, to: this.tableTo }),
+          selection: { anchor: this.tableFrom },
+        });
         view.focus();
       })
     );
@@ -743,6 +764,27 @@ export interface LivePreviewConfig {
   mermaidOptions?: MermaidOptions;
 }
 
+const setRawTableRange = StateEffect.define<{ from: number; to: number } | null>();
+
+const rawTableRangeField = StateField.define<{ from: number; to: number } | null>({
+  create: () => null,
+  update(value, tr) {
+    for (const effect of tr.effects) {
+      if (effect.is(setRawTableRange)) {
+        return effect.value;
+      }
+    }
+    if (!value) return null;
+    const from = tr.changes.mapPos(value.from, -1);
+    const to = tr.changes.mapPos(value.to, 1);
+    const sel = tr.state.selection.main;
+    if (!selectionTouches(sel.from, sel.to, from, to)) {
+      return null;
+    }
+    return { from, to };
+  },
+});
+
 const livePreviewConfigField = StateField.define<LivePreviewConfig>({
   create: () => ({ enabled: true, darkMode: false }),
   update(value, tr) {
@@ -781,7 +823,8 @@ export interface LivePreviewTokenSummary {
 export function inspectLivePreviewRanges(
   text: string,
   selFrom: number,
-  selTo: number
+  selTo: number,
+  options?: { rawTable?: boolean }
 ): LivePreviewTokenSummary {
   const hiddenHeadingPrefixes: LivePreviewTokenSummary['hiddenHeadingPrefixes'] = [];
   const hiddenInlineDelimiters: LivePreviewTokenSummary['hiddenInlineDelimiters'] = [];
@@ -795,8 +838,8 @@ export function inspectLivePreviewRanges(
   const normalized = text.replace(/\r\n?/g, '\n');
   const blocked: Array<[number, number]> = [];
 
-  // 1. Fenced code blocks (including ```mermaid)
-  const fenceRe = /(^|\n)(```|~~~)([^\n]*)\n([\s\S]*?)\n\2[ \t]*(?=\n|$)/g;
+  // 1. Fenced code blocks (including ```mermaid and empty code fences)
+  const fenceRe = /(^|\n)(```|~~~)([^\n]*)\n(?:([\s\S]*?)\n)?\2[ \t]*(?=\n|$)/g;
   let m: RegExpExecArray | null;
   while ((m = fenceRe.exec(normalized)) !== null) {
     const start = m.index + m[1].length;
@@ -837,9 +880,11 @@ export function inspectLivePreviewRanges(
     offset = to + 1;
   }
 
-  // 2b. GFM tables
+  // 2b. GFM tables: always render as visual table widget (Obsidian-style) unless raw source mode is toggled via </>
   for (const tbl of findGfmTableBlocks(lineEntries, isBlocked)) {
-    if (!selectionTouches(selFrom, selTo, tbl.start, tbl.end)) {
+    const isEditingRaw =
+      Boolean(options?.rawTable) && selectionTouches(selFrom, selTo, tbl.start, tbl.end);
+    if (!isEditingRaw) {
       blocked.push([tbl.start, tbl.end]);
       tableBlocks.push({ from: tbl.start, to: tbl.end });
     }
@@ -916,20 +961,7 @@ export function inspectLivePreviewRanges(
       protectedRanges.push([lineStart + listMatch[1].length, lineStart + listMatch[0].length]);
     }
 
-    // Inline math $...$
-    const inlineMathRe = /(?<!\\)\$([^\n$]+?)(?<!\\)\$/g;
-    while ((m = inlineMathRe.exec(line)) !== null) {
-      const from = lineStart + m.index;
-      const to = from + m[0].length;
-      if (overlapsAny(protectedRanges, from, to)) continue;
-      protectedRanges.push([from, to]);
-      if (!selectionTouches(selFrom, selTo, from, to)) {
-        replacedRanges.push([from, to]);
-        mathWidgets.push({ from, to, display: false });
-      }
-    }
-
-    // Inline code `code` or ``code with `tick` ``
+    // Inline code `code` or ``code with `tick` `` (parse BEFORE inline math so `$x$` stays code)
     const codeRe = /(?<!`)(`+)([^\n]+?)\1(?!`)/g;
     while ((m = codeRe.exec(line)) !== null) {
       const delimLen = m[1].length;
@@ -942,6 +974,19 @@ export function inspectLivePreviewRanges(
         replacedRanges.push([from, from + delimLen], [to - delimLen, to]);
         hiddenInlineDelimiters.push({ from, to: from + delimLen, kind: 'code' });
         hiddenInlineDelimiters.push({ from: to - delimLen, to, kind: 'code' });
+      }
+    }
+
+    // Inline math $...$
+    const inlineMathRe = /(?<!\\)\$([^\n$]+?)(?<!\\)\$/g;
+    while ((m = inlineMathRe.exec(line)) !== null) {
+      const from = lineStart + m.index;
+      const to = from + m[0].length;
+      if (overlapsAny(protectedRanges, from, to)) continue;
+      protectedRanges.push([from, to]);
+      if (!selectionTouches(selFrom, selTo, from, to)) {
+        replacedRanges.push([from, to]);
+        mathWidgets.push({ from, to, display: false });
       }
     }
 
@@ -1034,7 +1079,7 @@ function buildLivePreviewDecorations(state: EditorState): DecorationSet {
     blocked.some(([a, b]) => from < b && to > a);
 
   // 1. Fenced code blocks (hide ```lang fences when cursor outside; render ```mermaid as SVG widget)
-  const fenceRe = /(^|\n)(```|~~~)([^\n]*)\n([\s\S]*?)\n\2[ \t]*(?=\n|$)/g;
+  const fenceRe = /(^|\n)(```|~~~)([^\n]*)\n(?:([\s\S]*?)\n)?\2[ \t]*(?=\n|$)/g;
   let m: RegExpExecArray | null;
   while ((m = fenceRe.exec(text)) !== null) {
     const start = m.index + m[1].length;
@@ -1042,7 +1087,7 @@ function buildLivePreviewDecorations(state: EditorState): DecorationSet {
     blocked.push([start, end]);
     const lang = m[3].trim();
     const langLower = lang.toLowerCase();
-    const body = m[4].trim();
+    const body = (m[4] ?? '').trim();
     const cursorInside = selectionTouches(selFrom, selTo, start, end);
 
     if (langLower === 'mermaid' && body && !cursorInside) {
@@ -1109,14 +1154,20 @@ function buildLivePreviewDecorations(state: EditorState): DecorationSet {
     }
   }
 
-  // 2b. GFM tables: render as clean HTML table widget when cursor is outside
+  // 2b. GFM tables: always render as interactive Obsidian-style TableWidget unless </> source mode was explicitly toggled
   const docLines: Array<{ text: string; from: number; to: number }> = [];
   for (let ln = 1; ln <= doc.lines; ln++) {
     const lineObj = doc.line(ln);
     docLines.push({ text: lineObj.text, from: lineObj.from, to: lineObj.to });
   }
+  const rawTableRange = state.field(rawTableRangeField, false) ?? null;
   for (const tbl of findGfmTableBlocks(docLines, isBlocked)) {
-    if (!selectionTouches(selFrom, selTo, tbl.start, tbl.end)) {
+    const isEditingRaw =
+      rawTableRange !== null &&
+      selectionTouches(selFrom, selTo, tbl.start, tbl.end) &&
+      rawTableRange.from <= tbl.end &&
+      rawTableRange.to >= tbl.start;
+    if (!isEditingRaw) {
       blocked.push([tbl.start, tbl.end]);
       decos.push(
         Decoration.replace({
@@ -1299,6 +1350,26 @@ function buildLivePreviewDecorations(state: EditorState): DecorationSet {
       }
     }
 
+    // Inline code `code` or ``code with `tick` `` (parse BEFORE inline math so `$x$` stays code)
+    const codeRe = /(?<!`)(`+)([^\n]+?)\1(?!`)/g;
+    while ((m = codeRe.exec(line)) !== null) {
+      const delimLen = m[1].length;
+      if (m[2].startsWith('`') || m[2].endsWith('`')) continue;
+      const from = lineStart + m.index;
+      const to = from + m[0].length;
+      if (overlapsAny(protectedRanges, from, to) || overlapsAny(replacedRanges, from, to)) continue;
+      protectedRanges.push([from, to]);
+      decos.push(Decoration.mark({ class: 'cm-lp-code' }).range(from + delimLen, to - delimLen));
+      if (!selectionTouches(selFrom, selTo, from, to)) {
+        replacedRanges.push([from, from + delimLen], [to - delimLen, to]);
+        decos.push(Decoration.replace({}).range(from, from + delimLen));
+        decos.push(Decoration.replace({}).range(to - delimLen, to));
+      } else {
+        decos.push(Decoration.mark({ class: 'cm-lp-syntax' }).range(from, from + delimLen));
+        decos.push(Decoration.mark({ class: 'cm-lp-syntax' }).range(to - delimLen, to));
+      }
+    }
+
     // Inline math $...$
     const inlineMathRe = /(?<!\\)\$([^\n$]+?)(?<!\\)\$/g;
     while ((m = inlineMathRe.exec(line)) !== null) {
@@ -1318,26 +1389,6 @@ function buildLivePreviewDecorations(state: EditorState): DecorationSet {
       } else {
         decos.push(Decoration.mark({ class: 'cm-lp-syntax' }).range(from, from + 1));
         decos.push(Decoration.mark({ class: 'cm-lp-syntax' }).range(to - 1, to));
-      }
-    }
-
-    // Inline code `code` or ``code with `tick` `` (protect interior so * / _ inside code isn't formatted)
-    const codeRe = /(?<!`)(`+)([^\n]+?)\1(?!`)/g;
-    while ((m = codeRe.exec(line)) !== null) {
-      const delimLen = m[1].length;
-      if (m[2].startsWith('`') || m[2].endsWith('`')) continue;
-      const from = lineStart + m.index;
-      const to = from + m[0].length;
-      if (overlapsAny(protectedRanges, from, to) || overlapsAny(replacedRanges, from, to)) continue;
-      protectedRanges.push([from, to]);
-      decos.push(Decoration.mark({ class: 'cm-lp-code' }).range(from + delimLen, to - delimLen));
-      if (!selectionTouches(selFrom, selTo, from, to)) {
-        replacedRanges.push([from, from + delimLen], [to - delimLen, to]);
-        decos.push(Decoration.replace({}).range(from, from + delimLen));
-        decos.push(Decoration.replace({}).range(to - delimLen, to));
-      } else {
-        decos.push(Decoration.mark({ class: 'cm-lp-syntax' }).range(from, from + delimLen));
-        decos.push(Decoration.mark({ class: 'cm-lp-syntax' }).range(to - delimLen, to));
       }
     }
 
@@ -1436,7 +1487,9 @@ const livePreviewDecorationsField = StateField.define<DecorationSet>({
     return buildLivePreviewDecorations(state);
   },
   update(prev, tr) {
-    const configChanged = tr.effects.some((e) => e.is(setLivePreviewConfig));
+    const configChanged = tr.effects.some(
+      (e) => e.is(setLivePreviewConfig) || e.is(setRawTableRange)
+    );
     if (tr.docChanged || tr.selection || configChanged) {
       return buildLivePreviewDecorations(tr.state);
     }
@@ -1448,6 +1501,7 @@ const livePreviewDecorationsField = StateField.define<DecorationSet>({
 export function createLiveMarkdownExtension(initial: LivePreviewConfig) {
   return [
     livePreviewConfigField.init(() => initial),
+    rawTableRangeField,
     livePreviewDecorationsField,
   ];
 }

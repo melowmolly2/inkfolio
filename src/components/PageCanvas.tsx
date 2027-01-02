@@ -400,7 +400,6 @@ export const PageCanvas = memo(function PageCanvas({
   const activeSelection = selection && selection.pageId === page.id ? selection : null;
 
   const {
-    cancelActiveWindowDrag,
     handleSelectionMovePointerDown,
     handleSelectionScalePointerDown,
     handleAddSpaceDragPointerDown,
@@ -419,12 +418,19 @@ export const PageCanvas = memo(function PageCanvas({
   const handleInvalidateContexts = useCallback(() => {
     committedStateRef.current = null;
     activeCtxRef.current = null;
+    if (drawingRef.current.dwellTimer !== null) {
+      window.clearTimeout(drawingRef.current.dwellTimer);
+      drawingRef.current.dwellTimer = null;
+    }
+    if (drawingRef.current.active) {
+      drawingRef.current.active = false;
+      setPointerDrawingActive(false);
+    }
   }, []);
 
   const handleViewportHide = useCallback(() => {
     committedStateRef.current = null;
     activeCtxRef.current = null;
-    cancelActiveWindowDrag();
     touchPointersRef.current.clear();
     pinchDistRef.current = null;
     if (drawingRef.current.dwellTimer !== null) {
@@ -435,7 +441,7 @@ export const PageCanvas = memo(function PageCanvas({
       drawingRef.current.active = false;
       setPointerDrawingActive(false);
     }
-  }, [cancelActiveWindowDrag]);
+  }, []);
 
   const {
     isVisible,

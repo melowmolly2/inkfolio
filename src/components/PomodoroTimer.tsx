@@ -36,7 +36,7 @@ function playSoftChime(): void {
   }
 }
 
-export function formatPomodoroTime(totalSeconds: number): string {
+function formatPomodoroTime(totalSeconds: number): string {
   const clamped = Math.max(0, Math.floor(totalSeconds));
   const mins = Math.floor(clamped / 60);
   const secs = clamped % 60;
@@ -54,41 +54,55 @@ export function PomodoroTimer() {
   const [completedSessions, setCompletedSessions] = useState(0);
   const [customMin, setCustomMin] = useState('25');
   const containerRef = useRef<HTMLDivElement>(null);
+  const remainingRef = useRef<number>(MODE_SECONDS.focus);
+  const modeRef = useRef<PomodoroMode>('focus');
+
+  useEffect(() => {
+    remainingRef.current = remainingSec;
+  }, [remainingSec]);
+
+  useEffect(() => {
+    modeRef.current = mode;
+  }, [mode]);
 
   useEffect(() => {
     if (!running) return;
     const id = window.setInterval(() => {
-      setRemainingSec((prev) => {
-        if (prev <= 1) {
-          setRunning(false);
-          playSoftChime();
-          if (mode === 'focus') {
-            setCompletedSessions((c) => c + 1);
-            showToast(t('pomodoro.focusDone'));
-          } else {
-            showToast(t('pomodoro.breakDone'));
-          }
-          return 0;
+      const next = remainingRef.current - 1;
+      if (next <= 0) {
+        remainingRef.current = 0;
+        setRemainingSec(0);
+        setRunning(false);
+        playSoftChime();
+        if (modeRef.current === 'focus') {
+          setCompletedSessions((c) => c + 1);
+          showToast(t('pomodoro.focusDone'));
+        } else {
+          showToast(t('pomodoro.breakDone'));
         }
-        return prev - 1;
-      });
+      } else {
+        remainingRef.current = next;
+        setRemainingSec(next);
+      }
     }, 1000);
     return () => window.clearInterval(id);
-  }, [running, mode, t, showToast]);
+  }, [running, t, showToast]);
 
-  // Allow Command Palette to toggle Pomodoro via custom event
+  // Allow Command Palette to toggle Pomodoro via custom event without re-subscribing every second
   useEffect(() => {
     const onToggle = () => {
       setRunning((r) => {
-        if (!r && remainingSec === 0) {
-          setRemainingSec(MODE_SECONDS[mode]);
+        if (!r && remainingRef.current === 0) {
+          const resetSec = MODE_SECONDS[modeRef.current];
+          remainingRef.current = resetSec;
+          setRemainingSec(resetSec);
         }
         return !r;
       });
     };
     window.addEventListener('inkfolio:pomodoro:toggle', onToggle);
     return () => window.removeEventListener('inkfolio:pomodoro:toggle', onToggle);
-  }, [mode, remainingSec]);
+  }, []);
 
   useEffect(() => {
     if (!open) return;

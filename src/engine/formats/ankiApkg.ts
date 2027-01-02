@@ -26,11 +26,20 @@ const ANKI_MODEL_ID = 1712345678901;
 const ANKI_DEFAULT_DECK_ID = 1712345678902;
 
 function sanitizeFilename(name: string): string {
-  const cleaned = name
-    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
-    .replace(/\s+/g, ' ')
-    .trim();
+  const invalidChars = new Set(['<', '>', ':', '"', '/', '\\', '|', '?', '*']);
+  let replaced = '';
+  for (let i = 0; i < name.length; i++) {
+    const ch = name[i];
+    const code = name.charCodeAt(i);
+    replaced += code <= 0x1f || invalidChars.has(ch) ? '_' : ch;
+  }
+  const cleaned = replaced.replace(/\s+/g, ' ').trim();
   return cleaned || 'InkFolio-Deck';
+}
+
+function sanitizeAnkiField(value: string): string {
+  // Strip ASCII Unit Separator (0x1f) so Anki SQLite `notes.flds` column structure cannot be broken
+  return value.split(String.fromCharCode(0x1f)).join(' ');
 }
 
 function escapeHtml(text: string): string {
@@ -515,10 +524,11 @@ export async function buildAnkiApkgBytes(
       const noteId = nowMs + idx * 2;
       const cardId = nowMs + idx * 2 + 1;
       const guid = `ink${fnv1aHash32(`${deckName}:${entry.id}`).toString(36)}`;
-      const frontHtml = `<img src="${escapeHtml(entry.questionFilename)}" />`;
-      const backHtml = `<img src="${escapeHtml(entry.answerFilename)}" />`;
-      const pageLabel = entry.pageLabel;
-      const flds = `${frontHtml}\x1f${backHtml}\x1f${pageLabel}`;
+      const frontHtml = sanitizeAnkiField(`<img src="${escapeHtml(entry.questionFilename)}" />`);
+      const backHtml = sanitizeAnkiField(`<img src="${escapeHtml(entry.answerFilename)}" />`);
+      const safePageLabelPlain = sanitizeAnkiField(entry.pageLabel);
+      const safePageLabelHtml = escapeHtml(safePageLabelPlain);
+      const flds = `${frontHtml}\x1f${backHtml}\x1f${safePageLabelHtml}`;
       const tags = entry.tags && entry.tags.length > 0 ? ` ${entry.tags.join(' ')} ` : ' inkfolio ';
 
       noteStmt.run([
@@ -528,7 +538,7 @@ export async function buildAnkiApkgBytes(
         nowSec,
         tags,
         flds,
-        pageLabel,
+        safePageLabelPlain,
         fnv1aHash32(flds),
       ]);
       cardStmt.run([cardId, noteId, deckId, nowSec, idx + 1]);

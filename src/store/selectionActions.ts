@@ -337,17 +337,31 @@ export function createSelectionActions(
               : tb
           );
 
-          const imageBlocks = p.imageBlocks.map((ib) =>
-            iSet.has(ib.id)
-              ? {
-                  ...ib,
-                  x: tx(ib.x),
-                  y: ty(ib.y),
-                  width: Math.max(48, ib.width * Math.abs(scaleX)),
-                  height: Math.max(48, ib.height * Math.abs(scaleY)),
-                }
-              : ib
-          );
+          const imageBlocks = p.imageBlocks.map((ib) => {
+            if (!iSet.has(ib.id)) return ib;
+            const rotNorm = (((ib.rotation ?? 0) % 360) + 360) % 360;
+            const isQuarterTurn = rotNorm === 90 || rotNorm === 270;
+            if (isQuarterTurn) {
+              const cx = ib.x + ib.width / 2;
+              const cy = ib.y + ib.height / 2;
+              const nextW = Math.max(48, ib.width * Math.abs(scaleY));
+              const nextH = Math.max(48, ib.height * Math.abs(scaleX));
+              return {
+                ...ib,
+                x: tx(cx) - nextW / 2,
+                y: ty(cy) - nextH / 2,
+                width: nextW,
+                height: nextH,
+              };
+            }
+            return {
+              ...ib,
+              x: tx(ib.x),
+              y: ty(ib.y),
+              width: Math.max(48, ib.width * Math.abs(scaleX)),
+              height: Math.max(48, ib.height * Math.abs(scaleY)),
+            };
+          });
 
           const updatedPage = { ...p, strokes, textBlocks, imageBlocks };
           nextBBox = computeUnionBBox(updatedPage, sSet, tSet, iSet);

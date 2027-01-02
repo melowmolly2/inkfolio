@@ -1204,6 +1204,9 @@ export function usePointerEngine({
         pinchDistRef.current = null;
       }
     }
+    if (drawingRef.current.active && drawingRef.current.pointerId === ev.pointerId) {
+      finishStroke(ev);
+    }
   };
 
   return {

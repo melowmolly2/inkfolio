@@ -82,9 +82,13 @@ export function TextBlockItem({
 }: Props) {
   const { t } = useT();
   const { updateTextBlock, moveTextBlockToPage, deleteTextBlock, snapshotHistory } = useAppStore();
-  const [draft, setDraft] = useState<string | null>(null);
+  const [draftState, setDraftState] = useState<{ baseContent: string; value: string } | null>(null);
   const [mermaidMenuOpen, setMermaidMenuOpen] = useState(false);
-  const currentDraft = isEditing ? (draft ?? block.content) : block.content;
+  const currentDraft = isEditing
+    ? draftState && draftState.baseContent === block.content
+      ? draftState.value
+      : block.content
+    : block.content;
   const boxRef = useRef<HTMLDivElement>(null);
   const previewRef = useRef<HTMLDivElement>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
@@ -98,7 +102,7 @@ export function TextBlockItem({
     if (isEditing) return;
     draftRef.current = block.content;
     committedRef.current = false;
-    setDraft(block.content);
+    setDraftState({ baseContent: block.content, value: block.content });
     onRequestEdit();
   };
 
@@ -112,7 +116,7 @@ export function TextBlockItem({
     } else if (wasEditingRef.current && !committedRef.current) {
       // Save or prune draft if editing switched externally (e.g. clicking elsewhere in Text mode)
       committedRef.current = true;
-      const finalDraft = draftRef.current;
+      const finalDraft = editorRef.current?.flush() ?? draftRef.current;
       if (!finalDraft.trim()) {
         deleteTextBlock(pageId, block.id);
       } else if (finalDraft !== block.content) {
@@ -205,8 +209,9 @@ export function TextBlockItem({
   const commitEdit = () => {
     if (committedRef.current) return;
     committedRef.current = true;
-    const finalDraft = draftRef.current;
-    setDraft(null);
+    const finalDraft = editorRef.current?.flush() ?? draftRef.current;
+    draftRef.current = finalDraft;
+    setDraftState(null);
     onFinishEdit();
     const trimmed = finalDraft.trim();
     if (!trimmed) {
@@ -221,11 +226,12 @@ export function TextBlockItem({
   const expandToModal = () => {
     if (isEditing) {
       committedRef.current = true;
-      const finalDraft = draftRef.current;
+      const finalDraft = editorRef.current?.flush() ?? draftRef.current;
+      draftRef.current = finalDraft;
       if (finalDraft !== block.content) {
         updateTextBlock(pageId, block.id, { content: finalDraft }, false);
       }
-      setDraft(null);
+      setDraftState(null);
       onFinishEdit();
     }
     onRequestExpand();
@@ -424,7 +430,7 @@ export function TextBlockItem({
     }
     const next = draftRef.current + snippet;
     draftRef.current = next;
-    setDraft(next);
+    setDraftState({ baseContent: block.content, value: next });
   };
 
   const keepTextareaFocus = (e: React.MouseEvent) => {
@@ -934,7 +940,7 @@ export function TextBlockItem({
             value={currentDraft}
             onChange={(next) => {
               draftRef.current = next;
-              setDraft(next);
+              setDraftState({ baseContent: block.content, value: next });
             }}
             darkMode={darkMode}
             fontSizePx={block.fontSize * zoom}

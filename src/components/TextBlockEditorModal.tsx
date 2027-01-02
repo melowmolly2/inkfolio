@@ -100,14 +100,15 @@ export function TextBlockEditorModal({ pageId, block, darkMode, onClose }: Props
   const lineCount = content ? content.split('\n').length : 0;
   const charCount = content.length;
 
-  const handleSave = () => {
-    if (!content.trim()) {
+  const handleSave = (overrideContent?: string) => {
+    const flushed = overrideContent ?? editorRef.current?.flush() ?? content;
+    if (!flushed.trim()) {
       deleteTextBlock(pageId, block.id);
     } else {
       updateTextBlock(
         pageId,
         block.id,
-        { content, fontSize, fontFamily, color, bgColor },
+        { content: flushed, fontSize, fontFamily, color, bgColor },
         true
       );
     }
@@ -130,7 +131,15 @@ export function TextBlockEditorModal({ pageId, block, darkMode, onClose }: Props
 
   useEffect(() => {
     const onWinKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
       if (e.key === 'Escape') {
+        // Let SlashCommandMenu or active GFM table cell handle Escape first
+        if (
+          document.querySelector('[data-testid="slash-command-menu"]') ||
+          target?.classList.contains('cm-lp-table-input')
+        ) {
+          return;
+        }
         e.preventDefault();
         e.stopPropagation();
         handleCloseRef.current();
@@ -139,10 +148,10 @@ export function TextBlockEditorModal({ pageId, block, darkMode, onClose }: Props
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
         e.preventDefault();
         e.stopPropagation();
-        handleSaveRef.current();
+        const flushed = editorRef.current?.flush();
+        handleSaveRef.current(flushed);
         return;
       }
-      const target = e.target as HTMLElement | null;
       const inField =
         target &&
         (target.tagName === 'INPUT' ||
@@ -571,7 +580,7 @@ export function TextBlockEditorModal({ pageId, block, darkMode, onClose }: Props
             <button
               type="button"
               data-testid="text-editor-save-btn"
-              onClick={handleSave}
+              onClick={() => handleSave()}
               className="flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 font-medium text-white hover:bg-blue-700"
             >
               <FloppyDisk size={14} />
