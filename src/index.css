@@ -734,15 +734,103 @@
   display: block;
   width: 100%;
   min-height: 22px;
-  resize: none;
-  overflow: hidden;
   border: 0;
   outline: none;
   background: transparent;
   color: inherit;
   font: inherit;
   line-height: inherit;
-  padding: 0.15em 0.2em;
+  padding: 0.05em 0.1em;
+}
+
+.inkfolio-live-md .cm-lp-table-input .cm-editor {
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+}
+
+.inkfolio-live-md .cm-lp-table-input .cm-scroller {
+  overflow: visible;
+  font: inherit;
+  line-height: inherit;
+}
+
+.inkfolio-live-md .cm-lp-table-input .cm-content {
+  padding: 0;
+  min-height: 20px;
+}
+
+.inkfolio-live-md .cm-lp-table-input .cm-line {
+  padding: 0;
+}
+
+.inkfolio-live-md .cm-lp-math-live-preview {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 0.4em;
+  padding: 0.05em 0.4em;
+  border-radius: 5px;
+  background: rgba(59, 130, 246, 0.1);
+  border: 1px solid rgba(59, 130, 246, 0.25);
+  font-size: 0.92em;
+  vertical-align: middle;
+}
+
+.inkfolio-live-md .cm-lp-math-live-preview-block {
+  display: block;
+  margin: 0.35em 0 0.25em;
+  padding: 0.4em 0.6em;
+  text-align: center;
+}
+
+.inkfolio-live-md .cm-lp-hr-wrap {
+  padding: 0.45em 0;
+  cursor: text;
+}
+
+.inkfolio-live-md .cm-lp-hr {
+  border: 0;
+  border-top: 1.5px solid rgba(148, 163, 184, 0.45);
+  margin: 0;
+}
+
+.inkfolio-live-md .cm-lp-wikilink {
+  color: #7c3aed;
+  background: rgba(124, 58, 237, 0.1);
+  border-radius: 4px;
+  padding: 0.05em 0.3em;
+  font-weight: 500;
+  text-decoration: underline;
+  text-decoration-color: rgba(124, 58, 237, 0.4);
+  text-underline-offset: 2px;
+}
+
+[data-theme='dark'] .inkfolio-live-md .cm-lp-wikilink,
+[data-theme='amoled'] .inkfolio-live-md .cm-lp-wikilink,
+[data-theme='dracula'] .inkfolio-live-md .cm-lp-wikilink,
+[data-theme='monokai'] .inkfolio-live-md .cm-lp-wikilink,
+[data-theme='nord'] .inkfolio-live-md .cm-lp-wikilink {
+  color: #c4b5fd;
+  background: rgba(167, 139, 250, 0.14);
+}
+
+.inkfolio-live-md .cm-lp-tag {
+  color: #2563eb;
+  background: rgba(37, 99, 235, 0.1);
+  border-radius: 9999px;
+  padding: 0.05em 0.45em;
+  font-size: 0.88em;
+  font-weight: 500;
+}
+
+[data-theme='dark'] .inkfolio-live-md .cm-lp-tag,
+[data-theme='amoled'] .inkfolio-live-md .cm-lp-tag,
+[data-theme='dracula'] .inkfolio-live-md .cm-lp-tag,
+[data-theme='monokai'] .inkfolio-live-md .cm-lp-tag,
+[data-theme='nord'] .inkfolio-live-md .cm-lp-tag {
+  color: #93c5fd;
+  background: rgba(96, 165, 250, 0.15);
 }
 
 .inkfolio-live-md .cm-lp-table-empty {

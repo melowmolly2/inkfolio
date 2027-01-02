@@ -37,7 +37,7 @@ export function buildPastedTextBlock(
     content: normalized,
     fontSize: 16,
     fontFamily: 'sans',
-    color: '#1e293b',
+    color: '#18181b',
     bgColor: 'transparent',
   };
 }

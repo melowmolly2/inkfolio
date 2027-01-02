@@ -136,7 +136,7 @@ export function TextBlockEditorModal({ pageId, block, darkMode, onClose }: Props
         // Let SlashCommandMenu or active GFM table cell handle Escape first
         if (
           document.querySelector('[data-testid="slash-command-menu"]') ||
-          target?.classList.contains('cm-lp-table-input')
+          Boolean(target?.closest('.cm-lp-table-input'))
         ) {
           return;
         }

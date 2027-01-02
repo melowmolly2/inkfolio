@@ -163,13 +163,20 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorHandle, Props>(
         flush: () => {
           const view = viewRef.current;
           if (!view) return '';
-          const active = document.activeElement;
-          if (
-            active instanceof HTMLTextAreaElement &&
-            active.classList.contains('cm-lp-table-input') &&
-            view.dom.contains(active)
-          ) {
-            active.blur();
+          const cellInput = view.dom.querySelector('.cm-lp-table-input') as
+            | (HTMLElement & { __flushCell?: () => void })
+            | null;
+          if (cellInput?.__flushCell) {
+            cellInput.__flushCell();
+          } else {
+            const active = document.activeElement;
+            if (
+              active instanceof HTMLTextAreaElement &&
+              active.classList.contains('cm-lp-table-input') &&
+              view.dom.contains(active)
+            ) {
+              active.blur();
+            }
           }
           return view.state.doc.toString();
         },
@@ -301,6 +308,34 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorHandle, Props>(
               run: (v) => wrapEditorSelection(v, '`', '`'),
             },
             {
+              key: 'Mod-Shift-h',
+              run: (v) => wrapEditorSelection(v, '==', '=='),
+            },
+            {
+              key: 'Mod-Shift-s',
+              run: (v) => wrapEditorSelection(v, '~~', '~~'),
+            },
+            {
+              key: 'Mod-m',
+              run: (v) => wrapEditorSelection(v, '$', '$'),
+            },
+            {
+              key: 'Mod-k',
+              run: (v) => {
+                const sel = v.state.selection.main;
+                const selected = v.state.sliceDoc(sel.from, sel.to);
+                const label = selected || 'link';
+                const insert = `[${label}](https://)`;
+                const urlStart = sel.from + label.length + 3;
+                v.dispatch({
+                  changes: { from: sel.from, to: sel.to, insert },
+                  selection: { anchor: urlStart, head: urlStart + 'https://'.length },
+                });
+                v.focus();
+                return true;
+              },
+            },
+            {
               key: 'Mod-Enter',
               run: () => {
                 if (onCommitRef.current) {
@@ -326,6 +361,26 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorHandle, Props>(
             if (update.docChanged || update.selectionSet) {
               updateSlashMenu(update.view);
             }
+          }),
+          EditorView.inputHandler.of((v, from, to, text) => {
+            if (from === to) return false;
+            const pairMap: Record<string, string> = {
+              $: '$',
+              '*': '*',
+              '`': '`',
+              '~': '~',
+              '=': '=',
+              '(': ')',
+              '[': ']',
+            };
+            const closing = pairMap[text];
+            if (!closing) return false;
+            const selected = v.state.sliceDoc(from, to);
+            v.dispatch({
+              changes: { from, to, insert: `${text}${selected}${closing}` },
+              selection: { anchor: from + text.length, head: to + text.length },
+            });
+            return true;
           }),
           EditorView.domEventHandlers({
             blur: (e) => {

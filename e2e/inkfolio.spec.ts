@@ -1152,7 +1152,7 @@ test.describe('InkFolio E2E Suite', () => {
     const initialMd = [
       '| Col A | Col B |',
       '| --- | --- |',
-      '| one | two |',
+      '| Độc lập, không cần $\\sigma_1 = \\sigma_2$ | two |',
       '',
       '> [!TIP] Mẹo nhanh',
       '> Nội dung callout',
@@ -1171,20 +1171,23 @@ test.describe('InkFolio E2E Suite', () => {
     await page.keyboard.press('Control+End');
     await expect(tableWidget).toBeVisible();
 
-    // Click first body cell ("one"), type value with pipe `a | b` + XSS payload
+    // Click first body cell containing LaTeX -> LaTeX stays rendered as KaTeX while editing untouched text (Obsidian-style)
     const firstBodyCell = tableWidget.locator('tbody tr').first().locator('td').nth(0);
-    await firstBodyCell.click();
-    const cellInput = tableWidget.locator('textarea.cm-lp-table-input').first();
-    await expect(cellInput).toBeVisible();
-    await cellInput.fill('a | b <img src=x onerror=alert(1)>');
+    await firstBodyCell.click({ position: { x: 10, y: 12 } });
+    const cellEditor = tableWidget.locator('.cm-lp-table-input .cm-content').first();
+    await expect(cellEditor).toBeVisible();
+    await expect(tableWidget.locator('.cm-lp-table-input .katex').first()).toBeVisible();
 
-    // Click second body cell ("two") directly while editing first cell -> focus must move to second cell's textarea (not BODY)
+    // Replace cell content with pipe `a | b` + XSS payload
+    await cellEditor.fill('a | b <img src=x onerror=alert(1)>');
+
+    // Click second body cell ("two") directly while editing first cell -> focus must move to second cell's editor (not BODY)
     const secondBodyCell = tableWidget.locator('tbody tr').first().locator('td').nth(1);
     await secondBodyCell.click();
-    const activeInput = firstPage.locator('.cm-lp-table textarea.cm-lp-table-input').first();
+    const activeInput = firstPage.locator('.cm-lp-table .cm-lp-table-input .cm-content').first();
     await expect(activeInput).toBeVisible();
     await expect(activeInput).toBeFocused();
-    await expect(activeInput).toHaveValue('two');
+    await expect(activeInput).toContainText('two');
 
     // Table must still have exactly 2 columns (pipe did not split into 3 columns)
     await expect(firstPage.locator('.cm-lp-table thead th')).toHaveCount(2);

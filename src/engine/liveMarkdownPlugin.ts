@@ -1,5 +1,6 @@
 import {
   EditorState,
+  Prec,
   Range,
   StateEffect,
   StateField,
@@ -8,8 +9,10 @@ import {
   Decoration,
   type DecorationSet,
   EditorView,
+  keymap,
   WidgetType,
 } from '@codemirror/view';
+import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import DOMPurify from 'dompurify';
 import katex from 'katex';
 import { detectInitialLanguage, translate } from '../i18n/translations';
@@ -309,6 +312,73 @@ class ImageLinkWidget extends WidgetType {
   }
 }
 
+class LiveMathPreviewWidget extends WidgetType {
+  readonly latex: string;
+  readonly display: boolean;
+  constructor(latex: string, display: boolean) {
+    super();
+    this.latex = latex;
+    this.display = display;
+  }
+  eq(other: LiveMathPreviewWidget): boolean {
+    return other.latex === this.latex && other.display === this.display;
+  }
+  toDOM(): HTMLElement {
+    const el = document.createElement(this.display ? 'div' : 'span');
+    el.className = this.display
+      ? 'cm-lp-math-live-preview cm-lp-math-live-preview-block'
+      : 'cm-lp-math-live-preview';
+    el.setAttribute('aria-hidden', 'true');
+    try {
+      const rendered = katex.renderToString(this.latex, {
+        displayMode: this.display,
+        throwOnError: false,
+        strict: 'ignore',
+        trust: false,
+      });
+      el.innerHTML =
+        typeof DOMPurify?.sanitize === 'function'
+          ? DOMPurify.sanitize(rendered, {
+              USE_PROFILES: { html: true, mathMl: true, svg: true },
+              ADD_TAGS: ['semantics', 'annotation'],
+              ADD_ATTR: ['encoding', 'aria-hidden', 'xmlns'],
+            })
+          : rendered;
+    } catch {
+      el.textContent = this.latex;
+    }
+    return el;
+  }
+  ignoreEvent(): boolean {
+    return true;
+  }
+}
+
+function wrapMiniCellSelection(v: EditorView, before: string, after: string): boolean {
+  const sel = v.state.selection.main;
+  const selected = v.state.sliceDoc(sel.from, sel.to);
+  if (
+    selected.length >= before.length + after.length &&
+    selected.startsWith(before) &&
+    selected.endsWith(after)
+  ) {
+    const inner = selected.slice(before.length, selected.length - after.length);
+    v.dispatch({
+      changes: { from: sel.from, to: sel.to, insert: inner },
+      selection: { anchor: sel.from, head: sel.from + inner.length },
+    });
+  } else {
+    v.dispatch({
+      changes: { from: sel.from, to: sel.to, insert: `${before}${selected}${after}` },
+      selection: {
+        anchor: sel.from + before.length,
+        head: sel.from + before.length + selected.length,
+      },
+    });
+  }
+  return true;
+}
+
 let pendingTableFocus: { tableFrom: number; row: number; col: number } | null = null;
 
 class TableWidget extends WidgetType {
@@ -346,8 +416,24 @@ class TableWidget extends WidgetType {
 
     let currentTable: ParsedGfmTable = parsed;
     let activeCell: { row: number; col: number } | null = null;
+    let activeCellView: EditorView | null = null;
     const cellElements = new Map<string, HTMLTableCellElement>();
     const cellKey = (r: number, c: number) => `${r}:${c}`;
+
+    const destroyActiveCellView = () => {
+      if (activeCellView) {
+        try {
+          activeCellView.destroy();
+        } catch {
+          // Ignore teardown errors
+        }
+        activeCellView = null;
+      }
+    };
+
+    (host as HTMLElement & { __destroyTable?: () => void }).__destroyTable = () => {
+      destroyActiveCellView();
+    };
 
     const commitTable = (
       nextTable: ParsedGfmTable,
@@ -384,13 +470,18 @@ class TableWidget extends WidgetType {
       return currentTable.rows[row]?.[col] ?? '';
     };
 
+    const getActiveCellValue = (row: number, col: number): string => {
+      if (activeCellView) return activeCellView.state.doc.toString();
+      return getCellText(row, col);
+    };
+
     const deactivateActiveCell = (commitValue: boolean, overrideValue?: string) => {
       if (!activeCell) return;
       const { row, col } = activeCell;
       const td = cellElements.get(cellKey(row, col));
-      const textarea = td?.querySelector('textarea.cm-lp-table-input') as HTMLTextAreaElement | null;
-      const value = overrideValue ?? textarea?.value ?? getCellText(row, col);
+      const value = overrideValue ?? getActiveCellValue(row, col);
       activeCell = null;
+      destroyActiveCellView();
       host.classList.remove('cm-lp-table-editing');
       if (td) {
         td.classList.remove('cm-lp-table-cell-active');
@@ -403,7 +494,11 @@ class TableWidget extends WidgetType {
       }
     };
 
-    const activateCell = (row: number, col: number) => {
+    const activateCell = (
+      row: number,
+      col: number,
+      clickCoords?: { x: number; y: number }
+    ) => {
       const maxRow = currentTable.rows.length - 1;
       const maxCol = currentTable.headers.length - 1;
       const clampedRow = Math.max(-1, Math.min(maxRow, row));
@@ -412,9 +507,9 @@ class TableWidget extends WidgetType {
       if (activeCell && (activeCell.row !== clampedRow || activeCell.col !== clampedCol)) {
         const prev = activeCell;
         const prevTd = cellElements.get(cellKey(prev.row, prev.col));
-        const prevTa = prevTd?.querySelector('textarea.cm-lp-table-input') as HTMLTextAreaElement | null;
-        const prevVal = prevTa?.value ?? getCellText(prev.row, prev.col);
+        const prevVal = getActiveCellValue(prev.row, prev.col);
         activeCell = null;
+        destroyActiveCellView();
         host.classList.remove('cm-lp-table-editing');
         if (prevTd) {
           prevTd.classList.remove('cm-lp-table-cell-active');
@@ -439,109 +534,198 @@ class TableWidget extends WidgetType {
       const rawVal = getCellText(clampedRow, clampedCol)
         .replace(/<br\s*\/?>/gi, '\n')
         .replace(/\\\|/g, '|');
-      const input = document.createElement('textarea');
-      input.className = 'cm-lp-table-input';
-      input.rows = 1;
-      input.value = rawVal;
 
-      const autoSize = () => {
-        input.style.height = 'auto';
-        input.style.height = `${Math.max(22, input.scrollHeight)}px`;
+      const inputHost = document.createElement('div');
+      inputHost.className = 'cm-lp-table-input';
+      (inputHost as HTMLElement & { __flushCell?: () => void }).__flushCell = () => {
+        deactivateActiveCell(true);
       };
 
       let handledByKey = false;
+      const parentCfg = view.state.field(livePreviewConfigField, false) ?? {
+        enabled: true,
+        darkMode: false,
+      };
 
-      input.addEventListener('input', autoSize);
-      input.addEventListener('mousedown', (e) => {
-        e.stopPropagation();
-      });
-
-      input.addEventListener('keydown', (e) => {
-        e.stopPropagation();
-
-        if (e.key === 'Escape') {
-          e.preventDefault();
-          handledByKey = true;
-          const next = updateTableCell(currentTable, clampedRow, clampedCol, input.value);
-          currentTable = next;
-          const changed = serializeGfmTable(next) !== this.source;
-          activeCell = null;
-          host.classList.remove('cm-lp-table-editing');
-          td.classList.remove('cm-lp-table-cell-active');
-          renderCellContent(td, input.value);
-          if (changed) {
-            commitTable(next, null);
-          }
-          return;
-        }
-
-        if (e.key === 'Tab') {
-          e.preventDefault();
-          handledByKey = true;
-          const updated = updateTableCell(currentTable, clampedRow, clampedCol, input.value);
-          currentTable = updated;
-          const colCount = updated.headers.length;
-          const rowCount = updated.rows.length;
-
-          if (e.shiftKey) {
-            let prevRow = clampedRow;
-            let prevCol = clampedCol - 1;
-            if (prevCol < 0) {
-              prevRow -= 1;
-              prevCol = colCount - 1;
-            }
-            if (prevRow < -1) {
-              commitTable(updated, null);
-            } else {
-              commitTable(updated, { row: prevRow, col: prevCol });
-            }
-          } else {
-            let nextRow = clampedRow;
-            let nextCol = clampedCol + 1;
-            if (nextCol >= colCount) {
-              nextRow += 1;
-              nextCol = 0;
-            }
-            if (nextRow >= rowCount) {
-              // Tab past last cell adds a new row automatically (like Obsidian)
-              const withNewRow = addTableRow(updated);
-              currentTable = withNewRow;
-              commitTable(withNewRow, { row: rowCount, col: 0 });
-            } else {
-              commitTable(updated, { row: nextRow, col: nextCol });
-            }
-          }
-          return;
-        }
-
-        if (e.key === 'Enter' && !e.shiftKey) {
-          e.preventDefault();
-          handledByKey = true;
-          const updated = updateTableCell(currentTable, clampedRow, clampedCol, input.value);
-          currentTable = updated;
-          const nextRow = clampedRow + 1;
-          if (nextRow >= updated.rows.length) {
-            const withNewRow = addTableRow(updated);
-            currentTable = withNewRow;
-            commitTable(withNewRow, { row: updated.rows.length, col: clampedCol });
-          } else {
-            commitTable(updated, { row: nextRow, col: clampedCol });
-          }
-        }
-      });
-
-      input.addEventListener('blur', (e) => {
-        if (handledByKey) return;
-        const related = e.relatedTarget as Node | null;
-        if (related && host.contains(related)) return;
-        deactivateActiveCell(true, input.value);
+      const cellState = EditorState.create({
+        doc: rawVal,
+        extensions: [
+          EditorView.lineWrapping,
+          history(),
+          createLiveMarkdownExtension({
+            enabled: true,
+            darkMode: parentCfg.darkMode,
+            mermaidOptions: parentCfg.mermaidOptions,
+          }),
+          Prec.highest(
+            keymap.of([
+              {
+                key: 'Escape',
+                run: (cv) => {
+                  handledByKey = true;
+                  const val = cv.state.doc.toString();
+                  const next = updateTableCell(currentTable, clampedRow, clampedCol, val);
+                  currentTable = next;
+                  const changed = serializeGfmTable(next) !== this.source;
+                  activeCell = null;
+                  destroyActiveCellView();
+                  host.classList.remove('cm-lp-table-editing');
+                  td.classList.remove('cm-lp-table-cell-active');
+                  renderCellContent(td, val);
+                  if (changed) {
+                    commitTable(next, null);
+                  }
+                  return true;
+                },
+              },
+              {
+                key: 'Tab',
+                run: (cv) => {
+                  handledByKey = true;
+                  const val = cv.state.doc.toString();
+                  const updated = updateTableCell(currentTable, clampedRow, clampedCol, val);
+                  currentTable = updated;
+                  const colCount = updated.headers.length;
+                  const rowCount = updated.rows.length;
+                  let nextRow = clampedRow;
+                  let nextCol = clampedCol + 1;
+                  if (nextCol >= colCount) {
+                    nextRow += 1;
+                    nextCol = 0;
+                  }
+                  destroyActiveCellView();
+                  activeCell = null;
+                  if (nextRow >= rowCount) {
+                    const withNewRow = addTableRow(updated);
+                    currentTable = withNewRow;
+                    commitTable(withNewRow, { row: rowCount, col: 0 });
+                  } else {
+                    commitTable(updated, { row: nextRow, col: nextCol });
+                  }
+                  return true;
+                },
+              },
+              {
+                key: 'Shift-Tab',
+                run: (cv) => {
+                  handledByKey = true;
+                  const val = cv.state.doc.toString();
+                  const updated = updateTableCell(currentTable, clampedRow, clampedCol, val);
+                  currentTable = updated;
+                  const colCount = updated.headers.length;
+                  let prevRow = clampedRow;
+                  let prevCol = clampedCol - 1;
+                  if (prevCol < 0) {
+                    prevRow -= 1;
+                    prevCol = colCount - 1;
+                  }
+                  destroyActiveCellView();
+                  activeCell = null;
+                  if (prevRow < -1) {
+                    commitTable(updated, null);
+                  } else {
+                    commitTable(updated, { row: prevRow, col: prevCol });
+                  }
+                  return true;
+                },
+              },
+              {
+                key: 'Enter',
+                run: (cv) => {
+                  handledByKey = true;
+                  const val = cv.state.doc.toString();
+                  const updated = updateTableCell(currentTable, clampedRow, clampedCol, val);
+                  currentTable = updated;
+                  const nextRow = clampedRow + 1;
+                  destroyActiveCellView();
+                  activeCell = null;
+                  if (nextRow >= updated.rows.length) {
+                    const withNewRow = addTableRow(updated);
+                    currentTable = withNewRow;
+                    commitTable(withNewRow, { row: updated.rows.length, col: clampedCol });
+                  } else {
+                    commitTable(updated, { row: nextRow, col: clampedCol });
+                  }
+                  return true;
+                },
+              },
+              {
+                key: 'Shift-Enter',
+                run: (cv) => {
+                  const sel = cv.state.selection.main;
+                  cv.dispatch({
+                    changes: { from: sel.from, to: sel.to, insert: '\n' },
+                    selection: { anchor: sel.from + 1 },
+                  });
+                  return true;
+                },
+              },
+              { key: 'Mod-b', run: (cv) => wrapMiniCellSelection(cv, '**', '**') },
+              { key: 'Mod-i', run: (cv) => wrapMiniCellSelection(cv, '*', '*') },
+              { key: 'Mod-e', run: (cv) => wrapMiniCellSelection(cv, '`', '`') },
+              { key: 'Mod-Shift-h', run: (cv) => wrapMiniCellSelection(cv, '==', '==') },
+              { key: 'Mod-m', run: (cv) => wrapMiniCellSelection(cv, '$', '$') },
+            ])
+          ),
+          keymap.of([...defaultKeymap, ...historyKeymap]),
+          EditorView.inputHandler.of((cv, from, to, text) => {
+            if (from === to) return false;
+            const pairs: Record<string, string> = {
+              $: '$',
+              '*': '*',
+              '`': '`',
+              '~': '~',
+              '=': '=',
+              '(': ')',
+              '[': ']',
+            };
+            const closing = pairs[text];
+            if (!closing) return false;
+            const selected = cv.state.sliceDoc(from, to);
+            cv.dispatch({
+              changes: { from, to, insert: `${text}${selected}${closing}` },
+              selection: { anchor: from + text.length, head: to + text.length },
+            });
+            return true;
+          }),
+          EditorView.domEventHandlers({
+            mousedown: (e) => {
+              e.stopPropagation();
+              return false;
+            },
+            keydown: (e) => {
+              e.stopPropagation();
+              return false;
+            },
+            focusout: (e) => {
+              if (handledByKey) return false;
+              const related = e.relatedTarget as Node | null;
+              if (related && (inputHost.contains(related) || host.contains(related))) {
+                return false;
+              }
+              deactivateActiveCell(true);
+              return false;
+            },
+          }),
+        ],
       });
 
       td.innerHTML = '';
-      td.appendChild(input);
-      autoSize();
-      input.focus();
-      input.setSelectionRange(input.value.length, input.value.length);
+      td.appendChild(inputHost);
+
+      const cellView = new EditorView({ state: cellState, parent: inputHost });
+      activeCellView = cellView;
+
+      // Place caret at clicked position (keeps untouched LaTeX rendered like Obsidian!)
+      let initialPos = rawVal.trimEnd().endsWith('$') ? 0 : rawVal.length;
+      if (clickCoords) {
+        const hitPos = cellView.posAtCoords(clickCoords);
+        if (typeof hitPos === 'number') {
+          initialPos = Math.max(0, Math.min(rawVal.length, hitPos));
+        }
+      }
+      cellView.dispatch({ selection: { anchor: initialPos } });
+      cellView.focus();
     };
 
     // Compact Obsidian-style table toolbar (shown on hover / active edit)
@@ -560,11 +744,9 @@ class TableWidget extends WidgetType {
         e.stopPropagation();
         // Flush any active cell edit before mutating table structure
         if (activeCell) {
-          const td = cellElements.get(cellKey(activeCell.row, activeCell.col));
-          const ta = td?.querySelector('textarea.cm-lp-table-input') as HTMLTextAreaElement | null;
-          if (ta) {
-            currentTable = updateTableCell(currentTable, activeCell.row, activeCell.col, ta.value);
-          }
+          const val = getActiveCellValue(activeCell.row, activeCell.col);
+          currentTable = updateTableCell(currentTable, activeCell.row, activeCell.col, val);
+          destroyActiveCellView();
         }
         onClick();
       });
@@ -653,7 +835,7 @@ class TableWidget extends WidgetType {
         if (activeCell?.row === -1 && activeCell?.col === colIdx) return;
         e.preventDefault();
         e.stopPropagation();
-        activateCell(-1, colIdx);
+        activateCell(-1, colIdx, { x: e.clientX, y: e.clientY });
       });
       cellElements.set(cellKey(-1, colIdx), th);
       headerTr.appendChild(th);
@@ -675,7 +857,7 @@ class TableWidget extends WidgetType {
           if (activeCell?.row === rowIdx && activeCell?.col === colIdx) return;
           e.preventDefault();
           e.stopPropagation();
-          activateCell(rowIdx, colIdx);
+          activateCell(rowIdx, colIdx, { x: e.clientX, y: e.clientY });
         });
         cellElements.set(cellKey(rowIdx, colIdx), td);
         tr.appendChild(td);
@@ -696,6 +878,9 @@ class TableWidget extends WidgetType {
     }
 
     return host;
+  }
+  destroy(dom: HTMLElement): void {
+    (dom as HTMLElement & { __destroyTable?: () => void }).__destroyTable?.();
   }
   ignoreEvent(event: Event): boolean {
     return event.type !== 'click';
@@ -1140,8 +1325,8 @@ function buildLivePreviewDecorations(state: EditorState): DecorationSet {
     const expr = m[1].trim();
     if (!expr) continue;
 
+    const isMultiLine = text.slice(start, end).includes('\n');
     if (!selectionTouches(selFrom, selTo, start, end)) {
-      const isMultiLine = text.slice(start, end).includes('\n');
       decos.push(
         Decoration.replace({
           widget: new MathWidget(expr, true, start + 2),
@@ -1151,6 +1336,15 @@ function buildLivePreviewDecorations(state: EditorState): DecorationSet {
     } else {
       decos.push(Decoration.mark({ class: 'cm-lp-syntax' }).range(start, start + 2));
       decos.push(Decoration.mark({ class: 'cm-lp-syntax' }).range(end - 2, end));
+      if (expr) {
+        decos.push(
+          Decoration.widget({
+            widget: new LiveMathPreviewWidget(expr, true),
+            side: 1,
+            block: isMultiLine,
+          }).range(end)
+        );
+      }
     }
   }
 
@@ -1389,6 +1583,45 @@ function buildLivePreviewDecorations(state: EditorState): DecorationSet {
       } else {
         decos.push(Decoration.mark({ class: 'cm-lp-syntax' }).range(from, from + 1));
         decos.push(Decoration.mark({ class: 'cm-lp-syntax' }).range(to - 1, to));
+        decos.push(
+          Decoration.widget({
+            widget: new LiveMathPreviewWidget(expr, false),
+            side: 1,
+          }).range(to)
+        );
+      }
+    }
+
+    // Obsidian Wikilinks [[Target]] or [[Target|Alias]]
+    const wikiRe = /\[\[([^\]|\n]+)(?:\|([^\]\n]+))?\]\]/g;
+    while ((m = wikiRe.exec(line)) !== null) {
+      const from = lineStart + m.index;
+      const to = from + m[0].length;
+      if (overlapsAny(protectedRanges, from, to) || overlapsAny(replacedRanges, from, to)) continue;
+      protectedRanges.push([from, to]);
+      const hasAlias = typeof m[2] === 'string';
+      const visibleStart = hasAlias ? from + 2 + m[1].length + 1 : from + 2;
+      const visibleEnd = to - 2;
+      decos.push(Decoration.mark({ class: 'cm-lp-wikilink' }).range(visibleStart, visibleEnd));
+      if (!selectionTouches(selFrom, selTo, from, to)) {
+        replacedRanges.push([from, visibleStart], [visibleEnd, to]);
+        decos.push(Decoration.replace({}).range(from, visibleStart));
+        decos.push(Decoration.replace({}).range(visibleEnd, to));
+      } else {
+        decos.push(Decoration.mark({ class: 'cm-lp-syntax' }).range(from, visibleStart));
+        decos.push(Decoration.mark({ class: 'cm-lp-syntax' }).range(visibleEnd, to));
+      }
+    }
+
+    // Obsidian inline #tags (not headings, not inside code/math/links)
+    if (!/^\s*#/.test(line)) {
+      const tagRe = /(?:^|(?<=\s))(#[a-zA-Z0-9_\u00C0-\u024F\u1E00-\u1EFF][a-zA-Z0-9_\u00C0-\u024F\u1E00-\u1EFF/-]*)/g;
+      while ((m = tagRe.exec(line)) !== null) {
+        const from = lineStart + m.index;
+        const to = from + m[1].length;
+        if (overlapsAny(protectedRanges, from, to) || overlapsAny(replacedRanges, from, to)) continue;
+        protectedRanges.push([from, to]);
+        decos.push(Decoration.mark({ class: 'cm-lp-tag' }).range(from, to));
       }
     }
 
