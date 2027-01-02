@@ -11,6 +11,7 @@ import {
   X,
 } from '@phosphor-icons/react';
 import {
+  collectNotebookNoteCards,
   collectNotebookTapeCards,
   computeRecallDeckStats,
   formatIntervalLabel,
@@ -18,11 +19,13 @@ import {
   recordCardReview,
   resetNotebookRecallProgress,
   sortCardsForReview,
+  type RecallCard,
   type RecallCardProgress,
   type ReviewRating,
 } from '../engine/activeRecall';
 import { renderPageCompositeCanvas } from '../engine/export';
 import { renderTapeCardCropCanvas } from '../engine/formats/ankiApkg';
+import { renderMarkdownWithMath } from '../engine/markdownMath';
 import { useT } from '../i18n';
 import { useAppStore } from '../store/useAppStore';
 
@@ -49,6 +52,7 @@ function ActiveRecallModalContent() {
   const [progressMap, setProgressMap] = useState<Record<string, RecallCardProgress>>(() =>
     loadRecallProgressMap()
   );
+  const [sourceMode, setSourceMode] = useState<'tape' | 'notes' | 'all'>('tape');
   const [dueOnly, setDueOnly] = useState(true);
   const [fullPageView, setFullPageView] = useState(false);
   const [revealed, setRevealed] = useState(false);
@@ -78,10 +82,21 @@ function ActiveRecallModalContent() {
 
   const effectiveTheme = useLightPaper ? 'light' : themeId;
 
-  const allCards = useMemo(() => {
+  const tapeCards = useMemo(() => {
     if (!activeNb) return [];
     return collectNotebookTapeCards(activeNb, progressMap);
   }, [activeNb, progressMap]);
+
+  const noteCards = useMemo(() => {
+    if (!activeNb) return [];
+    return collectNotebookNoteCards(activeNb, progressMap);
+  }, [activeNb, progressMap]);
+
+  const allCards: RecallCard[] = useMemo(() => {
+    if (sourceMode === 'tape') return tapeCards;
+    if (sourceMode === 'notes') return noteCards;
+    return [...tapeCards, ...noteCards];
+  }, [sourceMode, tapeCards, noteCards]);
 
   const stats = useMemo(() => computeRecallDeckStats(allCards), [allCards]);
 
@@ -93,9 +108,9 @@ function ActiveRecallModalContent() {
   const safeCursor = queue.length > 0 ? Math.min(cursor, queue.length - 1) : 0;
   const currentCard = queue[safeCursor] ?? null;
 
-  // Render current card preview image (using cached page composite canvas)
+  // Render current tape card preview image (using cached page composite canvas)
   useEffect(() => {
-    if (!currentCard) {
+    if (!currentCard || currentCard.kind === 'note') {
       return;
     }
     let cancelled = false;
@@ -277,7 +292,7 @@ function ActiveRecallModalContent() {
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              disabled={exporting || allCards.length === 0}
+              disabled={exporting || tapeCards.length === 0}
               onClick={() => void handleExportAnki()}
               className="flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 text-xs font-medium text-zinc-700 hover:border-blue-400 hover:bg-blue-50/60 hover:text-blue-700 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
             >
@@ -316,6 +331,33 @@ function ActiveRecallModalContent() {
           </div>
 
           <div className="flex items-center gap-2">
+            <div className="flex items-center rounded-md border border-zinc-200 bg-white p-0.5 dark:border-zinc-700 dark:bg-zinc-800">
+              {(
+                [
+                  { id: 'tape', label: `${t('recall.sourceTape')} (${tapeCards.length})` },
+                  { id: 'notes', label: `${t('recall.sourceNotes')} (${noteCards.length})` },
+                  { id: 'all', label: `${t('recall.sourceAll')} (${tapeCards.length + noteCards.length})` },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  data-testid={`recall-source-${tab.id}`}
+                  onClick={() => {
+                    setSourceMode(tab.id);
+                    setCursor(0);
+                    setRevealed(false);
+                  }}
+                  className={`rounded px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                    sourceMode === tab.id
+                      ? 'bg-blue-600 text-white'
+                      : 'text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-700'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
             <button
               type="button"
               onClick={() => {
@@ -371,6 +413,20 @@ function ActiveRecallModalContent() {
               <p className="max-w-sm text-xs text-zinc-500">
                 {t('recall.emptyDesc')}
               </p>
+              {sourceMode === 'tape' && noteCards.length > 0 && (
+                <button
+                  type="button"
+                  data-testid="recall-switch-auto-notes"
+                  onClick={() => {
+                    setSourceMode('notes');
+                    setCursor(0);
+                    setRevealed(false);
+                  }}
+                  className="mt-1 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+                >
+                  {t('recall.reviewAutoNotes', { count: noteCards.length })}
+                </button>
+              )}
             </div>
           ) : !currentCard ? (
             <div className="flex flex-col items-center justify-center gap-3 py-14 text-center">
@@ -428,30 +484,72 @@ function ActiveRecallModalContent() {
                 </button>
               </div>
 
-              {/* Card image viewport */}
-              <button
-                type="button"
-                onClick={() => setRevealed((v) => !v)}
-                className="group relative flex min-h-[240px] w-full items-center justify-center overflow-hidden rounded-xl border border-zinc-200 bg-zinc-100 p-3 shadow-inner transition-colors hover:border-blue-400 dark:border-zinc-700 dark:bg-zinc-950"
-              >
-                {renderLoading || !cardImageUrl ? (
-                  <div className="text-xs text-zinc-400">
-                    {t('recall.renderingCard')}
+              {/* Card viewport: Study Tape image OR Auto-extracted Markdown Q&A */}
+              {currentCard.kind === 'note' ? (
+                <div
+                  data-testid="recall-note-card"
+                  onClick={() => setRevealed((v) => !v)}
+                  className="group relative flex min-h-[240px] w-full cursor-pointer flex-col justify-center gap-4 rounded-xl border border-zinc-200 bg-zinc-50/90 p-6 text-left shadow-inner transition-colors hover:border-blue-400 dark:border-zinc-700 dark:bg-zinc-950"
+                >
+                  <div>
+                    <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-blue-600 dark:text-blue-400">
+                      {t('recall.questionLabel')}
+                    </div>
+                    <div
+                      className="markdown-body text-base font-semibold text-zinc-900 dark:text-zinc-100"
+                      dangerouslySetInnerHTML={{
+                        __html: renderMarkdownWithMath(currentCard.question),
+                      }}
+                    />
                   </div>
-                ) : (
-                  <img
-                    src={cardImageUrl}
-                    alt={revealed ? 'Answer' : 'Question'}
-                    className="max-h-[50vh] w-auto rounded-lg object-contain shadow-sm"
-                  />
-                )}
-                <span className="absolute right-3 bottom-3 flex items-center gap-1 rounded-full bg-zinc-900/75 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-xs">
-                  {revealed ? <EyeSlash size={12} /> : <Eye size={12} />}
-                  <span>
-                    {revealed ? t('recall.hideAnswer') : t('recall.revealAnswer')}
+                  {revealed && (
+                    <div
+                      data-testid="recall-note-answer"
+                      className="border-t border-zinc-200 pt-4 dark:border-zinc-800"
+                    >
+                      <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                        {t('recall.answerLabel')}
+                      </div>
+                      <div
+                        className="markdown-body text-sm text-zinc-700 dark:text-zinc-200"
+                        dangerouslySetInnerHTML={{
+                          __html: renderMarkdownWithMath(currentCard.answer),
+                        }}
+                      />
+                    </div>
+                  )}
+                  <span className="absolute right-3 bottom-3 flex items-center gap-1 rounded-full bg-zinc-900/75 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-xs">
+                    {revealed ? <EyeSlash size={12} /> : <Eye size={12} />}
+                    <span>
+                      {revealed ? t('recall.hideAnswer') : t('recall.revealAnswer')}
+                    </span>
                   </span>
-                </span>
-              </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setRevealed((v) => !v)}
+                  className="group relative flex min-h-[240px] w-full items-center justify-center overflow-hidden rounded-xl border border-zinc-200 bg-zinc-100 p-3 shadow-inner transition-colors hover:border-blue-400 dark:border-zinc-700 dark:bg-zinc-950"
+                >
+                  {renderLoading || !cardImageUrl ? (
+                    <div className="text-xs text-zinc-400">
+                      {t('recall.renderingCard')}
+                    </div>
+                  ) : (
+                    <img
+                      src={cardImageUrl}
+                      alt={revealed ? 'Answer' : 'Question'}
+                      className="max-h-[50vh] w-auto rounded-lg object-contain shadow-sm"
+                    />
+                  )}
+                  <span className="absolute right-3 bottom-3 flex items-center gap-1 rounded-full bg-zinc-900/75 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-xs">
+                    {revealed ? <EyeSlash size={12} /> : <Eye size={12} />}
+                    <span>
+                      {revealed ? t('recall.hideAnswer') : t('recall.revealAnswer')}
+                    </span>
+                  </span>
+                </button>
+              )}
 
               {/* Action / Rating bar */}
               {!revealed ? (

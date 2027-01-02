@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { X } from '@phosphor-icons/react';
+import { CalendarBlank, X } from '@phosphor-icons/react';
 import { buildFolderTreeOptions } from '../engine/folders';
+import { buildHyperlinkedPlannerPages } from '../engine/hyperlinkedPlanner';
 import {
   LINE_SPACING_STEP,
   MAX_LINE_SPACING,
@@ -35,6 +36,8 @@ function NewNotebookModalContent() {
     getSpacingForTemplate('ruled', 'medium')
   );
   const [pageSize, setPageSize] = useState<PageSize>('a4');
+  const [hyperlinkedPlanner, setHyperlinkedPlanner] = useState(false);
+  const [plannerYear, setPlannerYear] = useState<number>(() => new Date().getFullYear());
 
   const handleSelectTemplate = (nextTpl: PaperTemplate) => {
     const matched = findExactSpacingPreset(template, lineSpacing);
@@ -52,15 +55,21 @@ function NewNotebookModalContent() {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    const resolvedTitle =
+      title.trim() ||
+      (hyperlinkedPlanner
+        ? t('newNb.plannerDefaultName', { year: plannerYear })
+        : t('newNb.defaultName', { date: new Date().toLocaleDateString(getLocaleCode(lang)) }));
     createNotebook({
-      title:
-        title.trim() ||
-        t('newNb.defaultName', { date: new Date().toLocaleDateString(getLocaleCode(lang)) }),
+      title: resolvedTitle,
       folderId: folderId || null,
       coverColor,
-      template,
+      template: hyperlinkedPlanner ? 'weekly' : template,
       pageSize,
       lineSpacing,
+      initialPages: hyperlinkedPlanner
+        ? buildHyperlinkedPlannerPages(resolvedTitle, plannerYear, pageSize, lang)
+        : undefined,
     });
     setTitle('');
   };
@@ -226,6 +235,38 @@ function NewNotebookModalContent() {
             </div>
           </div>
         )}
+
+        <div className="rounded-xl border border-indigo-200/80 bg-indigo-50/50 p-3 dark:border-indigo-900/60 dark:bg-indigo-950/30">
+          <div className="flex items-center justify-between gap-2">
+            <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-indigo-900 dark:text-indigo-200">
+              <input
+                type="checkbox"
+                data-testid="new-nb-planner-toggle"
+                checked={hyperlinkedPlanner}
+                onChange={(e) => setHyperlinkedPlanner(e.target.checked)}
+                className="accent-indigo-600"
+              />
+              <CalendarBlank size={15} weight="duotone" className="text-indigo-600 dark:text-indigo-400" />
+              <span>{t('newNb.hyperlinkedPlanner')}</span>
+            </label>
+            {hyperlinkedPlanner && (
+              <input
+                type="number"
+                min={2020}
+                max={2040}
+                value={plannerYear}
+                onChange={(e) => {
+                  const n = Number.parseInt(e.target.value, 10);
+                  if (Number.isFinite(n)) setPlannerYear(Math.max(2020, Math.min(2040, n)));
+                }}
+                className="w-20 rounded-lg border border-indigo-300 bg-white px-2 py-1 text-center text-xs font-semibold tabular-nums text-indigo-900 outline-none focus:border-indigo-500 dark:border-indigo-700 dark:bg-zinc-800 dark:text-indigo-100"
+              />
+            )}
+          </div>
+          <p className="mt-1 text-[11px] text-indigo-700/80 dark:text-indigo-300/80">
+            {t('newNb.hyperlinkedPlannerHint')}
+          </p>
+        </div>
 
         <div className="space-y-1.5">
           <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">

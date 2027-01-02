@@ -14,6 +14,7 @@ export interface RecallCardProgress {
 }
 
 export interface TapeFlashcard {
+  kind?: 'tape';
   cardKey: string;
   notebookId: string;
   pageId: string;
@@ -22,6 +23,31 @@ export interface TapeFlashcard {
   page: Page;
   tape: TapeBlock;
   progress: RecallCardProgress | null;
+}
+
+export type NoteFlashcardSourceKind = 'qa' | 'definition' | 'heading' | 'callout';
+
+export interface NoteFlashcard {
+  kind: 'note';
+  cardKey: string;
+  notebookId: string;
+  pageId: string;
+  pageIndex: number; // 0-based
+  blockId: string;
+  question: string;
+  answer: string;
+  sourceKind: NoteFlashcardSourceKind;
+  x: number;
+  y: number;
+  progress: RecallCardProgress | null;
+}
+
+export type RecallCard = TapeFlashcard | NoteFlashcard;
+
+export interface ExtractedNotePair {
+  question: string;
+  answer: string;
+  sourceKind: NoteFlashcardSourceKind;
 }
 
 export interface RecallDeckStats {
@@ -250,8 +276,186 @@ export function collectNotebookTapeCards(
   return cards;
 }
 
+export function makeNoteRecallCardKey(
+  notebookId: string,
+  pageId: string,
+  blockId: string,
+  index: number
+): string {
+  return `${notebookId}:md:${pageId}:${blockId}:${index}`;
+}
+
+/**
+ * Extracts structured Q&A flashcards automatically from Markdown notes:
+ * 1) Explicit Q:/A: (or Vietnamese Hỏi:/Đáp:) pairs
+ * 2) Term :: Definition lines (Obsidian/RemNote style)
+ * 3) Bullet definitions: "- **Term**: Definition" or "- **Term** — Definition"
+ * 4) Callouts: "> [!type] Title" + body
+ * 5) Concise heading sections ("## Heading" + paragraph body)
+ */
+export function extractFlashcardsFromMarkdown(markdown: string): ExtractedNotePair[] {
+  const src = markdown.replace(/\r\n/g, '\n').trim();
+  if (!src) return [];
+
+  const results: ExtractedNotePair[] = [];
+  const seenQuestions = new Set<string>();
+  const pushUnique = (question: string, answer: string, sourceKind: NoteFlashcardSourceKind) => {
+    const q = question.trim();
+    const a = answer.trim();
+    if (q.length < 2 || a.length < 2) return;
+    const norm = q.toLowerCase();
+    if (seenQuestions.has(norm)) return;
+    seenQuestions.add(norm);
+    results.push({ question: q, answer: a, sourceKind });
+  };
+
+  const lines = src.split('\n');
+  let i = 0;
+  let inCodeFence = false;
+
+  while (i < lines.length) {
+    const raw = lines[i];
+    const trimmed = raw.trim();
+
+    if (trimmed.startsWith('```')) {
+      inCodeFence = !inCodeFence;
+      i++;
+      continue;
+    }
+    if (inCodeFence || !trimmed) {
+      i++;
+      continue;
+    }
+
+    // 1. Explicit Q: / A: (or Hỏi: / Đáp:)
+    const qMatch = trimmed.match(/^(?:Q|Question|Hỏi)\s*[:：]\s*(.+)$/i);
+    if (qMatch) {
+      const qText = qMatch[1].trim();
+      const ansLines: string[] = [];
+      let j = i + 1;
+      while (j < lines.length) {
+        const nextTrim = lines[j].trim();
+        if (!nextTrim) break;
+        const aMatch = nextTrim.match(/^(?:A|Answer|Đáp|Trả lời)\s*[:：]\s*(.+)$/i);
+        if (aMatch) {
+          ansLines.push(aMatch[1].trim());
+          j++;
+          while (j < lines.length && lines[j].trim() && !/^(?:Q|Question|Hỏi)\s*[:：]/i.test(lines[j].trim())) {
+            ansLines.push(lines[j].trim());
+            j++;
+          }
+          break;
+        }
+        break;
+      }
+      if (ansLines.length > 0) {
+        pushUnique(qText, ansLines.join('\n'), 'qa');
+        i = j;
+        continue;
+      }
+    }
+
+    // 2. Term :: Definition
+    const doubleColonMatch = trimmed.match(/^(?:[-*]\s+)?(.+?)\s*::\s*(.+)$/);
+    if (doubleColonMatch) {
+      pushUnique(doubleColonMatch[1].replace(/^\*\*|\*\*$/g, ''), doubleColonMatch[2], 'definition');
+      i++;
+      continue;
+    }
+
+    // 3. Bullet bold definition: - **Term**: Definition
+    const bulletDefMatch = trimmed.match(/^[-*]\s+\*\*([^*]{2,120})\*\*\s*(?::|：|—|–|-)\s+(.+)$/);
+    if (bulletDefMatch) {
+      pushUnique(bulletDefMatch[1], bulletDefMatch[2], 'definition');
+      i++;
+      continue;
+    }
+
+    // 4. Callout: > [!info] Title + body lines
+    const calloutMatch = trimmed.match(/^>\s*\[!([a-zA-Z0-9_-]+)\]\s*(.*)$/);
+    if (calloutMatch) {
+      const title = calloutMatch[2].trim() || calloutMatch[1];
+      const bodyLines: string[] = [];
+      let j = i + 1;
+      while (j < lines.length && lines[j].trim().startsWith('>')) {
+        bodyLines.push(lines[j].trim().replace(/^>\s?/, ''));
+        j++;
+      }
+      const body = bodyLines.join('\n').trim();
+      if (body && body.length <= 600) {
+        pushUnique(title, body, 'callout');
+      }
+      i = j;
+      continue;
+    }
+
+    // 5. Heading + concise body (only if body has no nested bullets/Q&A already extracted)
+    const headingMatch = trimmed.match(/^#{1,4}\s+(.+)$/);
+    if (headingMatch) {
+      const title = headingMatch[1].trim();
+      const bodyLines: string[] = [];
+      let j = i + 1;
+      let hasExplicitItems = false;
+      while (j < lines.length) {
+        const nextLine = lines[j];
+        const nextTrim = nextLine.trim();
+        if (/^#{1,4}\s+/.test(nextTrim) || nextTrim.startsWith('```')) break;
+        if (
+          /^(?:Q|Question|Hỏi)\s*[:：]/i.test(nextTrim) ||
+          /^[-*]\s+\*\*[^*]+\*\*\s*(?::|：|—|–|-)\s+/.test(nextTrim) ||
+          /\s::\s/.test(nextTrim)
+        ) {
+          hasExplicitItems = true;
+        }
+        if (nextTrim) bodyLines.push(nextLine.trimEnd());
+        j++;
+      }
+      const body = bodyLines.join('\n').trim();
+      if (!hasExplicitItems && body.length >= 6 && body.length <= 600) {
+        pushUnique(title, body, 'heading');
+        i = j;
+        continue;
+      }
+    }
+
+    i++;
+  }
+
+  return results;
+}
+
+export function collectNotebookNoteCards(
+  notebook: Notebook,
+  progressMap: Record<string, RecallCardProgress> = loadRecallProgressMap()
+): NoteFlashcard[] {
+  const cards: NoteFlashcard[] = [];
+  notebook.pages.forEach((page, pageIndex) => {
+    for (const tb of page.textBlocks ?? []) {
+      const pairs = extractFlashcardsFromMarkdown(tb.content);
+      pairs.forEach((pair, idx) => {
+        const cardKey = makeNoteRecallCardKey(notebook.id, page.id, tb.id, idx);
+        cards.push({
+          kind: 'note',
+          cardKey,
+          notebookId: notebook.id,
+          pageId: page.id,
+          pageIndex,
+          blockId: tb.id,
+          question: pair.question,
+          answer: pair.answer,
+          sourceKind: pair.sourceKind,
+          x: tb.x,
+          y: tb.y + idx * 0.01,
+          progress: progressMap[cardKey] ?? null,
+        });
+      });
+    }
+  });
+  return cards;
+}
+
 export function computeRecallDeckStats(
-  cards: TapeFlashcard[],
+  cards: RecallCard[],
   now = Date.now()
 ): RecallDeckStats {
   let due = 0;
@@ -284,15 +488,19 @@ export function computeRecallDeckStats(
   };
 }
 
-export function isCardDue(card: TapeFlashcard, now = Date.now()): boolean {
+export function isCardDue(card: RecallCard, now = Date.now()): boolean {
   return !card.progress || card.progress.dueAt <= now;
 }
 
-export function sortCardsForReview(
-  cards: TapeFlashcard[],
+function getCardOrderPos(card: RecallCard): { x: number; y: number } {
+  return card.kind === 'note' ? { x: card.x, y: card.y } : { x: card.tape.x, y: card.tape.y };
+}
+
+export function sortCardsForReview<T extends RecallCard>(
+  cards: T[],
   dueOnly: boolean,
   now = Date.now()
-): TapeFlashcard[] {
+): T[] {
   const filtered = dueOnly ? cards.filter((c) => isCardDue(c, now)) : [...cards];
   return filtered.sort((a, b) => {
     const aDue = isCardDue(a, now) ? 0 : 1;
@@ -304,7 +512,9 @@ export function sortCardsForReview(
     if (a.progress && !b.progress) return 1;
     if (!a.progress && b.progress) return -1;
     if (a.pageIndex !== b.pageIndex) return a.pageIndex - b.pageIndex;
-    return a.tape.y - b.tape.y || a.tape.x - b.tape.x;
+    const posA = getCardOrderPos(a);
+    const posB = getCardOrderPos(b);
+    return posA.y - posB.y || posA.x - posB.x;
   });
 }
 
